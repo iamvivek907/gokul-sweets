@@ -1,3 +1,7 @@
+## Direct customer ordering home
+
+When Customer Home V2 is enabled and the pre-home intent gateway is off, Home opens the ordering storefront with branch selection and categories before campaigns. Selecting a branch on Home stays on Home. A menu deep link without a selected branch offers a picker in place, preserving the category in the URL. Branch directory ordering buttons open the selected branch's menu, and bottom navigation returns to Home. The branch detail routes remain available for directions, hours and existing links. The default turns the editorial gateway off. Set `GOKUL_FEATURES_PRE_HOME_INTENT_GATEWAY=true` to restore it for a controlled rollback. Branch changes still require the existing cross-branch cart confirmation.
+
 ## Menu search, availability and pairing guidance
 
 The premium phone search field opens a lavender search panel near the top, sized to the visible viewport above the keyboard. Cancel restores the browsing position. Selecting a dish opens its category and focuses its card; selecting a recent query still searches by text. Keep dish names, portions, cart and pickup unchanged.

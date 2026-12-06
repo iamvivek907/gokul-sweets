@@ -131,3 +131,5 @@
 :global(.future-storefront[data-customer-design=reference]) .future .later{background:#e1f3e8;border-color:#d6e9de}
 :global(.future-storefront[data-customer-design=reference]) .future .wordmark{background:#f1ecfa;color:#8f1838}
 :global(.future-storefront[data-customer-design=reference]) .future .insetPhoto{border-color:#ffe1d2}
+
+.orderingHome .categorySection:first-of-type { margin-top: 16px; }

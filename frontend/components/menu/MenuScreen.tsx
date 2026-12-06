@@ -30,6 +30,8 @@ import {useMenuServiceRefresh} from "@/hooks/useMenuServiceRefresh";
 import LinkFeedback from "@/components/common/LinkFeedback";
 
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import BranchSelector from "@/components/branch/BranchSelector";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import {apiClient} from "@/services/apiClient";
 import {MENU_READ_RETRY_DEADLINE_MS, retryMenuRead} from "@/services/availabilityApi";
@@ -1215,7 +1217,7 @@ export default function MenuScreen() {
                         <T text="Your branch determines which products, prices and pickup options are available." /></p>
 
 
-                    <Link
+                    {usesDirectOrderingHome(mobileFeatures) ? <div className="mt-6"><BranchSelector destination="stay" /></div> : <Link
                         href="/"
                         className="
                             mt-6
@@ -1235,7 +1237,7 @@ export default function MenuScreen() {
                             active:scale-[0.98]
                         "
                     >
-                        <T text="Choose Branch" /><LinkFeedback /></Link>
+                        <T text="Choose Branch" /><LinkFeedback /></Link>}
 
                 </div>
 

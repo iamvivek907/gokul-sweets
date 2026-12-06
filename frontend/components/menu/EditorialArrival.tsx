@@ -19,8 +19,8 @@ import type {Branch} from "@/types/branch";
 import type {HomepageCampaign} from "@/types/campaign";
 import styles from "./EditorialArrival.module.css";
 
-export default function EditorialArrival({campaignsEnabled, accessible, branchExperience = false, occasionEnquiries = false}: {
-    campaignsEnabled: boolean; accessible: boolean; branchExperience?: boolean; occasionEnquiries?: boolean;
+export default function EditorialArrival({campaignsEnabled, accessible, branchExperience = false, occasionEnquiries = false, directOrdering = false}: {
+    campaignsEnabled: boolean; accessible: boolean; branchExperience?: boolean; occasionEnquiries?: boolean; directOrdering?: boolean;
 }) {
     const translate = useTranslation();
     const pathname = usePathname();
@@ -156,7 +156,7 @@ export default function EditorialArrival({campaignsEnabled, accessible, branchEx
                         {phone===true&&<span className="arrival-pickup-status"><T text={item.operational===false?"Currently not operational":item.pickupAvailable?"Collect your order here":"Online pickup unavailable"}/></span>}
                         <span className={styles.cardPrompt}><T text={item.operational===false?"Currently not operational":"Explore this branch"} /></span>
                     </div>
-                    <BranchSelector cardBranch={item} destination={branchExperience ? "branchHome" : "menu"} />
+                    <BranchSelector cardBranch={item} destination={branchExperience && !directOrdering ? "branchHome" : "menu"} actionLabel={directOrdering ? "Browse menu" : undefined} />
                 </article>)}
             </div>
             {branchState === "loading" && <div className={styles.branchLoading} role="status"><div aria-hidden="true" className={styles.branchSkeleton}><span /><span /><span /></div><p>Loading branches…</p></div>}
