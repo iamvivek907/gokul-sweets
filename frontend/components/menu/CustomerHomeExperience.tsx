@@ -26,6 +26,30 @@ import styles from "./CustomerHomeExperience.module.css";
 
 interface Highlights {trendingProductIds: number[]; newProductIds: number[]}
 
+const orderingCategories = [
+    {label: "Sweets", names: [/\bsweets?\b/i, /मिठाई/]},
+    {label: "Restaurant", names: [/\brestaurant\b/i, /\bthali\b/i, /\bmeals?\b/i, /थाली/, /\b(?:pizza|noodles|burgers?)\b/i]},
+    {label: "Namkeen", names: [/\bnamkeen\b/i, /नमकीन/]},
+    {label: "Biscuits", names: [/\bbiscuits?\b/i, /बिस्कुट/]},
+    {label: "Chocolates", names: [/\bchocolates?\b/i, /चॉकलेट/]}
+];
+
+/** Use the selected branch's actual categories and preserve its configured order for the rest. */
+function homeCategoryEntries(categories: MenuCategory[], directOrdering: boolean) {
+    if (!directOrdering) return categories.map(category => ({category, label: null}));
+    const pinnedIds = new Set<number>();
+    const pinned = orderingCategories.flatMap(({label, names}) => {
+        const category = names
+            .map(pattern => categories.find(item => !pinnedIds.has(item.id) && pattern.test(item.name)))
+            .find(Boolean);
+        if (!category) return [];
+        pinnedIds.add(category.id);
+        return [{category, label}];
+    });
+    return [...pinned, ...categories.filter(category => !pinnedIds.has(category.id)).map(category => ({category, label: null}))];
+}
+
+
 export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}) {
     useTranslation();
     const {features} = useStorefrontConfiguration();
@@ -108,14 +132,14 @@ function Storefront({features}: {features: StorefrontFeatures}) {
             {!branch && <p><T text="Choose a branch to see its menu and prices." /></p>}
             {branch && menu?.branchId !== branch.id && !menuError && <p role="status"><T text="Loading your branch menu..." /></p>}
             {menuError && <div role="alert"><p>{menuError}</p><button onClick={() => setReload(value => value + 1)} className="min-h-11 underline"><T text="Try again" /></button> · <Link href="/menu" className="underline"><T text="Open menu" /><LinkFeedback /></Link></div>}
-            <div className={styles.categories}>{categories.map((category, index) => {
+            <div className={styles.categories}>{homeCategoryEntries(categories, directOrdering).map(({category, label}, index) => {
                 const photo = photographed.find(product => product.categoryId === category.id);
                 return <Link key={category.id} href={`/menu?category=${category.id}`} className={styles.category}>
                     <div className={styles.categoryPhoto}>{photo?.imageUrl
                         ? <Image src={photo.imageUrl} alt={photo.name} fill sizes="(max-width: 640px) 40vw, 200px" className="object-cover"
                             onError={() => setFailedPhotos(current => [...current, photo.imageUrl!])} />
                         : <span aria-hidden="true">{directOrdering ? category.name.trim().charAt(0) : String(index + 1).padStart(2, "0")}</span>}</div>
-                    <span>{category.name}</span>
+                    <span>{label ? <T text={label} /> : category.name}</span>
                 <LinkFeedback /></Link>;
             })}</div>
             {menu && menu.branchId === branch?.id && !products.length && <p><T text="No items are currently available at this branch." /></p>}

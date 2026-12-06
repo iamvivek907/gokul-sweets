@@ -19,7 +19,7 @@ try {
    else if(path==='/api/customer/identity/me')json={authenticated:false};
    else if(path==='/api/branches')json=branches;
    else if(/^\/api\/branches\/\d+$/.test(path))json=branches.find(branch=>path.endsWith(`/${branch.id}`));
-   else if(path==='/api/menu')json=[{id:7,name:'Sweets',products:[]}];
+   else if(path==='/api/menu')json=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:7,name:'Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}].map(category=>({...category,products:[]}));
    return route.fulfill({json,headers});
   });
   const links=page.getByRole('link',{name:'Order food',exact:true});
@@ -61,6 +61,9 @@ try {
   await home.getByRole('button',{name:/Test branch 1/}).click();
   const sweets=home.getByRole('link',{name:'Sweets',exact:true});
   await sweets.waitFor();
+  for (const [name,id] of [['Sweets',7],['Restaurant',9],['Namkeen',34],['Biscuits',19],['Chocolates',51]]) {
+   assert.equal(await home.getByRole('link',{name,exact:true}).getAttribute('href'),`/menu?category=${id}`);
+  }
   const layout=await home.evaluate(element=>{
    const location=element.firstElementChild.getBoundingClientRect();
    const categories=element.querySelector('section').getBoundingClientRect();
