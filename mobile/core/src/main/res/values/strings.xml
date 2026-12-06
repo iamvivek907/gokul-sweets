@@ -1,0 +1,8 @@
+<resources>
+    <string name="environment_dev">Development environment</string>
+    <string name="environment_status">This build verifies connectivity to the Gokul DEV backend.</string>
+    <string name="environment_check">Check connection</string>
+    <string name="environment_checking">Checking DEV connection…</string>
+    <string name="environment_connected">Connected to Gokul DEV</string>
+    <string name="environment_unavailable">Gokul DEV is unavailable. Check your connection and try again.</string>
+</resources>

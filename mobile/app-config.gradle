@@ -1,0 +1,24 @@
+android {
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    // Production distribution and signing are introduced in GET-40.
+    flavorDimensions 'environment'
+    productFlavors {
+        dev {
+            dimension 'environment'
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+}
