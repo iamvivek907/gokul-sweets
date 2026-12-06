@@ -1,0 +1,12 @@
+plugins {
+    id 'com.android.application'
+}
+
+apply from: rootProject.file('app-config.gradle')
+
+android {
+    namespace 'in.gokulsweets.rider'
+    defaultConfig {
+        applicationId 'in.gokulsweets.rider'
+    }
+}

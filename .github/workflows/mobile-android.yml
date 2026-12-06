@@ -1,0 +1,43 @@
+name: Verify Android apps
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-android.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-dev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            mobile/**/*.gradle
+            mobile/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build and lint both DEV apps
+        working-directory: mobile
+        run: ./gradlew --no-daemon :app-staff:assembleDevDebug :app-rider:assembleDevDebug :app-staff:lintDevDebug :app-rider:lintDevDebug
+      - name: Upload separate debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: gokul-dev-android
+          path: mobile/app-*/build/outputs/apk/dev/debug/*.apk
+          if-no-files-found: error
