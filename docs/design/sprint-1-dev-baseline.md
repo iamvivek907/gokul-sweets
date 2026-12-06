@@ -20,11 +20,11 @@ Baseline repository: `dev` at `49c31f67f0043c1d09be884632aeb795956cb588`, checke
 
 Local frontend test references: `paymentRecovery.test.cjs`, `paymentPolling.test.cjs`, `kitchenActions.test.cjs`, `customerThemeContract.test.cjs` (16 passing), plus `simple-checkout-kitchen.browser.mjs`, `payment-return-history.browser.mjs` and `native-kitchen-alarm.browser.mjs` (passing against a built frontend with mocked API responses). The production frontend build printed an existing Next.js security advisory and completed on retry.
 
-The local focused Java invocation could not resolve the existing Spring Boot Gradle plugin, so Java integration tests are not counted as run. Use the existing CI workflow and a scoped authenticated DEV rehearsal with test payment and physical devices before enabling the paid pilot. Validate expiry/late-capture recovery against a sandbox provider in that rehearsal.
+Nine focused Java tests passed across PaymentStatusLateSuccessTest and DeliveryDispatchPilotServiceTest after using the local test JVM's Mockito agent explicitly. StaffOrderAlertsIntegrationTest could not initialize in the initial local environment and is not counted as passing. Use the existing CI workflow and a scoped authenticated DEV rehearsal with test payment and physical devices before enabling the paid pilot. Validate expiry/late-capture recovery against a sandbox provider in that rehearsal.
 
 ## Sprint handoff
 
 - GET-12 owns the new state, authority and wire contract proposal.
 - GET-13 owns the native scaffold, independent of web and backend build roots.
 - GET-20 owns storefront simplification and category entry.
-- Use one focused PR per story against current `dev`. No schema or deployed feature flags were changed during the baseline audit. The [operations contract](operations-api-contracts.md) describes later feature work.
+- Use one focused PR per story against current `dev`. No schema or deployed feature flags were changed during the baseline audit. The [operations contract PR](https://github.com/iamvivek907/gokul-sweets/pull/294) describes later feature work.
