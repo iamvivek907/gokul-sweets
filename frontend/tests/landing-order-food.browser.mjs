@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??'playwright');
 const browser=await chromium.launch({headless:true}),base=process.env.BROWSER_BASE??'http://127.0.0.1:3311';
 try {
- for(const width of [320,390,1280]) {
+ for(const width of [320,390,768,1280]) {
   const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block',reducedMotion:'reduce'}),page=await context.newPage();
   let gateway=true;
   const branches=[1,2,3].map(id=>({id,name:`Test branch ${id}`,code:`TEST${id}`,active:true,operational:true,pickupAvailable:true,address:'Test pickup address'}));
@@ -46,10 +46,30 @@ try {
   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
   assert.equal(await page.locator('.gokul-arrival').count(),0);
+  const contrast = await home.getByRole('link',{name:'Order Now',exact:true}).evaluate(element => {
+   const luminance = color => {
+    const channels = color.match(/\d+/g).slice(0,3).map(value => Number(value)/255);
+    return channels.reduce((sum, value, index) => sum + [0.2126,0.7152,0.0722][index]
+     * (value <= 0.04045 ? value/12.92 : ((value+0.055)/1.055)**2.4),0);
+   };
+   const style=getComputedStyle(element);
+   const text=luminance(style.color), background=luminance(style.backgroundColor);
+   return (Math.max(text,background)+0.05)/(Math.min(text,background)+0.05);
+  });
+  assert.ok(contrast>=4.5,`Order Now contrast at ${width}px was ${contrast.toFixed(2)}:1`);
   await home.getByRole('button',{name:/Select a branch/}).click();
   await home.getByRole('button',{name:/Test branch 1/}).click();
   const sweets=home.getByRole('link',{name:'Sweets',exact:true});
   await sweets.waitFor();
+  const layout=await home.evaluate(element=>{
+   const location=element.firstElementChild.getBoundingClientRect();
+   const categories=element.querySelector('section').getBoundingClientRect();
+   return {locationLeft:location.left,categoriesLeft:categories.left,categoriesRight:categories.right,
+    viewport:document.documentElement.clientWidth,pageWidth:document.documentElement.scrollWidth};
+  });
+  assert.ok(Math.abs(layout.locationLeft-layout.categoriesLeft)<=1,'branch control and category section share a gutter');
+  assert.ok(layout.categoriesRight<=layout.viewport+1,'category section fits the viewport');
+  assert.ok(layout.pageWidth<=layout.viewport+1,'storefront does not overflow the viewport');
   assert.equal(new URL(page.url()).pathname,'/','choosing a branch on Home stays on the storefront');
   await sweets.click();
   await page.waitForURL('**/menu?category=7');
