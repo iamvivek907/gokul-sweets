@@ -1,5 +1,7 @@
 "use client";
 
+import {Suspense} from "react";
+import BrandLoading from "@/components/common/BrandLoading";
 import AppShell
     from "@/components/layout/AppShell";
 
@@ -16,7 +18,9 @@ export default function MenuPage() {
     return (
         <AppShell showSocialPopup={!(phone===true&&features?.simplifiedCheckout&&features.checkoutExperienceV2)} editorial={features?.contextualStorefrontV2 === true}>
 
-            <MenuScreen />
+            <Suspense fallback={<BrandLoading />}>
+                <MenuScreen />
+            </Suspense>
 
         </AppShell>
     );

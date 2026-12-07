@@ -30,18 +30,21 @@ import {useMenuServiceRefresh} from "@/hooks/useMenuServiceRefresh";
 import LinkFeedback from "@/components/common/LinkFeedback";
 
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import BranchSelector from "@/components/branch/BranchSelector";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import {apiClient} from "@/services/apiClient";
 import {MENU_READ_RETRY_DEADLINE_MS, retryMenuRead} from "@/services/availabilityApi";
 import {matchesMobileFilters,mobileMenuRows,type PortionGroup} from "@/lib/mobileMenu";
 import {progressiveBatches} from "@/lib/progressiveBatches";
-import {readMenuBrowse,writeMenuBrowse,browserMenuStorage,type MenuBrowseState} from "@/lib/menuBrowseState";
+import {readMenuBrowse,readMenuBrowseEntry,writeMenuBrowse,writeMenuBrowseEntry,browserMenuStorage,type MenuBrowseState} from "@/lib/menuBrowseState";
 import {matchesMenuSearch,menuSearchRank,normalizeMenuSearch} from "@/lib/menuSearch";
 import MobileMenuFilters from "./MobileMenuFilters";
 import {T,useTranslation} from "@/lib/language";
 import {groupMenuProducts} from "@/lib/menuGroups";
 
 import Link from "next/link";
+import {useSearchParams} from "next/navigation";
 import BranchMenuGallery from "@/components/menu/BranchMenuGallery";
 import BranchMenuAppearance from "@/components/menu/BranchMenuAppearance";
 import NewBranchItems from "@/components/menu/NewBranchItems";
@@ -686,41 +689,113 @@ export default function MenuScreen() {
     const campaignKey=JSON.stringify([branch?.id,appearance?.banners,categories.map(category=>category.id)]);
     const campaignControls={position:campaignPosition?.key===campaignKey?campaignPosition.index:0,onPositionChange:(index:number)=>setCampaignPosition(previous=>previous?.key===campaignKey&&previous.index===index?previous:{key:campaignKey,index})};
     const favourites=useMenuFavourites(branch?.id);
-    const [savedOnly,setSavedOnly]=useState(false);
-    function changeSavedFilter(value:boolean){setSavedOnly(value);const url=new URL(location.href);if(value){url.searchParams.set("saved","1");url.searchParams.delete("category");}else url.searchParams.delete("saved");if(url.href!==location.href)history.replaceState(history.state,"",url);if(value){setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setBrowseCategory(null);setMaximumPrice(null);setPortionsOnly(false);}}
+    const menuParams=useSearchParams();
+    const menuQuery=menuParams.toString();
+    const savedOnly=menuParams.get("saved")==="1";
+    const menuLocation=useRef<{url:URL;state:Record<string,unknown>|null}|null>(null);
+    const replaceMenuQuery=useCallback((url:URL)=>{
+        history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry}, "", url);
+        menuLocation.current={url,state:history.state};
+    },[]);
+    function changeMenuSelection({saved = false, categoryId = null, family = null}: {
+        saved?: boolean; categoryId?: number | null; family?: string | null;
+    } = {}) {
+        const url = new URL(location.href);
+        if (saved) {
+            url.searchParams.set("saved", "1");
+            url.searchParams.delete("category");
+            url.searchParams.delete("browse");
+            setSearch("");
+            setSelectedCategoryId(null);
+            setMobileCategories([]);
+            setBrowseCategory(null);
+            setMaximumPrice(null);
+            setPortionsOnly(false);
+        } else {
+            url.searchParams.delete("saved");
+            if (usesDirectOrderingHome(mobileFeatures)) {
+                if (categoryId === null) url.searchParams.delete("category");
+                else url.searchParams.set("category", String(categoryId));
+                if (family) url.searchParams.set("browse", family);
+                else url.searchParams.delete("browse");
+            }
+        }
+        if (url.href !== location.href) replaceMenuQuery(url);
+    }
 
     const [browseCategory,setBrowseCategory]=useState<{branchId:number;id:number}|null|undefined>(undefined);
     const initialCategoryId=browseCategory===undefined?(effectiveCategoryId??undefined):undefined;
-    const activeBrowseId=phoneMenu?(browseCategory?.branchId===branch?.id?browseCategory?.id:initialCategoryId):undefined;
+    const explicitBrowseId=browseCategory?.branchId===branch?.id?browseCategory?.id:undefined;
+    const activeBrowseId=explicitBrowseId??(phoneMenu?initialCategoryId:undefined);
     const activeBrowse=categories.find(c=>c.id===activeBrowseId);
-    const retailBrowse=!!activeBrowse&&/snack|dairy|drink|beverage|biscuit|namkeen/i.test(activeBrowse.name);
+    const desktopFamily=usesDirectOrderingHome(mobileFeatures)&&!phoneMenu&&explicitBrowseId!==undefined&&effectiveCategoryId===null&&activeBrowse
+        ? menuFamily(activeBrowse.name) : null;
+    const retailBrowse=phoneMenu&&!!activeBrowse&&/snack|dairy|drink|beverage|biscuit|namkeen/i.test(activeBrowse.name);
     const [mobileCategories,setMobileCategories]=useState<number[]|null>(null);
     const [maximumPrice,setMaximumPrice]=useState<number|null>(null);
     const [portionsOnly,setPortionsOnly]=useState(false);
     const [restoreScroll,setRestoreScroll]=useState<{branchId:number;y:number}|null>(null);
-    const [restoredBrowse,setRestoredBrowse]=useState<number|null>(null);
+    const [restoredBrowse,setRestoredBrowse]=useState<{branchId:number;entryId:string}|null>(null);
     // Keep a search entered before saved browsing state finishes restoring.
     const searchEditedBranch=useRef<number|null>(null);
-    const savedBrowse=useRef<{branchId:number;value:MenuBrowseState}|null>(null);
+    const savedBrowse=useRef<{branchId:number;entryId:string;value:MenuBrowseState}|null>(null);
+    const saveActiveBrowse=useRef<(() => void)|null>(null);
+    const [menuTraversal,setMenuTraversal]=useState(0);
     useEffect(()=>{
-        if(!branch||loadedBranchId!==branch.id||restoredBrowse===branch.id)return;
-        const saved=readMenuBrowse(browserMenuStorage(),branch.id);
-        const parameters=new URLSearchParams(location.search),wantsSaved=parameters.get("saved")==="1";
-        const explicit=wantsSaved?"saved":parameters.get("category");
-        queueMicrotask(()=>setSavedOnly(wantsSaved));
-        const destination=wantsSaved?null:explicit?Number(explicit):saved?.categoryId??null;
+        const onPopState=()=>{
+            if(location.pathname!=="/menu")return;
+            const previous=menuLocation.current;
+            const next=new URL(location.href);
+            const entryId=history.state?.gokulMenuEntry;
+            const fragmentOnly=previous?.url.pathname===next.pathname&&previous.url.search===next.search&&previous.url.hash!==next.hash;
+            const keepBrowsing=fragmentOnly&&restoredBrowse&&(entryId==null||entryId===restoredBrowse.entryId);
+            // Native anchors create entries without state. Carry the router state into those entries too.
+            if(keepBrowsing&&entryId==null)history.replaceState({...previous.state,...history.state,gokulMenuEntry:restoredBrowse.entryId},"");
+            menuLocation.current={url:next,state:history.state};
+            if(!keepBrowsing)setMenuTraversal(current=>current+1);
+        };
+        window.addEventListener("popstate",onPopState);
+        return()=>window.removeEventListener("popstate",onPopState);
+    },[restoredBrowse]);
+    useEffect(()=>{
+        menuLocation.current={url:new URL(location.href),state:history.state};
+        if(!branch||loadedBranchId!==branch.id)return;
+        // A same-page link can replace the active history entry without remounting the menu.
+        const previousEntry=history.state?.gokulMenuEntry;
+        if(restoredBrowse?.branchId===branch.id&&restoredBrowse.entryId===previousEntry)return;
+        saveActiveBrowse.current?.();
+        const entryId=typeof previousEntry==="string"?previousEntry:crypto.getRandomValues(new Uint32Array(4)).join("-");
+        if (entryId!==previousEntry) {
+            history.replaceState({...history.state,gokulMenuEntry:entryId},"",location.href);
+            menuLocation.current={url:new URL(location.href),state:history.state};
+        }
+        const storage=browserMenuStorage();
+        const entry=readMenuBrowseEntry(storage,branch.id,entryId);
+        const parameters=new URLSearchParams(location.search);
+        const wantsSaved=parameters.get("saved")==="1";
+        const categoryParam=parameters.get("category");
+        const familyParam=parameters.get("browse");
+        const explicit=wantsSaved||categoryParam!==null||familyParam!==null;
         const ids=new Set(categories.map(category=>category.id));
-        // Restore UI preferences only. Cart, stock and pickup remain independently authoritative.
-        if(searchEditedBranch.current!==branch.id)setSearch(explicit?"":saved?.search??"");
+        const saved=entry??(!explicit?readMenuBrowse(storage,branch.id):null);
+        const familyCategory=wantsSaved||!familyParam?undefined:categories.find(category=>
+            familyParam==="1"?category.id===Number(categoryParam):menuFamily(category.name)===familyParam);
+        const destination=wantsSaved||familyCategory?null:explicit?Number(categoryParam):saved?.categoryId??null;
+        const selected=destination && ids.has(destination) ? destination : null;
+        const matchingSelection=familyCategory ? entry?.browseId===familyCategory.id
+            : entry?.categoryId===selected || (entry?.categories?.length===1&&entry.categories[0]===selected);
+        const preferences=!explicit||(!wantsSaved&&matchingSelection)?saved:null;
+        if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??"");
         searchEditedBranch.current=null;
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        setSelectedCategoryId(destination&&ids.has(destination)?destination:null);
-        setMobileCategories(explicit?(destination&&ids.has(destination)?[destination]:[]):saved?.categories?.filter(id=>ids.has(id))??null);
-        setMaximumPrice(explicit?null:saved?.maximum??null);setPortionsOnly(!explicit&&!!saved?.portions);
-        setBrowseCategory(!explicit&&saved?(saved.browseId&&ids.has(saved.browseId)?{branchId:branch.id,id:saved.browseId}:null):undefined);
-        setRestoredBrowse(branch.id);
-        setRestoreScroll({branchId:branch.id,y:!explicit&&saved?saved.scrollY:0});
-    },[branch,loadedBranchId,categories,restoredBrowse]);
+        setSelectedCategoryId(selected);
+        setMobileCategories(explicit?(selected!==null?[selected]:[]):preferences?.categories?.filter(id=>ids.has(id))??null);
+        setMaximumPrice(preferences?.maximum??null);setPortionsOnly(!!preferences?.portions);
+        setBrowseCategory(familyCategory ? {branchId:branch.id,id:familyCategory.id}
+            : !explicit&&preferences?(preferences.browseId&&ids.has(preferences.browseId)?{branchId:branch.id,id:preferences.browseId}:null):undefined);
+        setRestoredBrowse({branchId:branch.id,entryId});
+        setRestoreScroll({branchId:branch.id,y:preferences?.scrollY??0});
+    },[branch,loadedBranchId,categories,restoredBrowse,menuQuery,menuTraversal]);
     useEffect(()=>{
         if(!restoreScroll||restoreScroll.branchId!==loadedBranchId)return;
         let second=0,cancelled=false;const cancel=()=>{cancelled=true;};
@@ -730,15 +805,29 @@ export default function MenuScreen() {
         return()=>{cancelAnimationFrame(first);cancelAnimationFrame(second);events.forEach(event=>window.removeEventListener(event,cancel,true));};
     },[restoreScroll,loadedBranchId]);
     useEffect(()=>{
-        if(branch&&restoredBrowse===branch.id)savedBrowse.current={branchId:branch.id,value:{savedAt:Date.now(),search,categoryId:selectedCategoryId,categories:mobileCategories,maximum:maximumPrice,portions:portionsOnly,browseId:browseCategory?.branchId===branch.id?browseCategory.id:null,scrollY:window.scrollY}};
+        if(branch&&restoredBrowse?.branchId===branch.id)savedBrowse.current={...restoredBrowse,value:{savedAt:Date.now(),search,categoryId:selectedCategoryId,categories:mobileCategories,maximum:maximumPrice,portions:portionsOnly,browseId:browseCategory?.branchId===branch.id?browseCategory.id:null,scrollY:window.scrollY}};
     },[branch,restoredBrowse,search,selectedCategoryId,mobileCategories,maximumPrice,portionsOnly,browseCategory]);
     useEffect(()=>{
-        if(!branch||restoredBrowse!==branch.id)return;
-        const id=branch.id;let y=readMenuBrowse(browserMenuStorage(),id)?.scrollY??window.scrollY;
-        const save=()=>{const current=savedBrowse.current;if(current?.branchId===id)writeMenuBrowse(browserMenuStorage(),id,{...current.value,savedAt:Date.now(),scrollY:y});};
+        if(!branch||restoredBrowse?.branchId!==branch.id)return;
+        const {branchId:id,entryId}=restoredBrowse;
+        const storage=browserMenuStorage();
+        let y=readMenuBrowseEntry(storage,id,entryId)?.scrollY??window.scrollY;
+        const save=()=>{
+            const current=savedBrowse.current;
+            if(current?.branchId!==id||current.entryId!==entryId)return;
+            const snapshot={...current.value,savedAt:Date.now(),scrollY:y};
+            writeMenuBrowse(storage,id,snapshot);
+            writeMenuBrowseEntry(storage,id,entryId,snapshot);
+        };
         const scroll=()=>{y=window.scrollY;};
+        saveActiveBrowse.current=save;
         window.addEventListener("scroll",scroll,{passive:true});window.addEventListener("pagehide",save);
-        return()=>{save();window.removeEventListener("scroll",scroll);window.removeEventListener("pagehide",save);};
+        return()=>{
+            save();
+            saveActiveBrowse.current=null;
+            window.removeEventListener("scroll",scroll);
+            window.removeEventListener("pagehide",save);
+        };
     },[branch,restoredBrowse]);
     const [portionSnapshot,setPortionSnapshot]=useState<{branchId:number;groups:PortionGroup[]}|null>(null);
     const [portionFailure, setPortionFailure] = useState<string | null>(null);
@@ -822,6 +911,7 @@ export default function MenuScreen() {
 
                         return (
                             categoryMatch
+                            && (!desktopFamily||menuFamily(product.categoryName)===desktopFamily)
                             && (!groupedMenu||!savedOnly||favourites.ids.includes(product.id))
                             && (!phoneMenu||!!query||!activeBrowse||(menuFamily(product.categoryName)===menuFamily(activeBrowse.name)))
                             &&
@@ -834,7 +924,7 @@ export default function MenuScreen() {
             [
                 catalogForResults,
                 effectiveCategoryId,
-                search,phoneMenu,mobileCategories,maximumPrice,portionsOnly,portionGroups,activeBrowse,groupedMenu,savedOnly,favourites.ids
+                search,phoneMenu,mobileCategories,maximumPrice,portionsOnly,portionGroups,activeBrowse,desktopFamily,groupedMenu,savedOnly,favourites.ids
             ]
         );
 
@@ -859,18 +949,20 @@ export default function MenuScreen() {
             || (appearanceOrder[a.section.id]??10000)-(appearanceOrder[b.section.id]??10000)).map(value=>value.section);
     },[phoneMenu,retailBrowse,categories,filteredProducts,groupedMenu,appearanceOrder,search,menuOrderableIds]);
 
-    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");history.replaceState(history.state,"",url);});},[branch]);
+    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");replaceMenuQuery(url);});},[branch,replaceMenuQuery]);
 
     const [browseScroll,setBrowseScroll]=useState<{branchId:number;id:number;revision:number}|null>(null);
     const completedBrowseScroll=useRef<object|null>(null);
     function browseMenu(id:number|null){
-        changeSavedFilter(false);
+        const category=categories.find(item=>item.id===id);
+        changeMenuSelection({family:category?menuFamily(category.name):null});
+        if (usesDirectOrderingHome(mobileFeatures)) setSelectedCategoryId(null);
         setBrowseCategory(id===null||!branch?null:{branchId:branch.id,id});
         setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setSearch("");
         setBrowseScroll(previous=>id===null||!branch?null:{branchId:branch.id,id,revision:(previous?.revision??0)+1});
     }
     function jumpMenuCategory(id:number|null){
-        changeSavedFilter(false);
+        changeMenuSelection({categoryId:id});
         setBrowseCategory(null);setSelectedCategoryId(id);setMobileCategories(id===null?[]:[id]);
         setMaximumPrice(null);setPortionsOnly(false);setSearch("");
         if(branch)setBrowseScroll(previous=>({branchId:branch.id,id:id??0,revision:(previous?.revision??0)+1}));
@@ -915,6 +1007,7 @@ export default function MenuScreen() {
     const hasActiveFilters =
         filterByPickup ||
         (groupedMenu&&savedOnly) ||
+        desktopFamily!==null ||
         search.trim().length > 0
         ||
         (phoneMenu ? (!!(mobileCategories??(effectiveCategoryId===null?[]:[effectiveCategoryId])).length || maximumPrice!==null || portionsOnly) : effectiveCategoryId !== null);
@@ -1120,7 +1213,7 @@ export default function MenuScreen() {
 
     function clearFilters() {
         setAvailableOnly(false);
-        changeSavedFilter(false);
+        changeMenuSelection();
         setBrowseCategory(null);setBrowseScroll(null);setMobileCategories([]); setMaximumPrice(null); setPortionsOnly(false);
 
         setSearch(
@@ -1215,7 +1308,7 @@ export default function MenuScreen() {
                         <T text="Your branch determines which products, prices and pickup options are available." /></p>
 
 
-                    <Link
+                    {usesDirectOrderingHome(mobileFeatures) ? <div className="mt-6"><BranchSelector destination="stay" /></div> : <Link
                         href="/"
                         className="
                             mt-6
@@ -1235,7 +1328,7 @@ export default function MenuScreen() {
                             active:scale-[0.98]
                         "
                     >
-                        <T text="Choose Branch" /><LinkFeedback /></Link>
+                        <T text="Choose Branch" /><LinkFeedback /></Link>}
 
                 </div>
 
@@ -1470,14 +1563,14 @@ export default function MenuScreen() {
                             search
                         }
                         onChange={value => {
-                            if(restoredBrowse!==branch.id)searchEditedBranch.current=branch.id;
+                            if(restoredBrowse?.branchId!==branch.id)searchEditedBranch.current=branch.id;
                             setSearchDestination(null);
                             setSearch(value);
                         }}
                     />
 
 
-                    {groupedMenu&&!phoneMenu&&<button type="button" className="menu-saved-filter" aria-pressed={savedOnly} onClick={()=>changeSavedFilter(!savedOnly)}><T text="Saved"/></button>}
+                    {groupedMenu&&!phoneMenu&&<button type="button" className="menu-saved-filter" aria-pressed={savedOnly} onClick={()=>changeMenuSelection({saved:!savedOnly})}><T text="Saved"/></button>}
                     {groupedMenu&&savedOnly&&<SavedDishesHelp/>}
                     {((!isLoading && !error && categories.length > 0)
                         || (phoneMenu && mobileFeatures?.pickupAddOns))
@@ -1487,16 +1580,18 @@ export default function MenuScreen() {
                             >
 
                                 {!phoneMenu&&pickupFilter&&<label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={availableOnly} onChange={event=>setAvailableOnly(event.target.checked)}/><T text="Available at selected pickup time"/></label>}
-                                {phoneMenu?<MobileMenuFilters pickupFilter={pickupFilter} mealAction={visibleMeals.length?<MealShortcut onClick={()=>{if(!filterByPickup)clearFilters();requestAnimationFrame(()=>{const target=document.getElementById("menu-meals");const disclosure=target?.closest("details");if(disclosure)disclosure.open=true;target?.scrollIntoView({block:"start",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});target?.focus({preventScroll:true});});}}/>:undefined} allSelected={!savedOnly} endAction={<button className="menu-saved-filter" type="button" aria-pressed={savedOnly} onClick={()=>changeSavedFilter(!savedOnly)}><T text="Saved"/></button>} activeId={activeBrowseId} onBrowse={browseMenu} offerAction={mobileFeatures?.pickupAddOns?<MenuOffers key={branch.id} branchId={branch.id}/>:undefined} categories={categories} selected={mobileCategories??(effectiveCategoryId===null?[]:[effectiveCategoryId])} onCategories={ids=>{setBrowseCategory(null);setBrowseScroll(null);setMobileCategories(ids);}} maximum={maximumPrice} onMaximum={setMaximumPrice} portions={portionsOnly} onPortions={setPortionsOnly} onResetSearch={()=>{if(search)setSearch("");}}/>:<CategoryTabs
+                                {phoneMenu?<MobileMenuFilters pickupFilter={pickupFilter} mealAction={visibleMeals.length?<MealShortcut onClick={()=>{if(!filterByPickup)clearFilters();requestAnimationFrame(()=>{const target=document.getElementById("menu-meals");const disclosure=target?.closest("details");if(disclosure)disclosure.open=true;target?.scrollIntoView({block:"start",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});target?.focus({preventScroll:true});});}}/>:undefined} allSelected={!savedOnly} endAction={<button className="menu-saved-filter" type="button" aria-pressed={savedOnly} onClick={()=>changeMenuSelection({saved:!savedOnly})}><T text="Saved"/></button>} activeId={activeBrowseId} onBrowse={browseMenu} offerAction={mobileFeatures?.pickupAddOns?<MenuOffers key={branch.id} branchId={branch.id}/>:undefined} categories={categories} selected={mobileCategories??(effectiveCategoryId===null?[]:[effectiveCategoryId])} onCategories={ids=>{if(!savedOnly)changeMenuSelection({categoryId:ids.length===1?ids[0]:null});setBrowseCategory(null);setBrowseScroll(null);setMobileCategories(ids);}} maximum={maximumPrice} onMaximum={setMaximumPrice} portions={portionsOnly} onPortions={setPortionsOnly} onResetSearch={()=>{if(search)setSearch("");}}/>:<CategoryTabs
                                     categories={
                                         categories
                                     }
                                     selectedCategoryId={
-                                        effectiveCategoryId
+                                        desktopFamily ? undefined : effectiveCategoryId
                                     }
-                                    onSelect={
-                                        setSelectedCategoryId
-                                    }
+                                    onSelect={id => {
+                                        if (!savedOnly) changeMenuSelection({categoryId:id});
+                                        setBrowseCategory(null);
+                                        setSelectedCategoryId(id);
+                                    }}
                                 />}
 
                             </div>
@@ -1592,7 +1687,7 @@ export default function MenuScreen() {
                                             {
                                                 phoneMenu&&mobileCategories!==null ? mobileCategories.map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(" + ")||translate("All items") : selectedCategory
                                                     ? selectedCategory.name
-                                                    : translate("All items")
+                                                    : translate(desktopFamily??"All items")
                                             }
                                         </p>
 
@@ -1784,7 +1879,7 @@ export default function MenuScreen() {
 
                 {pickupCheck.features?.contextualStorefrontV2 && !filterByPickup && !isLoading && !error &&
                     <NewBranchItems eligibleIds={pickupCheck.features?.smartAvailability?allProducts.filter(p=>pickupAllows(p.id)).map(p=>p.id):undefined} branch={branch} products={allProducts} portionGroups={groupedMenu?portionGroups:undefined} onSelect={product => {
-                        changeSavedFilter(false);setSearch("");setBrowseCategory(null);
+                        changeMenuSelection({categoryId:product.categoryId});setSearch("");setBrowseCategory(null);
                         setSelectedCategoryId(product.categoryId);
                         if(phoneMenu){setMobileCategories([product.categoryId]);setMaximumPrice(null);setPortionsOnly(false);}
                         const group=portionGroups.find(g=>g.choices.some(c=>c.productId===product.id));
@@ -1824,7 +1919,7 @@ export default function MenuScreen() {
                 )}
 
 
-            {(mobileFeatures?.futuristicStorefrontV2===true||mobileFeatures?.checkoutExperienceV2===true)&&mobileFeatures?.contextualStorefrontV2===true&&!error&&categories.length>0&&<FloatingMenuCategories key={branch.id} categories={categories} selectedId={phoneMenu?(mobileCategories?.length===1?mobileCategories[0]:undefined):(effectiveCategoryId??undefined)} hasCart={itemCount>0} onSelect={jumpMenuCategory}/>}
+            {(mobileFeatures?.futuristicStorefrontV2===true||mobileFeatures?.checkoutExperienceV2===true)&&mobileFeatures?.contextualStorefrontV2===true&&!error&&categories.length>0&&<FloatingMenuCategories key={branch.id} categories={categories} selectedId={phoneMenu?(mobileCategories?.length===1?mobileCategories[0]:undefined):(effectiveCategoryId??undefined)} allSelected={desktopFamily?false:undefined} hasCart={itemCount>0} onSelect={jumpMenuCategory}/>}
             <FloatingCartButton />
 
 

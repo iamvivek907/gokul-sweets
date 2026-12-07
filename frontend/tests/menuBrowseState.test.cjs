@@ -10,6 +10,18 @@ test('malformed, unavailable or full storage never prevents menu browsing',()=>{
  for(const change of [{categories:[null]},{maximum:-1},{scrollY:NaN},{search:'x'.repeat(201)},{portions:'yes'},{categoryId:-1}])assert.equal(api.readMenuBrowse({getItem:()=>JSON.stringify({...state,...change})},1,101),null);
  assert.equal(api.readMenuBrowse({getItem:()=>'{broken'},1),null);assert.equal(api.readMenuBrowse(null,1),null);assert.equal(api.browserMenuStorage(),null);assert.doesNotThrow(()=>api.writeMenuBrowse({setItem(){throw Error('quota');}},1,state));
 });
+test('history snapshots are isolated by entry and branch and have bounded retention',()=>{
+ const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+ api.writeMenuBrowseEntry(storage,1,'first',state);
+ api.writeMenuBrowseEntry(storage,1,'second',{...state,search:'thali'});
+ assert.equal(api.readMenuBrowseEntry(storage,1,'first',101).search,'panner');
+ assert.equal(api.readMenuBrowseEntry(storage,1,'second',101).search,'thali');
+ assert.equal(api.readMenuBrowseEntry(storage,2,'first',101),null);
+ assert.equal(api.readMenuBrowseEntry(storage,1,'first',1800101),null);
+ for(let i=0;i<50;i++)api.writeMenuBrowseEntry(storage,1,`new-${i}`,{...state,savedAt:101+i});
+ assert.equal(api.readMenuBrowseEntry(storage,1,'first',151),null);
+ assert.equal(api.readMenuBrowseEntry(storage,1,'new-49',151).search,'panner');
+});
 test('the app retains its explicit no-pinch-zoom requirement',()=>{
  const layout=fs.readFileSync('app/layout.tsx','utf8');assert.match(layout,/maximumScale:\s*1/);assert.match(layout,/userScalable:\s*false/);
 });

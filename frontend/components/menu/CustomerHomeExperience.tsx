@@ -19,11 +19,36 @@ import {useCart} from "@/hooks/useCart";
 import {getMenu} from "@/services/menuApi";
 import {apiClient} from "@/services/apiClient";
 import {visibleCampaigns} from "@/lib/campaigns";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import type {MenuCategory} from "@/types/menu";
 import type {HomepageCampaign} from "@/types/campaign";
 import styles from "./CustomerHomeExperience.module.css";
 
 interface Highlights {trendingProductIds: number[]; newProductIds: number[]}
+
+const orderingCategories = [
+    {label: "Sweets", names: [/\bsweets?\b/i, /मिठाई/]},
+    {label: "Restaurant", names: [/\brestaurant\b/i, /\bthali\b/i, /\bmeals?\b/i, /थाली/, /\b(?:pizza|noodles|burgers?)\b/i]},
+    {label: "Namkeen", names: [/\bnamkeen\b/i, /नमकीन/]},
+    {label: "Biscuits", names: [/\bbiscuits?\b/i, /बिस्कुट/]},
+    {label: "Chocolates", names: [/\bchocolates?\b/i, /चॉकलेट/]}
+];
+
+/** Use the selected branch's actual categories and preserve its configured order for the rest. */
+function homeCategoryEntries(categories: MenuCategory[], directOrdering: boolean) {
+    if (!directOrdering) return categories.map(category => ({category, label: null}));
+    const pinnedIds = new Set<number>();
+    const pinned = orderingCategories.flatMap(({label, names}) => {
+        const available = categories.filter(item => !pinnedIds.has(item.id));
+        const exact = available.find(item => item.name.trim().toLowerCase() === label.toLowerCase());
+        const category = exact ?? names.map(pattern => available.find(item => pattern.test(item.name))).find(Boolean);
+        if (!category) return [];
+        pinnedIds.add(category.id);
+        return [{category, label: exact ? label : null}];
+    });
+    return [...pinned, ...categories.filter(category => !pinnedIds.has(category.id)).map(category => ({category, label: null}))];
+}
+
 
 export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}) {
     useTranslation();
@@ -34,6 +59,7 @@ export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}
 
 function Storefront({features}: {features: StorefrontFeatures}) {
     const translate = useTranslation();
+    const directOrdering = usesDirectOrderingHome(features);
     const {branch} = useSelectedBranch();
     const campaignBranchId = branch?.id;
     const cart = useCart();
@@ -100,9 +126,30 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         setFailedMedia(current => [...current, `${campaign.id}:${campaign.updatedAt}`]);
     }
 
+    const categorySection = (
+        <section className={styles.categorySection}>
+            <div className={styles.sectionHeading}><div><p className={styles.eyebrow}><T text="Something for every mood" /></p><h2><T text="What are you craving?" /></h2></div><Link href="/menu"><T text="View menu" /><LinkFeedback /></Link></div>
+            {!branch && <p><T text="Choose a branch to see its menu and prices." /></p>}
+            {branch && menu?.branchId !== branch.id && !menuError && <p role="status"><T text="Loading your branch menu..." /></p>}
+            {menuError && <div role="alert"><p>{menuError}</p><button onClick={() => setReload(value => value + 1)} className="min-h-11 underline"><T text="Try again" /></button> · <Link href="/menu" className="underline"><T text="Open menu" /><LinkFeedback /></Link></div>}
+            <div className={styles.categories}>{homeCategoryEntries(categories, directOrdering).map(({category, label}, index) => {
+                const photo = photographed.find(product => product.categoryId === category.id);
+                return <Link key={category.id} href={`/menu?category=${category.id}`} className={styles.category}>
+                    <div className={styles.categoryPhoto}>{photo?.imageUrl
+                        ? <Image src={photo.imageUrl} alt={photo.name} fill sizes="(max-width: 640px) 40vw, 200px" className="object-cover"
+                            onError={() => setFailedPhotos(current => [...current, photo.imageUrl!])} />
+                        : <span aria-hidden="true">{directOrdering ? category.name.trim().charAt(0) : String(index + 1).padStart(2, "0")}</span>}</div>
+                    <span>{label ? <T text={label} /> : category.name}</span>
+                <LinkFeedback /></Link>;
+            })}</div>
+            {menu && menu.branchId === branch?.id && !products.length && <p><T text="No items are currently available at this branch." /></p>}
+        </section>
+    );
+
     return <AppShell editorial showSocialPopup={false}>
-        <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""}`}>
-        <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector /></div>
+        <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""}`}>
+        <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>
+        {directOrdering && categorySection}
         <section className={styles.hero}>
             <div className={styles.heroCopy}>
                 <p className={styles.eyebrow}>Gokul Sweets &nbsp; / &nbsp; Made for your cravings</p>
@@ -110,7 +157,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <p className={styles.intro}>{hero?.subtitle ?? "From something sweet to a savoury treat. Find your favourites, choose a pickup time, and make a little room for joy."}</p>
                 <div className={styles.actions}>
                     <Link href="/menu" className={styles.primary}><T text="Order Now" /><LinkFeedback /></Link>
-                    <Link href={hero?.ctaTarget ?? "/menu"} className={styles.secondary}>{hero?.ctaLabel ?? translate("Explore Menu")}<LinkFeedback /></Link>
+                    {(!directOrdering || (hero?.ctaTarget && hero.ctaTarget !== "/menu")) && <Link href={hero?.ctaTarget ?? "/menu"} className={styles.secondary}>{hero?.ctaLabel ?? translate("Explore Menu")}<LinkFeedback /></Link>}
                 </div>
                 <p className={styles.pickupNote}><span aria-hidden="true" /> {features.contextualStorefrontV2
                     ? `Browsing ${branch?.name ?? "your chosen branch"} · Branch prices and pickup choices confirmed before payment`
@@ -132,26 +179,10 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 </div> : <div className={styles.wordmark} aria-hidden="true"><span>A little</span><strong>sweet.<br />A little<br /><em>savoury.</em></strong><span>A whole lot of Gokul.</span></div>}
         </section>
         <HomeQuickActions/>
-        <nav aria-label="Ordering steps" className={styles.steps}>
+        {!directOrdering && <nav aria-label="Ordering steps" className={styles.steps}>
             <span><b>01</b> <T text="Find your favourites" /></span><span><b>02</b> <T text="Pick your time" /></span><span><b>03</b> <T text="Collect & enjoy" /></span>
-        </nav>
-        <section className={styles.categorySection}>
-            <div className={styles.sectionHeading}><div><p className={styles.eyebrow}><T text="Something for every mood" /></p><h2><T text="What are you craving?" /></h2></div><Link href="/menu"><T text="View menu" /><LinkFeedback /></Link></div>
-            {!branch && <p><T text="Choose a branch to see its menu and prices." /></p>}
-            {branch && menu?.branchId !== branch.id && !menuError && <p role="status"><T text="Loading your branch menu..." /></p>}
-            {menuError && <div role="alert"><p>{menuError}</p><button onClick={() => setReload(value => value + 1)} className="min-h-11 underline"><T text="Try again" /></button> · <Link href="/menu" className="underline"><T text="Open menu" /><LinkFeedback /></Link></div>}
-            <div className={styles.categories}>{categories.map((category, index) => {
-                const photo = photographed.find(product => product.categoryId === category.id);
-                return <Link key={category.id} href={`/menu?category=${category.id}`} className={styles.category}>
-                    <div className={styles.categoryPhoto}>{photo?.imageUrl
-                        ? <Image src={photo.imageUrl} alt={photo.name} fill sizes="(max-width: 640px) 40vw, 200px" className="object-cover"
-                            onError={() => setFailedPhotos(current => [...current, photo.imageUrl!])} />
-                        : <span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>}</div>
-                    <span>{category.name}</span>
-                <LinkFeedback /></Link>;
-            })}</div>
-            {menu?.branchId === branch?.id && !products.length && <p><T text="No items are currently available at this branch." /></p>}
-        </section>
+        </nav>}
+        {!directOrdering && categorySection}
         {featuredIds.length > 0 && <section className={styles.categorySection}>
             <div className={styles.sectionHeading}><div><p className={styles.eyebrow}>A little inspiration</p><h2>Worth a taste</h2></div></div>
             <div className={styles.highlights}>{featuredIds.flatMap(id => products.filter(product => product.id === id)).map(product =>

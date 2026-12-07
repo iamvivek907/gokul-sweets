@@ -4,6 +4,7 @@ import {useEffect} from "react";
 import AppShell from "@/components/layout/AppShell";
 import EditorialArrival from "@/components/menu/EditorialArrival";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 
 export default function BranchesPage() {
     const features = useStorefrontFeatures();
@@ -14,6 +15,7 @@ export default function BranchesPage() {
     return <AppShell editorial showSocialPopup={false}>
         <EditorialArrival campaignsEnabled={features?.homepageCampaigns === true}
             branchExperience={features?.branchExperience === true}
+            directOrdering={usesDirectOrderingHome(features)}
             occasionEnquiries={features?.occasionEnquiries === true}
             accessible={features?.accessibleOrderingV2 === true} />
     </AppShell>;

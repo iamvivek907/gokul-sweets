@@ -89,6 +89,8 @@ try{for(const scenario of ['slow-menu-search','stalled-offer','pincode-change','
  await page.goto(`${base}/menu`);await waitForLaunch(page);await page.locator('.gokul-menu-product-card').first().waitFor();
  if(scenario.startsWith('anchors-')){
   const card=page.locator(width>640?'.desktop-portion-card':'.mobile-portion-card');await card.waitFor();
+  await page.waitForFunction(()=>Boolean(history.state?.gokulMenuEntry));
+  const menuEntry=await page.evaluate(()=>history.state.gokulMenuEntry);
   // Extra preceding content makes native fragment scrolling observable on both viewports.
   await page.locator('#gokul-product-10').evaluate(node=>{const spacer=document.createElement('div');spacer.style.height='1600px';node.parentElement.before(spacer);});
   for(const id of [10,11]){
@@ -100,6 +102,12 @@ try{for(const scenario of ['slow-menu-search','stalled-offer','pincode-change','
    assert.ok(gap<=1,'every size anchor must resolve to the shared card position');
    await page.locator('[data-test-product-link]').evaluate(node=>node.remove());
   }
+  assert.equal(await page.evaluate(()=>history.state.gokulMenuEntry),menuEntry,'fragment navigation keeps the browsing entry');
+  await page.goBack();
+  await page.waitForURL('**/menu#gokul-product-10');
+  await page.goForward();
+  await page.waitForURL('**/menu#gokul-product-11');
+  assert.equal(await page.evaluate(()=>history.state.gokulMenuEntry),menuEntry,'fragment Back and Forward keep the browsing entry');
   assert.equal(errors.length,0,errors.join('\n'));await context.close();continue;
  }
  if(ratingScenario){

@@ -13,6 +13,7 @@ import BranchSelector from "@/components/branch/BranchSelector";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {useCart} from "@/hooks/useCart";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import CustomerNotificationBell from "@/components/customer/CustomerNotificationBell";
 import CustomerAccountLink from "@/components/customer/CustomerAccountLink";
 import ReferenceWordmark from "./ReferenceWordmark";
@@ -24,6 +25,7 @@ export default function Header() {
     const {branch} = useSelectedBranch();
     const cart = useCart();
     const pathname = usePathname();
+    const stayOnPage = usesDirectOrderingHome(features) && (pathname === "/" || pathname === "/menu");
 
     return (
         <header
@@ -97,7 +99,7 @@ export default function Header() {
 
                 {futuristic && pathname !== "/branches" && !pathname.startsWith("/checkout/") && <div className="future-branch-control">
                     {features?.cartSwitchPreview || cart.isEmpty
-                        ? <BranchSelector locationControl />
+                        ? <BranchSelector locationControl destination={stayOnPage ? "stay" : "menu"} />
                         : <Link href="/cart" className="gokul-location-control future-branch-review" aria-label="Review cart before changing branch">
                             <span className="gokul-location-pin" aria-hidden="true"><CustomerIcon kind="pin"/></span>
                             <span className="gokul-location-name"><small><T text="PICKUP BRANCH" /></small><strong>{branch?.name ?? "Choose branch"}</strong></span>

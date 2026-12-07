@@ -1,4 +1,9 @@
 pluginManagement {
+    repositories {
+        // Resolve plugin dependencies directly from Maven Central.
+        mavenCentral()
+        gradlePluginPortal()
+    }
     plugins {
         id 'org.jetbrains.kotlin.jvm' version '2.4.10'
     }

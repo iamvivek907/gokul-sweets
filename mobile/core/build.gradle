@@ -1,0 +1,17 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'in.gokulsweets.mobile.core'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 26
+        buildConfigField 'String', 'API_ORIGIN', '"https://api-dev.gokulsweets.in"'
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+}

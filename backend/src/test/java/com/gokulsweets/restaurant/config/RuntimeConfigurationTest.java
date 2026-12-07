@@ -25,6 +25,7 @@ class RuntimeConfigurationTest {
                         .filter(key -> key.startsWith("gokul.features."))
                         .filter(key -> !key.endsWith("future-ordering-days"))
                         .filter(key -> !key.endsWith("branch-experience"))
+                        .filter(key -> !key.equals("gokul.features.pre-home-intent-gateway"))
                         .filter(
                                 key ->
                                         !List.of(
@@ -46,6 +47,8 @@ class RuntimeConfigurationTest {
         assertThat(properties.getProperty("gokul.features.customer-account-hub"))
                 .endsWith(":true}");
         assertThat(properties.getProperty("gokul.features.branch-experience")).endsWith(":true}");
+        assertThat(properties.getProperty("gokul.features.pre-home-intent-gateway"))
+                .isEqualTo("${GOKUL_FEATURES_PRE_HOME_INTENT_GATEWAY:false}");
         assertThat(properties.getProperty("gokul.features.planned-pickup-production"))
                 .endsWith(":true}");
         assertThat(properties.getProperty("gokul.features.planned-delivery-production"))

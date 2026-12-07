@@ -1,4 +1,5 @@
 "use client";
+import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import {useEffect,useRef,useState} from "react";
 import {useTranslation} from "@/lib/language";
 import LinkFeedback from "@/components/common/LinkFeedback";
@@ -113,7 +114,7 @@ export default function BottomNavigation() {
     },[pathname,modern,checkoutExperienceV2]);
 
     const selectedBranch = useSelectedBranch().branch;
-    const homeHref = features?.branchExperience === true
+    const homeHref = !usesDirectOrderingHome(features) && features?.branchExperience === true
         ? selectedBranch ? `/branches/${selectedBranch.id}` : "/branches"
         : "/";
 

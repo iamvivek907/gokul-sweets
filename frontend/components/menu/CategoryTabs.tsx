@@ -12,7 +12,7 @@ interface CategoryTabsProps {
         MenuCategory[];
 
     selectedCategoryId:
-        number | null;
+        number | null | undefined;
 
     onSelect:
         (categoryId: number | null) => void;

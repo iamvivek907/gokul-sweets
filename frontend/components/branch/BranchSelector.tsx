@@ -51,7 +51,7 @@ function StartFreshDialog({branchName, itemCount, onKeep, onConfirm}: {
 }
 
 
-export default function BranchSelector({compact = false, locationControl = false, cardBranch, destination = "menu", actionLabel}: {compact?: boolean; locationControl?: boolean; cardBranch?: Branch; destination?: "menu" | "branchHome" | "occasions"; actionLabel?: string}) {
+export default function BranchSelector({compact = false, locationControl = false, cardBranch, destination = "menu", actionLabel}: {compact?: boolean; locationControl?: boolean; cardBranch?: Branch; destination?: "menu" | "branchHome" | "occasions" | "stay"; actionLabel?: string}) {
     const translate = useTranslation();
     const router = useRouter();
     const uniqueId = useId();
@@ -200,7 +200,14 @@ export default function BranchSelector({compact = false, locationControl = false
         );
 
         closePopover();
-        router.push(destination === "branchHome" ? `/branches/${selectedBranch.id}` : destination === "occasions" ? "/occasions" : "/menu");
+        navigateAfterSelection(selectedBranch);
+    }
+
+    function navigateAfterSelection(selectedBranch: Branch) {
+        if (destination === "stay") return;
+        const href = destination === "branchHome" ? `/branches/${selectedBranch.id}`
+            : destination === "occasions" ? "/occasions" : "/menu";
+        router.push(href);
     }
 
     function closePopover() {
@@ -233,7 +240,7 @@ export default function BranchSelector({compact = false, locationControl = false
         selectBranch(proposedBranch);
         setProposedBranch(null);
         closePopover();
-        router.push(destination === "branchHome" ? `/branches/${proposedBranch.id}` : destination === "occasions" ? "/occasions" : "/menu");
+        navigateAfterSelection(proposedBranch);
     }
 
 
