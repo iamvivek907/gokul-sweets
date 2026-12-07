@@ -47,6 +47,9 @@ public class AdminOrderWorkflowService {
                     OrderStatus.OUT_FOR_DELIVERY,
                     OrderStatus.DELIVERED);
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gokulsweets.restaurant.order.acceptance.OrderAcceptance orderAcceptance;
+
     private final OrderRepository orderRepository;
 
     private final AdminOrderQueryService adminOrderQueryService;
@@ -303,6 +306,9 @@ public class AdminOrderWorkflowService {
             if (currentStatus != OrderStatus.CONFIRMED) {
                 return PreparationBatchResult.STATUS_CHANGED;
             }
+            if (orderAcceptance != null && !orderAcceptance.allowsPreparation(order.getId())) {
+                return PreparationBatchResult.NOT_ELIGIBLE;
+            }
             PreparationEligibility eligibility = preparationEligibilityService.evaluate(order);
             if (!eligibility.canStartPreparation()) {
                 log.debug(
@@ -362,6 +368,10 @@ public class AdminOrderWorkflowService {
                 MethodTiming.start(
                         AdminOrderWorkflowService.class, "requirePreparationEligibility(Order)");
         try {
+            if (orderAcceptance != null && !orderAcceptance.allowsPreparation(order.getId())) {
+                throw new IllegalStateException(
+                        "Accept this paid order before starting preparation.");
+            }
             PreparationEligibility eligibility = preparationEligibilityService.evaluate(order);
             if (eligibility.canStartPreparation()) {
                 return;

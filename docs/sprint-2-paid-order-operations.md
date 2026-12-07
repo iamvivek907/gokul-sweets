@@ -1,0 +1,47 @@
+# Sprint 2 paid orders and branch operations
+
+## Rollout
+
+The backend applies Flyway migrations V165 and V166 before the corresponding features can run. The existing order and payment statuses remain authoritative for existing clients. An optional `branchAcceptanceStatus` on customer order details distinguishes captured payment from acknowledgement by the branch.
+
+| Environment variable | Default | Enable when |
+| --- | --- | --- |
+| `GOKUL_ORDER_ACCEPTANCE_ENABLED` | `false` | The background worker, staff inbox and intended notification channels are available. Start with one staffed branch. |
+| `GOKUL_ORDER_ACCEPTANCE_POLL_MS` | `15000` | Keep the polling cadence comfortably below one third of the branch response window. |
+| `GOKUL_STAFF_DEVICE_SESSIONS_ENABLED` | `false` | Secure cookie staff sessions are active and a native client has an approved credential handoff and secure storage. |
+
+Use **Order desk → Branch acceptance settings** to select the branch's lead, backup and manager and set its deadline. The three staff must be distinct and eligible for preparation at that branch. A disabled global or branch switch stops new enrollment. Open decisions keep their deadlines, notifications and recovery rules. A manager must explicitly resume a paused branch even after disabling new enrollment.
+
+## Paid order flow
+
+1. Verified capture creates one acceptance record in the payment transaction for an enrolled branch. Duplicate capture callbacks and older orders reuse their original outcome. Checkout holds are committed by the existing payment flow.
+2. The desk shows paid orders awaiting a branch decision. The inbox alerts the duty lead first, then the backup and manager at thirds of the response window. Web push targets subscribed devices. Configured staff email can also carry backup, manager and timeout alerts.
+3. A branch-authorized staff member accepts, or a staff member with cancellation permission declines with a reason. Mutating requests use an idempotency key. Accept, decline and timeout serialize under the order lock. Acceptance records the named handler. KOT release still requires the preparation schedule and uses the existing print idempotency.
+4. If nobody responds, the worker records the timeout, pauses new checkout at that branch and alerts the manager. It then reconciles the order in a separate transaction. An inventory or payment reconciliation failure can retry without undoing the branch pause. Verify an unresolved order before manually changing inventory, capacities or payment.
+5. Decline and timeout use the existing cancellation, inventory, capacity and refund handling. A captured payment stays refund pending until provider reconciliation reports its result. A successful provider response is required before presenting a completed refund.
+
+## API and client contracts
+
+| Endpoint | Access and behavior |
+| --- | --- |
+| `GET /api/admin/order-acceptance?branchId=…` | Current staff cookie, branch access and order view permission. Returns the current urgent queue and acknowledged records still awaiting preparation. |
+| `POST /api/admin/order-acceptance/{number}/decision` | Branch access, CSRF and preparation or cancellation permission depending on the command. Send a UUID in `Idempotency-Key`. Reuse it for the same command after an ambiguous result. |
+| `GET/PUT /api/admin/order-acceptance/branches/{id}` | Branch managers with branch-management permission. Reads or stores future enrollment settings. |
+| `POST /api/admin/order-acceptance/branches/{id}/resume` | Branch-management permission and branch access. Clears the checkout pause after staffing is confirmed. |
+| `POST /api/admin/auth/device-sessions?branchId=…` | Existing authenticated and CSRF-verified web session with branch and order view access. Issues an opaque credential for that account and branch. Use the approved handoff for device provisioning. |
+| `DELETE /api/admin/auth/device-sessions/{id}` | Revokes a device owned by the current web account. |
+| `GET /api/mobile/v1/staff/session` | Bearer-authenticated native scope verification. Checks account, active branch, membership, role, permission, parent session, expiry and revocation. |
+| `POST /api/mobile/v1/staff/session/renew` | Extends an active credential by up to 20 minutes with a twelve-hour cap from issue. |
+| `DELETE /api/mobile/v1/staff/session` | Signs out the presenting device. Revocation is idempotent. |
+
+The staff native login and secure device handoff are delivered by GET-17. Rider identity has a separate lifecycle under GET-28. The browser uses the existing staff cookie and CSRF contract and publishes an invalidation signal across tabs. The published signal contains no account details.
+
+Delivery check retains the selected branch, verifies the address and map pin through existing zone rules, names unavailable cart products, and invalidates the quote when the address area, pin, date, branch or cart changes. The final confirmation still validates the price, stock and rider capacity before reserving anything. Changing the selected branch preserves the cart and prompts the customer to review it.
+
+## DEV acceptance checks
+
+- Verify the previous pickup flow with both switches OFF. Check capture, scheduling, ticket printing and Ready on a legacy order.
+- Enable enrollment in one DEV branch. Replay a verified capture and make two competing decisions. Check the single outcome, named staff handler and duplicate-safe KOT.
+- Disable the lead device, then ignore the backup. Check target and timing of each alert, manager visibility, branch pause and reservation release. Test an ambiguous refund provider response and later reconciliation.
+- Verify saved address use, manual entry, denied location, outside coverage, unavailable items, closed branch and branch change while a request is in flight. Confirm the reserved price remains authoritative.
+- Verify logout in a second browser tab, device revocation, wrong-branch claims, staff role changes and expiry. Verify a mobile bearer credential is rejected by browser-only admin routes.

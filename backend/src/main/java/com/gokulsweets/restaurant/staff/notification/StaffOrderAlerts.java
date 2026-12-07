@@ -259,7 +259,8 @@ SELECT ?, 'paid:' || o.id, o.id, o.branch_id, 'NEW_ORDER', 'ORDER_VIEW', LEFT('N
   ELSE 'Pickup ' || to_char(s.slot_date, 'DD Mon YYYY') || ', ' || to_char(s.start_time, 'HH12:MI AM') || ' IST. Check the preparation queue.' END
 FROM payments p JOIN orders o ON o.id = p.order_id JOIN branches b ON b.id = o.branch_id
 LEFT JOIN pickup_slots s ON s.id = o.pickup_slot_id
-WHERE p.id = ? AND p.payment_status = 'PAID' AND o.order_status = 'CONFIRMED'
+LEFT JOIN paid_order_acceptance a ON a.order_id = o.id
+WHERE a.order_id IS NULL AND p.id = ? AND p.payment_status = 'PAID' AND o.order_status = 'CONFIRMED'
 ON CONFLICT(environment, event_key) DO NOTHING
 """,
                     scope(),
@@ -607,6 +608,28 @@ ON CONFLICT(environment, event_key) DO NOTHING
                                 Boolean.class,
                                 event.enquiryId(),
                                 scope()));
+            if (event.kind().startsWith("ACCEPTANCE_")) {
+                int stage =
+                        switch (event.kind()) {
+                            case "ACCEPTANCE_DUE" -> 0;
+                            case "ACCEPTANCE_BACKUP" -> 1;
+                            case "ACCEPTANCE_MANAGER" -> 2;
+                            default -> 3;
+                        };
+                return Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                """
+SELECT EXISTS (SELECT 1 FROM paid_order_acceptance a
+JOIN orders o ON o.id=a.order_id WHERE a.order_id=? AND a.branch_id=? AND o.branch_id=a.branch_id
+AND ((?=3 AND a.state='TIMED_OUT') OR
+     (a.state='PENDING' AND o.order_status='CONFIRMED' AND a.stage=? AND a.deadline>clock_timestamp())))
+""",
+                                Boolean.class,
+                                event.orderId(),
+                                event.branchId(),
+                                stage,
+                                stage));
+            }
             Order order = orders.findById(event.orderId()).orElse(null);
             if (order == null || order.getBranch().getId() != event.branchId()) return false;
             if (event.kind().equals("NEW_ORDER"))
@@ -674,15 +697,17 @@ ON CONFLICT(environment, event_key) DO NOTHING
                     scheduled == null ? null : scheduled.toLocalDateTime(),
                     rs.getTimestamp("created_at").toInstant(),
                     rs.getObject("enquiry_id", java.util.UUID.class),
-                    rs.getObject("enquiry_id") == null
-                            ? "/admin/orders/"
-                                    + java.net.URLEncoder.encode(
-                                            rs.getString("order_number"),
-                                            java.nio.charset.StandardCharsets.UTF_8)
-                            : "/admin/occasion-enquiries?branch="
-                                    + rs.getLong("branch_id")
-                                    + "&enquiry="
-                                    + rs.getObject("enquiry_id"),
+                    rs.getString("kind").startsWith("ACCEPTANCE_")
+                            ? "/admin/order-desk?branch=" + rs.getLong("branch_id")
+                            : rs.getObject("enquiry_id") == null
+                                    ? "/admin/orders/"
+                                            + java.net.URLEncoder.encode(
+                                                    rs.getString("order_number"),
+                                                    java.nio.charset.StandardCharsets.UTF_8)
+                                    : "/admin/occasion-enquiries?branch="
+                                            + rs.getLong("branch_id")
+                                            + "&enquiry="
+                                            + rs.getObject("enquiry_id"),
                     rs.getObject("customer_order_number", Long.class));
         } finally {
             MethodTiming.finish(

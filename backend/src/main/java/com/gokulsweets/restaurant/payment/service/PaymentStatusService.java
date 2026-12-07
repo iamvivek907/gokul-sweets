@@ -55,6 +55,9 @@ public class PaymentStatusService {
 
     private final com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts staffAlerts;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gokulsweets.restaurant.order.acceptance.OrderAcceptance orderAcceptance;
+
     // =========================================================
     // MARK PAID
     // =========================================================
@@ -250,6 +253,7 @@ public class PaymentStatusService {
             if (pickupCodes != null) pickupCodes.issueForPaidPayment(paymentId);
             loyalty.reconcile(payment.getOrder().getId());
             notifications.paymentChanged(paymentId);
+            if (orderAcceptance != null) orderAcceptance.enroll(paymentId);
             staffAlerts.paymentConfirmed(paymentId);
             log.info(
                     "Payment marked paid, order confirmed and rebate redemption processed:"

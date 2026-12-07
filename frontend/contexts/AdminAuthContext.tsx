@@ -20,9 +20,12 @@ interface AdminAuthContextValue {
 
 const AdminAuthContext = createContext<AdminAuthContextValue | undefined>(undefined);
 const changeEvent = "gokul-admin-session-change";
+const changeStorageKey = "gokul-admin-session-revision";
 
 function broadcast() {
-    window.dispatchEvent(new Event(changeEvent));
+    try {
+        localStorage.setItem(changeStorageKey, crypto.randomUUID());
+    } catch { /* Focus checks remain available without browser storage. */ }
     try {
         const channel = new BroadcastChannel(changeEvent);
         channel.postMessage("changed");
@@ -54,7 +57,10 @@ export function AdminAuthProvider({children}: {children: ReactNode}) {
             setVerificationFailed(false);
             setReady(true);
         }).catch(() => {
-            if (!controller.signal.aborted) setVerificationFailed(true);
+            if (!controller.signal.aborted) {
+                setVerificationFailed(true);
+                setReady(true);
+            }
         }).finally(() => {
             if (pending.current?.controller === controller) pending.current = null;
         });
@@ -71,6 +77,8 @@ export function AdminAuthProvider({children}: {children: ReactNode}) {
                 return;
             }
             invalidateAdminSessionCheck();
+            setProfile(null);
+            setReady(false);
             cancelCheck();
             check();
         };
@@ -80,6 +88,11 @@ export function AdminAuthProvider({children}: {children: ReactNode}) {
             channel = new BroadcastChannel(changeEvent);
             channel.onmessage = checkChangedSession;
         } catch { /* PWA private mode */ }
+        const storage = (event: StorageEvent) => {
+            if (event.key === changeStorageKey) checkChangedSession();
+        };
+        window.addEventListener("storage", storage);
+        window.addEventListener("pageshow", check);
         window.addEventListener(staffSessionCheckEvent, check);
         window.addEventListener(staffCsrfRejectedEvent, checkChangedSession);
         window.addEventListener("focus", check);
@@ -91,6 +104,8 @@ export function AdminAuthProvider({children}: {children: ReactNode}) {
             cancelCheck();
             signOutRequest.current?.abort();
             channel?.close();
+            window.removeEventListener("storage", storage);
+            window.removeEventListener("pageshow", check);
             window.removeEventListener(staffSessionCheckEvent, check);
             window.removeEventListener(staffCsrfRejectedEvent, checkChangedSession);
             window.removeEventListener("focus", check);

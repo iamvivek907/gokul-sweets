@@ -24,7 +24,8 @@ export default function MobileOrderDetail({order, status, onRefresh, trackingEna
     const paid = order.paymentStatus === "PAID";
     const delivery = order.fulfillmentType === "DELIVERY";
     const completed = order.orderStatus === (delivery ? "DELIVERED" : "PICKED_UP");
-    const pickupCode = paid && !delivery && ["CONFIRMED", "PREPARING", "READY_FOR_PICKUP", "PICKUP_WINDOW_EXPIRED"].includes(order.orderStatus);
+    const pickupCode = order.branchAcceptanceStatus !== "PENDING" && order.branchAcceptanceStatus !== "TIMED_OUT"
+        && paid && !delivery && ["CONFIRMED", "PREPARING", "READY_FOR_PICKUP", "PICKUP_WINDOW_EXPIRED"].includes(order.orderStatus);
     const date = delivery ? order.deliveryDate : order.pickupDate;
     const start = delivery ? order.deliveryStartTime : order.pickupStartTime;
     const end = delivery ? order.deliveryEndTime : order.pickupEndTime;

@@ -329,8 +329,10 @@ export default function OrderDetailPage() {
 
     }, [fetchOrder, shouldPoll, applyResult]);
 
+    const awaitingBranch = order?.orderStatus === "CONFIRMED"
+        && (order.branchAcceptanceStatus === "PENDING" || order.branchAcceptanceStatus === "TIMED_OUT");
     const currentTimelineIndex =
-        order
+        order && !awaitingBranch
             ? (order.fulfillmentType === "DELIVERY" ? DELIVERY_TIMELINE_INDEX : TIMELINE_INDEX)[order.orderStatus] ?? -1
             : -1;
 
@@ -340,6 +342,10 @@ export default function OrderDetailPage() {
                 order
                     ? order.orderStatus === "CONFIRMED" && order.paymentStatus !== "PAID"
                         ? {label: "Payment verification pending", message: "We cannot confirm payment yet. Check again shortly or contact the branch if you were charged.", tone: "amber" as const}
+                        : order.orderStatus === "CONFIRMED" && order.branchAcceptanceStatus === "TIMED_OUT"
+                            ? {label: "Branch response timed out", message: "We’re reviewing your payment and preparing the cancellation. Check this page for an update.", tone: "amber" as const}
+                        : order.orderStatus === "CONFIRMED" && order.branchAcceptanceStatus === "PENDING"
+                            ? {label: "Waiting for the branch", message: "Payment received. The branch is reviewing your order.", tone: "amber" as const}
                         : order.orderStatus === "CONFIRMED" && order.paymentStatus === "PAID"
                             ? {...getOrderStatusPresentation(order.orderStatus, order.fulfillmentType), tone: "green" as const}
                             : getOrderStatusPresentation(order.orderStatus, order.fulfillmentType)
@@ -415,7 +421,7 @@ export default function OrderDetailPage() {
         <AppShell orderConfirmed={order?.paymentStatus==="PAID"}>
             <NotificationReadOnOpen orderNumber={orderNumber} />
             {currentOrder.refreshError && <p role="alert" className="m-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">{currentOrder.refreshError} <button type="button" disabled={refreshing} onClick={() => void handleRefresh()}><T text="Try again" /></button></p>}
-            {order.paymentStatus==="PAID" && order.fulfillmentType!=="DELIVERY" && ["CONFIRMED","PREPARING","READY_FOR_PICKUP","PICKUP_WINDOW_EXPIRED"].includes(order.orderStatus) && <div className="mx-auto w-full max-w-3xl px-4 sm:px-6"><PickupCodeCard orderNumber={orderNumber}/></div>}
+            {!awaitingBranch && order.paymentStatus==="PAID" && order.fulfillmentType!=="DELIVERY" && ["CONFIRMED","PREPARING","READY_FOR_PICKUP","PICKUP_WINDOW_EXPIRED"].includes(order.orderStatus) && <div className="mx-auto w-full max-w-3xl px-4 sm:px-6"><PickupCodeCard orderNumber={orderNumber}/></div>}
             <section className="mx-auto w-full max-w-3xl px-4 pb-28 pt-5 sm:px-6 sm:pt-7">
 
                 <button
@@ -444,7 +450,7 @@ export default function OrderDetailPage() {
                     </div>
 
                     <div className={`mt-5 rounded-2xl border p-4 ${getStatusClasses(status.tone)}`}>
-                        {order.orderStatus === "CONFIRMED" && order.paymentStatus === "PAID" &&
+                        {!awaitingBranch && order.orderStatus === "CONFIRMED" && order.paymentStatus === "PAID" &&
                             <p className="mb-2 flex items-center gap-3 text-xl font-bold text-green-800"><span aria-hidden="true" className="flex h-10 w-10 items-center justify-center rounded-full bg-green-700 text-white">✓</span> <T text="Confirmed" /></p>}
                         <p className="font-bold">{status.label}</p>
                         <p className="mt-1 text-sm leading-6">{status.message}</p>
@@ -474,7 +480,7 @@ export default function OrderDetailPage() {
 
                     {["REFUND_PENDING","REFUNDED","REFUND_FAILED"].includes(order.paymentStatus??"") && <OrderCancellation orderNumber={order.orderNumber} onChanged={() => void handleRefresh()} />}
 
-                    {showOperationalTimeline && (
+                    {showOperationalTimeline && !awaitingBranch && (
                         <div className="mt-7">
                             <h2 className="text-lg font-bold text-[#241715]">Order progress</h2>
                             <div className="mt-5 space-y-0">

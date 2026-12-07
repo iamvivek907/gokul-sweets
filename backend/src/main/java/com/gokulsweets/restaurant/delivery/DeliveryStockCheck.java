@@ -137,6 +137,7 @@ public class DeliveryStockCheck {
                                             a -> a.getBranchProduct().getId(),
                                             Function.identity()));
             LocalDate today = LocalDate.now(inventoryClock);
+            var unavailableProducts = new java.util.ArrayList<Long>();
             for (var item : items) {
                 var id = item.branchProduct().getId();
                 var policy = byId.get(id);
@@ -156,15 +157,16 @@ public class DeliveryStockCheck {
                         || policy.getControlMode() == InventoryControlMode.SLOT_CAPACITY
                         || policy.getInventoryUnit() != unit
                         || allocation.getInventoryUnit() != unit
-                        || date.isAfter(today.plusDays(policy.getBookingHorizonDays())))
-                    return new Check(
-                            false,
-                            "One or more cart items lack a valid online allocation for this date.");
+                        || date.isAfter(today.plusDays(policy.getBookingHorizonDays()))) {
+                    unavailableProducts.add(item.product().getId());
+                    continue;
+                }
                 var available = availability.calculate(allocation, policy);
-                if (!available.orderable() || available.availableQuantity().compareTo(quantity) < 0)
-                    return new Check(
-                            false,
-                            "One or more cart items lack enough available stock for this date.");
+                if (!available.orderable()
+                        || available.availableQuantity().compareTo(quantity) < 0) {
+                    unavailableProducts.add(item.product().getId());
+                    continue;
+                }
                 if (startsAt != null) {
                     LocalDateTime windowStart = date.atTime(startsAt);
                     if (policy.getControlMode() != InventoryControlMode.DAILY_PRODUCTION
@@ -179,6 +181,12 @@ public class DeliveryStockCheck {
                                         + " window.");
                 }
             }
+            if (!unavailableProducts.isEmpty()) {
+                return new Check(
+                        false,
+                        "Some cart items do not have enough approved stock for this date.",
+                        List.copyOf(unavailableProducts));
+            }
             return new Check(true, null);
         } finally {
             MethodTiming.finish(
@@ -192,7 +200,18 @@ public class DeliveryStockCheck {
      * Immutable check data contract.
      *
      * @param available the available
-     * @param reason the reason
+     * @param reason why the cart cannot be offered
+     * @param unavailableProductIds catalog IDs affected by the stock check
      */
-    public record Check(boolean available, String reason) {}
+    public record Check(boolean available, String reason, List<Long> unavailableProductIds) {
+        /**
+         * Represents a stock result without product-specific failures.
+         *
+         * @param available whether stock supports the request
+         * @param reason optional reason for rejection
+         */
+        public Check(boolean available, String reason) {
+            this(available, reason, List.of());
+        }
+    }
 }

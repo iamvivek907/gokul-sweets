@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+
+const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const browser = await chromium.launch({headless: true});
+const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
+const today = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date());
+const branch = {id: 1, code: "MAIN", name: "Main branch", active: true, operational: true};
+const alternate = {id: 2, code: "ALT", name: "Other branch", active: true, operational: true};
+const product = {id: 101, name: "Kaju katli", price: 300, saleMode: "UNIT", available: true};
+const headers = {
+    "Access-Control-Allow-Origin": base,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, x-staff-csrf, idempotency-key",
+    "Access-Control-Expose-Headers": "X-Staff-CSRF",
+    "X-Staff-CSRF": "test-csrf"
+};
+
+try {
+    const context = await browser.newContext({viewport: {width: 390, height: 900}, serviceWorkers: "block"});
+    await context.addInitScript(({branch, product}) => {
+        Object.defineProperty(window, "BroadcastChannel", {value: undefined});
+        if (!localStorage.getItem("gokul-selected-branch")) {
+            localStorage.setItem("gokul-selected-branch", JSON.stringify(branch));
+            localStorage.setItem("gokul-cart", JSON.stringify({branchId: branch.id, items: [{product, quantity: 1}]}));
+        }
+        Object.defineProperty(navigator, "geolocation", {
+            value: {getCurrentPosition: (_, failure) => failure({code: 1})}
+        });
+    }, {branch, product});
+    let signedIn = true;
+    let accepted = false;
+    let key;
+    let decisions = 0;
+    let quotes = 0;
+    const decision = () => ({
+        orderNumber: "GOKUL-PAID-TEST",
+        state: accepted ? "ACCEPTED" : "PENDING",
+        deadline: new Date(Date.now() + 120000).toISOString(),
+        stage: 0,
+        handler: accepted ? "Duty lead one" : null
+    });
+    await context.route("**/api/**", async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (request.method() === "OPTIONS") return route.fulfill({status: 204, headers});
+        let json = [];
+        if (path === "/api/storefront/features") json = {
+            today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
+            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true
+        };
+        else if (path === "/api/branches") json = [branch, alternate];
+        else if (path === "/api/branches/1") json = branch;
+        else if (path === "/api/branches/2") json = alternate;
+        else if (path === "/api/customer/identity/account") json = {
+            addresses: [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}]
+        };
+        else if (path === "/api/admin/auth/me") {
+            if (!signedIn) return route.fulfill({status: 401, headers, json: {}});
+            json = {staffId: 7, fullName: "Duty lead one", username: "lead", roleName: "MANAGER", branchIds: [1, 2],
+                permissions: ["ORDER_VIEW", "ORDER_START_PREPARATION", "ORDER_CANCEL"]};
+        } else if (path === "/api/admin/order-acceptance") {
+            json = url.searchParams.get("branchId") === "1" ? [decision()] : [];
+        } else if (path.endsWith("/GOKUL-PAID-TEST/decision")) {
+            decisions++;
+            const sentKey = request.headers()["idempotency-key"];
+            assert.ok(sentKey);
+            assert.equal(request.headers()["x-staff-csrf"], "test-csrf");
+            assert.equal(request.postDataJSON().action, "ACCEPT");
+            if (decisions === 1) {
+                key = sentKey;
+                return route.abort("failed");
+            }
+            assert.equal(sentKey, key);
+            accepted = true;
+            json = decision();
+        } else if (path === "/api/storefront/delivery/quote") {
+            quotes++;
+            assert.equal(request.postDataJSON().branchId, 1);
+            assert.equal(request.postDataJSON().postalCode, "226001");
+            assert.equal(request.postDataJSON().latitude, 26.85);
+            json = {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
+                unavailableProductIds: [product.id]};
+        } else if (path === "/api/admin/orders/queue") json = {orders: [], returnedCount: 0, limit: 50, hasMore: false};
+        else if (path === "/api/admin/orders/planning") json = {orders: [], slots: [], counts: {}, page: 0, total: 0};
+        else if (path === "/api/admin/orders/queue/counts") json = {eligible: 0, preparing: 0, ready: 0, actionableTotal: 0};
+        return route.fulfill({headers, json});
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    await page.goto(`${base}/delivery/check`);
+    await page.getByLabel("Use a saved address").selectOption("10");
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByRole("button", {name: "Use my location"}).click();
+    await page.getByText(/Location is unavailable or permission was declined/).waitFor();
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Map pin coordinates (latitude, longitude)").fill("26.85,80.94");
+    await page.getByRole("button", {name: "Check area"}).click();
+    await page.getByText("Unavailable for delivery", {exact: true}).waitFor();
+    await page.getByText("Kaju katli", {exact: true}).waitFor();
+    assert.equal(quotes, 1);
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road East");
+    await page.getByText("Unavailable for delivery", {exact: true}).waitFor({state: "hidden"});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.goto(`${base}/admin/order-desk?branch=1`);
+    const queue = page.getByRole("region", {name: "Paid orders awaiting branch acceptance"});
+    await queue.getByRole("button", {name: "Decline", exact: true}).click();
+    await queue.getByText("Enter a reason before declining an order.").waitFor();
+    assert.equal(decisions, 0);
+    await queue.getByRole("button", {name: "Accept", exact: true}).click();
+    await queue.getByText(/Decision could not be confirmed/).waitFor();
+    await queue.getByRole("button", {name: "Accept", exact: true}).click();
+    await queue.getByText("Accepted · Duty lead one", {exact: true}).waitFor();
+    assert.equal(decisions, 2);
+    await page.getByLabel("Branch", {exact: true}).selectOption("2");
+    await queue.waitFor({state: "hidden"});
+    await page.getByLabel("Branch", {exact: true}).selectOption("1");
+    await queue.getByText("Accepted · Duty lead one", {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    const other = await context.newPage();
+    await other.goto(`${base}/about`);
+    signedIn = false;
+    await other.evaluate(() => localStorage.setItem("gokul-admin-session-revision", crypto.randomUUID()));
+    await page.waitForURL("**/admin/login");
+    await queue.waitFor({state: "hidden"});
+    await context.close();
+    console.log("Sprint 2 delivery, order acceptance retry, branch isolation and cross-tab logout passed");
+} finally {
+    await browser.close();
+}

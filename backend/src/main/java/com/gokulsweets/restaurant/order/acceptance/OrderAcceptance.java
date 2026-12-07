@@ -1,0 +1,613 @@
+package com.gokulsweets.restaurant.order.acceptance;
+
+import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
+import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.order.correction.OrderCorrectionService;
+import com.gokulsweets.restaurant.order.repository.OrderRepository;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.PermissionName;
+import com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+
+/** Records branch acceptance independently of the payment and kitchen state machines. */
+@Service
+@RequiredArgsConstructor
+public class OrderAcceptance {
+
+    private final JdbcTemplate jdbc;
+    private final OrderRepository orders;
+    private final StaffAuthorizationService authorization;
+    private final OrderCorrectionService corrections;
+    private final StaffOrderAlerts alerts;
+    private final CustomerNotificationInbox customerNotifications;
+
+    @Value("${gokul.order-acceptance.enabled:false}")
+    private boolean enabled;
+
+    /**
+     * Branch rosters apply only to future captured orders.
+     *
+     * @param enabled enrolls newly captured orders
+     * @param deadlineSeconds response window
+     * @param dutyLeadId first contact
+     * @param backupId second contact
+     * @param managerId final escalation contact
+     */
+    public record Policy(
+            boolean enabled, int deadlineSeconds, long dutyLeadId, long backupId, long managerId) {}
+
+    /** Eligible roster member for the currently managed branch. */
+    public record RosterMember(long id, String name, boolean manager) {}
+
+    /** Manager view of the stored branch configuration and current pause. */
+    public record Settings(
+            boolean available, Policy policy, boolean paused, List<RosterMember> roster) {}
+
+    /**
+     * Loads the branch policy and eligible staff under the same permission as configuration.
+     *
+     * @param branchId branch administered by the current staff member
+     * @return current configuration and roster choices
+     */
+    @Transactional(readOnly = true)
+    public Settings settings(long branchId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "settings(long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            var stored =
+                    jdbc.query(
+                            """
+SELECT enabled,deadline_seconds,duty_lead_id,backup_id,manager_id,paused_at
+FROM branch_order_acceptance_settings WHERE branch_id=?
+""",
+                            (rs, row) ->
+                                    new Settings(
+                                            enabled,
+                                            new Policy(
+                                                    rs.getBoolean(1),
+                                                    rs.getInt(2),
+                                                    rs.getLong(3),
+                                                    rs.getLong(4),
+                                                    rs.getLong(5)),
+                                            rs.getTimestamp(6) != null,
+                                            List.of()),
+                            branchId);
+            boolean paused = !stored.isEmpty() && stored.getFirst().paused();
+            if (!enabled && !paused) return new Settings(false, null, false, List.of());
+            var roster =
+                    jdbc.query(
+                            """
+SELECT u.id,u.full_name,r.name IN ('MANAGER','OWNER_ADMIN') AS manager
+FROM staff_users u JOIN roles r ON r.id=u.role_id
+WHERE u.active AND (r.name='OWNER_ADMIN' OR EXISTS(
+      SELECT 1 FROM staff_branch_access s WHERE s.staff_user_id=u.id AND s.branch_id=?))
+   AND EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+      WHERE rp.role_id=u.role_id AND p.name='ORDER_START_PREPARATION')
+ORDER BY u.full_name,u.id
+""",
+                            (rs, row) ->
+                                    new RosterMember(
+                                            rs.getLong(1), rs.getString(2), rs.getBoolean(3)),
+                            branchId);
+            return new Settings(
+                    enabled, stored.isEmpty() ? null : stored.getFirst().policy(), paused, roster);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "settings(long)");
+        }
+    }
+
+    /**
+     * Branch desk representation of an order acceptance record.
+     *
+     * @param orderNumber public order reference
+     * @param state current decision
+     * @param deadline database-clock deadline
+     * @param stage escalation phase
+     * @param handler recorded decision maker
+     */
+    public record Decision(
+            String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
+
+    /**
+     * Staff decision within the current response window.
+     *
+     * @param action ACCEPT or DECLINE
+     * @param reason required for a decline
+     */
+    public record Command(String action, String reason) {}
+
+    /**
+     * Saves future enrollment after validating role and branch membership.
+     *
+     * @param branchId branch administered by the current staff member
+     * @param policy new roster and deadline
+     */
+    @Transactional
+    public void configure(long branchId, Policy policy) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "configure(long,Policy)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            if (policy == null || policy.deadlineSeconds() < 60 || policy.deadlineSeconds() > 900) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a deadline of 60–900 seconds.");
+            }
+            if (policy.dutyLeadId() == policy.backupId()
+                    || policy.dutyLeadId() == policy.managerId()
+                    || policy.backupId() == policy.managerId()) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose three distinct staff members.");
+            }
+            Integer eligible =
+                    jdbc.queryForObject(
+                            """
+SELECT count(*) FROM staff_users u
+JOIN roles r ON r.id=u.role_id
+WHERE u.active AND u.id IN (?,?,?) AND
+  EXISTS(SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+      WHERE rp.role_id=u.role_id AND p.name='ORDER_START_PREPARATION') AND
+  (u.id<>? OR r.name IN ('MANAGER','OWNER_ADMIN')) AND
+  (r.name='OWNER_ADMIN' OR EXISTS(
+      SELECT 1 FROM staff_branch_access s
+      WHERE s.staff_user_id=u.id AND s.branch_id=?))
+""",
+                            Integer.class,
+                            policy.dutyLeadId(),
+                            policy.backupId(),
+                            policy.managerId(),
+                            policy.managerId(),
+                            branchId);
+            if (eligible == null || eligible != 3) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose active staff assigned to this branch.");
+            }
+            jdbc.update(
+                    """
+                    INSERT INTO branch_order_acceptance_settings
+                        (branch_id,enabled,deadline_seconds,duty_lead_id,backup_id,manager_id)
+                    VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(branch_id) DO UPDATE SET enabled=excluded.enabled,
+                        deadline_seconds=excluded.deadline_seconds,
+                        duty_lead_id=excluded.duty_lead_id,backup_id=excluded.backup_id,
+                        manager_id=excluded.manager_id
+                    """,
+                    branchId,
+                    policy.enabled(),
+                    policy.deadlineSeconds(),
+                    policy.dutyLeadId(),
+                    policy.backupId(),
+                    policy.managerId());
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "configure(long,Policy)");
+        }
+    }
+
+    /**
+     * Enrolls one confirmed order in the same transaction that verified its provider payment.
+     *
+     * @param paymentId authoritative captured payment
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void enroll(long paymentId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "enroll(long)");
+        try {
+            if (!enabled) return;
+            jdbc.update(
+                    """
+INSERT INTO paid_order_acceptance
+   (order_id,branch_id,opened_at,deadline,next_action_at,duty_lead_id,backup_id,manager_id)
+SELECT o.id,o.branch_id,t.now,t.now + s.deadline_seconds * interval '1 second',
+       t.now + (s.deadline_seconds / 3) * interval '1 second',
+       s.duty_lead_id,s.backup_id,s.manager_id
+FROM payments p JOIN orders o ON p.order_id=o.id
+JOIN branch_order_acceptance_settings s ON s.branch_id=o.branch_id
+CROSS JOIN (SELECT clock_timestamp() AS now) t
+WHERE p.id=? AND p.payment_status='PAID' AND o.order_status='CONFIRMED' AND s.enabled
+ON CONFLICT(order_id) DO NOTHING
+""",
+                    paymentId);
+            jdbc.update(
+                    """
+                    INSERT INTO paid_order_acceptance_escalations(order_id,stage,target_staff_id)
+                    SELECT a.order_id,0,a.duty_lead_id FROM paid_order_acceptance a
+                    JOIN payments p ON p.order_id=a.order_id WHERE p.id=?
+                    ON CONFLICT(order_id,stage) DO NOTHING
+                    """,
+                    paymentId);
+            publishAlertsForPayment(paymentId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "enroll(long)");
+        }
+    }
+
+    /**
+     * Rejects kitchen start while an enrolled order still needs a branch decision.
+     *
+     * @param orderId order about to enter preparation
+     * @return whether the order is legacy or accepted
+     */
+    public boolean allowsPreparation(long orderId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "allowsPreparation(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT NOT EXISTS (SELECT 1 FROM paid_order_acceptance"
+                                    + " WHERE order_id=? AND state<>'ACCEPTED')",
+                            Boolean.class,
+                            orderId));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "allowsPreparation(long)");
+        }
+    }
+
+    /**
+     * Loads the urgent orders and recently acknowledged decisions the caller may see.
+     *
+     * @param branchId requested branch
+     * @return up to 50 currently confirmed orders in decision order
+     */
+    @Transactional(readOnly = true)
+    public List<Decision> queue(long branchId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "queue(long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            return jdbc.query(
+                    """
+                    SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+                    FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+                    LEFT JOIN staff_users u ON u.id=a.handler_id
+                    WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
+                    ORDER BY (a.state='PENDING') DESC,a.deadline,a.order_id LIMIT 50
+                    """,
+                    (rs, row) -> decision(rs),
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "queue(long)");
+        }
+    }
+
+    /**
+     * Applies at most one branch decision under the same order lock used by cancellation.
+     *
+     * @param number order reference
+     * @param requestKey idempotency key
+     * @param command action and optional reason
+     * @return authoritative decision after this attempt
+     */
+    @Transactional
+    public Decision decide(String number, UUID requestKey, Command command) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "decide(String,UUID,Command)");
+        try {
+            if (requestKey == null
+                    || command == null
+                    || !("ACCEPT".equals(command.action()) || "DECLINE".equals(command.action()))) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose accept or decline.");
+            }
+            String reason = command.reason() == null ? "" : command.reason().trim();
+            if (reason.length() > 240 || ("DECLINE".equals(command.action()) && reason.isBlank())) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Provide a decline reason of up to 240 characters.");
+            }
+            var order =
+                    orders.findForUpdate(number)
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            authorization.requireBranchAccess(order.getBranch().getId());
+            authorization.requirePermission(
+                    "ACCEPT".equals(command.action())
+                            ? PermissionName.ORDER_START_PREPARATION
+                            : PermissionName.ORDER_CANCEL);
+            long actor = authorization.getCurrentStaff().getId();
+            long id = order.getId();
+            var keys =
+                    jdbc.queryForList(
+                            "SELECT actor_id,action,reason FROM paid_order_acceptance_decisions"
+                                    + " WHERE order_id=? AND request_key=?",
+                            id,
+                            requestKey);
+            if (!keys.isEmpty()) {
+                var key = keys.getFirst();
+                if (!Long.valueOf(actor).equals(key.get("actor_id"))
+                        || !command.action().equals(key.get("action"))
+                        || !reason.equals(key.get("reason"))) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Request key was already used.");
+                }
+                return load(id);
+            }
+            if (jdbc.update(
+                            """
+UPDATE paid_order_acceptance a SET state=?,handler_id=?,decided_at=clock_timestamp()
+WHERE a.order_id=? AND a.state='PENDING' AND a.deadline>clock_timestamp()
+  AND EXISTS (SELECT 1 FROM orders o WHERE o.id=a.order_id
+    AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED')
+""",
+                            "ACCEPT".equals(command.action()) ? "ACCEPTED" : "DECLINED",
+                            actor,
+                            id)
+                    != 1) return load(id);
+            jdbc.update(
+                    "INSERT INTO"
+                        + " paid_order_acceptance_decisions(order_id,request_key,actor_id,action,reason)"
+                        + " VALUES (?,?,?,?,?)",
+                    id,
+                    requestKey,
+                    actor,
+                    command.action(),
+                    reason);
+            if ("DECLINE".equals(command.action())) {
+                corrections.cancelUnaccepted(order, requestKey, reason);
+            } else {
+                customerNotifications.correction(
+                        id,
+                        requestKey,
+                        "Branch accepted your order",
+                        "The branch has acknowledged your paid order. Check your order for the"
+                                + " latest status.");
+            }
+            return load(id);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "decide(String,UUID,Command)");
+        }
+    }
+
+    /**
+     * Loads a single persisted decision.
+     *
+     * @param id order ID
+     * @return the acceptance record
+     */
+    private Decision load(long id) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "load(long)");
+        try {
+            return jdbc
+                    .query(
+                            """
+                            SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+                            FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+                            LEFT JOIN staff_users u ON u.id=a.handler_id WHERE a.order_id=?
+                            """,
+                            (rs, row) -> decision(rs),
+                            id)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "load(long)");
+        }
+    }
+
+    /**
+     * Maps one acceptance record without exposing contact information.
+     *
+     * @param rs the selected row
+     * @return mapped decision
+     * @throws SQLException if the row cannot be read
+     */
+    private static Decision decision(ResultSet rs) throws SQLException {
+        final long started = MethodTiming.start(OrderAcceptance.class, "decision(ResultSet)");
+        try {
+            return new Decision(
+                    rs.getString("order_number"),
+                    rs.getString("state"),
+                    rs.getObject("deadline", OffsetDateTime.class),
+                    rs.getInt("stage"),
+                    rs.getString("full_name"));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "decision(ResultSet)");
+        }
+    }
+
+    /**
+     * Lists due pending decisions in bounded order for the background job.
+     *
+     * @return order references eligible for escalation
+     */
+    public List<String> due() {
+        final long started = MethodTiming.start(OrderAcceptance.class, "due()");
+        try {
+            return jdbc.queryForList(
+                    """
+SELECT o.order_number FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+WHERE (a.state='PENDING' OR (a.state='TIMED_OUT' AND a.reconciled_at IS NULL))
+    AND a.next_action_at<=clock_timestamp()
+ORDER BY a.next_action_at,a.order_id LIMIT 50
+""",
+                    String.class);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "due()");
+        }
+    }
+
+    /**
+     * Advances a due order under the order lock. A timeout pauses checkout before reconciliation.
+     *
+     * @param number order reference from the due queue
+     */
+    @Transactional
+    public void advance(String number) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "advance(String)");
+        try {
+            var order = orders.findForUpdate(number).orElse(null);
+            if (order == null) return;
+            long id = order.getId();
+            long branchId = order.getBranch().getId();
+            boolean timedOut =
+                    Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE"
+                                        + " order_id=? AND state='TIMED_OUT' AND reconciled_at IS"
+                                        + " NULL AND next_action_at<=clock_timestamp())",
+                                    Boolean.class,
+                                    id));
+            if (timedOut) {
+                if ("CONFIRMED".equals(order.getOrderStatus().name())) {
+                    corrections.cancelUnaccepted(
+                            order, UUID.randomUUID(), "Branch did not accept the order in time.");
+                }
+                jdbc.update(
+                        "UPDATE paid_order_acceptance SET reconciled_at=clock_timestamp() WHERE"
+                                + " order_id=?",
+                        id);
+                return;
+            }
+            if (!"CONFIRMED".equals(order.getOrderStatus().name())) {
+                jdbc.update(
+                        "UPDATE paid_order_acceptance SET"
+                            + " state='CANCELLED',decided_at=clock_timestamp() WHERE order_id=? AND"
+                            + " state='PENDING'",
+                        id);
+                return;
+            }
+            if (jdbc.update(
+                            """
+UPDATE paid_order_acceptance SET state='TIMED_OUT',decided_at=clock_timestamp(),
+    next_action_at=clock_timestamp()
+WHERE order_id=? AND state='PENDING' AND deadline<=clock_timestamp()
+""",
+                            id)
+                    == 1) {
+                jdbc.update(
+                        "UPDATE branch_order_acceptance_settings SET"
+                            + " paused_at=COALESCE(paused_at,clock_timestamp()) WHERE branch_id=?",
+                        branchId);
+                jdbc.update(
+                        """
+INSERT INTO paid_order_acceptance_escalations(order_id,stage,target_staff_id)
+SELECT order_id,3,manager_id FROM paid_order_acceptance WHERE order_id=?
+ON CONFLICT(order_id,stage) DO NOTHING
+""",
+                        id);
+                publishAlerts(id);
+                return;
+            }
+            jdbc.update(
+                    """
+WITH advanced AS (
+   UPDATE paid_order_acceptance SET stage=stage+1,
+     next_action_at=CASE WHEN stage=0 THEN
+       opened_at + (deadline-opened_at)*2/3 ELSE deadline END
+   WHERE order_id=? AND state='PENDING' AND stage<2 AND next_action_at<=clock_timestamp()
+   RETURNING order_id,stage,backup_id,manager_id)
+INSERT INTO paid_order_acceptance_escalations(order_id,stage,target_staff_id)
+SELECT order_id,stage,CASE WHEN stage=1 THEN backup_id ELSE manager_id END FROM advanced
+ON CONFLICT(order_id,stage) DO NOTHING
+""",
+                    id);
+            publishAlerts(id);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "advance(String)");
+        }
+    }
+
+    /**
+     * Postpones a failed reconciliation so later deadlines can still be processed.
+     *
+     * @param number order that failed reconciliation
+     */
+    public void defer(String number) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "defer(String)");
+        try {
+            jdbc.update(
+                    """
+UPDATE paid_order_acceptance a SET next_action_at=clock_timestamp()+interval '1 minute'
+FROM orders o WHERE o.id=a.order_id AND o.order_number=?
+    AND a.state='TIMED_OUT' AND a.reconciled_at IS NULL
+""",
+                    number);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "defer(String)");
+        }
+    }
+
+    /**
+     * Resumes checkout after a branch manager reviews the timeout and staffing.
+     *
+     * @param branchId branch with a pending pause
+     */
+    @Transactional
+    public void resume(long branchId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "resume(long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            jdbc.update(
+                    "UPDATE branch_order_acceptance_settings SET paused_at=NULL WHERE branch_id=?",
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "resume(long)");
+        }
+    }
+
+    /**
+     * Publishes the first alert for the enrolled order tied to a provider payment.
+     *
+     * @param paymentId captured payment identifier
+     */
+    private void publishAlertsForPayment(long paymentId) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "publishAlertsForPayment(long)");
+        try {
+            var ids =
+                    jdbc.queryForList(
+                            "SELECT order_id FROM payments WHERE id=? AND order_id IS NOT NULL",
+                            Long.class,
+                            paymentId);
+            ids.forEach(this::publishAlerts);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "publishAlertsForPayment(long)");
+        }
+    }
+
+    /**
+     * Writes escalation alerts to the existing inbox and dispatch outbox in the order transaction.
+     *
+     * @param orderId order undergoing acceptance
+     */
+    private void publishAlerts(long orderId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "publishAlerts(long)");
+        try {
+            if (!alerts.enabled()) return;
+            jdbc.update(
+                    """
+INSERT INTO staff_order_alerts
+    (environment,event_key,order_id,branch_id,kind,required_permission,title,message,target_staff_id)
+SELECT ?, 'acceptance:' || a.order_id || ':' || x.stage,a.order_id,a.branch_id,
+    CASE x.stage WHEN 0 THEN 'ACCEPTANCE_DUE' WHEN 1 THEN 'ACCEPTANCE_BACKUP'
+      WHEN 2 THEN 'ACCEPTANCE_MANAGER' ELSE 'ACCEPTANCE_TIMEOUT' END,
+    'ORDER_VIEW',
+    CASE WHEN x.stage=3 THEN 'Branch acceptance timed out' ELSE 'Paid order needs acceptance' END,
+    CASE WHEN x.stage=3 THEN 'Checkout paused. Review this order and resume when staffed.'
+      ELSE 'Open the order desk to respond before the deadline.' END,
+    x.target_staff_id
+FROM paid_order_acceptance a JOIN paid_order_acceptance_escalations x ON x.order_id=a.order_id
+WHERE a.order_id=? AND
+    ((a.state='PENDING' AND x.stage=a.stage) OR (a.state='TIMED_OUT' AND x.stage=3))
+ON CONFLICT(environment,event_key) DO NOTHING
+""",
+                    alerts.scope(),
+                    orderId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "publishAlerts(long)");
+        }
+    }
+}

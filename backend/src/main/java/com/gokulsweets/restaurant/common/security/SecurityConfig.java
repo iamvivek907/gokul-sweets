@@ -192,6 +192,17 @@ public class SecurityConfig {
                                             .permitAll()
                                             .requestMatchers("/error")
                                             .permitAll()
+                                            .requestMatchers(
+                                                    HttpMethod.GET, "/api/mobile/v1/staff/session")
+                                            .permitAll()
+                                            .requestMatchers(
+                                                    HttpMethod.POST,
+                                                    "/api/mobile/v1/staff/session/renew")
+                                            .permitAll()
+                                            .requestMatchers(
+                                                    HttpMethod.DELETE,
+                                                    "/api/mobile/v1/staff/session")
+                                            .permitAll()
                                             .requestMatchers("/api/print-agent/**")
                                             .permitAll()
                                             . // Credential verification and MFA enrollment precede

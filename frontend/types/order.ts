@@ -119,6 +119,7 @@ export interface OrderResponse {
 
 
 export interface CustomerOrderResponse {
+    branchAcceptanceStatus?: "PENDING" | "ACCEPTED" | "DECLINED" | "TIMED_OUT" | "CANCELLED" | null;
     branchId?: number;
     pickupSlotId?: number | null;
     loyaltyDiscount?: number;

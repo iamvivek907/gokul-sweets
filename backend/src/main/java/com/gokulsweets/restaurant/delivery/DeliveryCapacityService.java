@@ -236,7 +236,9 @@ RETURNING id, reserved_count
                             """
                             SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
                             WHERE z.branch_id = ? AND z.postal_code = ? AND z.locality_key = ?
-                              AND z.active AND NOT z.rider_paused AND b.active
+                              AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+                              AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+                                  WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
                             """,
                             Long.class,
                             request.branchId(),
@@ -250,10 +252,10 @@ RETURNING id, reserved_count
                 return unavailable(
                         "A pin inside a reviewed delivery boundary is required. Confirm your pin or"
                                 + " choose pickup.");
-            Long eligibleProducts =
-                    jdbc.queryForObject(
+            var eligibleProducts =
+                    jdbc.queryForList(
                             """
-SELECT count(*) FROM delivery_zone_products zp
+SELECT DISTINCT zp.product_id FROM delivery_zone_products zp
 JOIN branch_products bp ON bp.branch_id = ? AND bp.product_id = zp.product_id
 JOIN products p ON p.id = zp.product_id JOIN categories c ON c.id = p.category_id
 WHERE zp.zone_id = ? AND zp.product_id IN (%s)
@@ -265,12 +267,18 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                                                     Collections.nCopies(productIds.size(), "?"))),
                             Long.class,
                             params(request.branchId(), zoneId, productIds));
-            if (eligibleProducts == null || eligibleProducts != productIds.size())
-                return unavailable(
-                        "One or more products are not offered for delivery in this area.");
+            if (eligibleProducts.size() != productIds.size()) {
+                return new Quote(
+                        List.of(),
+                        false,
+                        "These products are not offered for delivery in this area.",
+                        productIds.stream().filter(id -> !eligibleProducts.contains(id)).toList());
+            }
             var dailyStock =
                     stock.check(request.branchId(), request.serviceDate(), request.items());
-            if (!dailyStock.available()) return unavailable(dailyStock.reason());
+            if (!dailyStock.available())
+                return new Quote(
+                        List.of(), false, dailyStock.reason(), dailyStock.unavailableProductIds());
             var windows =
                     jdbc
                             .query(
@@ -484,7 +492,23 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
      *
      * @param provisionalWindows the provisional windows
      * @param orderable the orderable
-     * @param notice the notice
+     * @param notice availability explanation
+     * @param unavailableProductIds cart products ineligible for this quote
      */
-    public record Quote(List<Window> provisionalWindows, boolean orderable, String notice) {}
+    public record Quote(
+            List<Window> provisionalWindows,
+            boolean orderable,
+            String notice,
+            List<Long> unavailableProductIds) {
+        /**
+         * Represents a quote without item-specific failures.
+         *
+         * @param provisionalWindows currently offered windows
+         * @param orderable whether the quote alone permits ordering
+         * @param notice availability explanation
+         */
+        public Quote(List<Window> provisionalWindows, boolean orderable, String notice) {
+            this(provisionalWindows, orderable, notice, List.of());
+        }
+    }
 }

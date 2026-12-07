@@ -474,6 +474,75 @@ public class OrderCorrectionService {
     }
 
     /**
+     * Cancels an unfulfilled acceptance order and queues a full refund for its verified capture.
+     *
+     * <p>The acceptance decision and the caller's order lock must be in the same transaction.
+     * Capacity release, inventory cancellation, refund state and customer notices commit together.
+     *
+     * @param order locked confirmed order
+     * @param requestKey stable cancellation audit reference
+     * @param reason audited operational reason
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void cancelUnaccepted(Order order, UUID requestKey, String reason) {
+        final long started =
+                MethodTiming.start(
+                        OrderCorrectionService.class, "cancelUnaccepted(Order,UUID,String)");
+        try {
+            if (order.getOrderStatus() != OrderStatus.CONFIRMED
+                    || !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE"
+                                            + " order_id=? AND state IN ('DECLINED','TIMED_OUT'))",
+                                    Boolean.class,
+                                    order.getId()))) {
+                throw conflict("The order is not eligible for an acceptance refund.");
+            }
+            var captured = captured(order);
+            if (captured.size() != 1
+                    || captured.getFirst().getAmount().compareTo(order.getTotalAmount()) != 0) {
+                throw conflict("Payment reconciliation is required before cancelling.");
+            }
+            var payment = captured.getFirst();
+            jdbc.queryForList(
+                    "SELECT id FROM payments WHERE id=? FOR UPDATE", Long.class, payment.getId());
+            inventory.cancelOrderInventory(
+                    order.getOrderNumber(), reason, "system:branch-acceptance");
+            release(order);
+            order.setOrderStatus(OrderStatus.CANCELLED);
+            orders.saveAndFlush(order);
+            payment.setRefundAmount(payment.getAmount());
+            payment.setRefundReferenceId("GKC-" + requestKey);
+            payment.setRefundFailureReason(null);
+            payment.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+            payments.saveAndFlush(payment);
+            jdbc.update(
+                    """
+                    INSERT INTO order_corrections(order_id,request_key,kind,source_branch_id,
+                        actor,reason,refund_amount,retained_charges)
+                    VALUES (?,?,'CANCEL',?,'system:branch-acceptance',?,?,0)
+                    """,
+                    order.getId(),
+                    requestKey,
+                    order.getBranch().getId(),
+                    reason,
+                    payment.getAmount());
+            loyalty.reconcile(order.getId());
+            notifications.paymentChanged(payment.getId());
+            notifications.orderReady(order.getId());
+            notifications.correction(
+                    order.getId(),
+                    requestKey,
+                    "Order cancelled",
+                    "The branch could not accept your order. A full refund was requested and is"
+                            + " awaiting provider confirmation.");
+        } finally {
+            MethodTiming.finish(
+                    started, OrderCorrectionService.class, "cancelUnaccepted(Order,UUID,String)");
+        }
+    }
+
+    /**
      * Releases order correction data.
      *
      * @param order the order supplied to this method
@@ -644,6 +713,14 @@ public class OrderCorrectionService {
                         || !input.reason().trim().equals(row.get("reason")))
                     throw conflict("This request key was already used for another action.");
                 return summary(order, true);
+            }
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE order_id=?"
+                                    + " AND state IN ('PENDING','TIMED_OUT'))",
+                            Boolean.class,
+                            order.getId()))) {
+                throw conflict("Resolve branch acceptance before moving this order.");
             }
             if (!summary(order, true).canTransfer()
                     || (!reschedule && order.getBranch().getId() == input.targetBranchId())

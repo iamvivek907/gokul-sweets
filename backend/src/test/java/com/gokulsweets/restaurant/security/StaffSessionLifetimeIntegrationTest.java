@@ -20,13 +20,19 @@ import java.util.*;
 @SpringBootTest(
         properties = {
             "spring.datasource.hikari.maximum-pool-size=3",
-            "spring.datasource.hikari.minimum-idle=0"
+            "spring.datasource.hikari.minimum-idle=0",
+            "gokul.staff-device-sessions.enabled=true"
         })
 @Import(StaffSessionLifetimeIntegrationTest.TimeConfiguration.class)
 @org.springframework.test.annotation.DirtiesContext(
         classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 class StaffSessionLifetimeIntegrationTest {
     @Autowired StaffSessionService sessions;
+    @Autowired StaffDeviceSessions devices;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    StaffAuthorizationService deviceAuthorization;
+
     @Autowired StaffUserRepository staffUsers;
     @Autowired JdbcTemplate jdbc;
     @Autowired MutableClock clock;
@@ -163,5 +169,72 @@ class StaffSessionLifetimeIntegrationTest {
         jdbc.update("UPDATE staff_users SET active=false WHERE id=?", user.getId());
         jdbc.update("UPDATE staff_users SET active=true WHERE id=?", user.getId());
         assertThat(sessions.verify(third.token())).isNull();
+    }
+
+    @Test
+    void nativeSessionStaysWithinAccountAndBranchAndSupportsRevocation() {
+        var owner = user("OWNER_ADMIN");
+        var other = user("OWNER_ADMIN");
+        long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches(code,name) VALUES (?,'Native session branch')"
+                                + " RETURNING id",
+                        Long.class,
+                        "native-" + UUID.randomUUID());
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        var root = sessions.issue(owner);
+        var phone = devices.issue(branch, root.token());
+        var backup = devices.issue(branch, root.token());
+        String bearer = "Bearer " + phone.token();
+        assertThat(devices.verify(bearer).staffId()).isEqualTo(owner.getId());
+        assertThat(devices.renew(bearer).branchId()).isEqualTo(branch);
+        assertThat(sessions.verify(phone.token())).isNull();
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(other);
+        devices.revoke(phone.device().id());
+        assertThat(devices.verify(bearer).id()).isEqualTo(phone.device().id());
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        devices.revoke(phone.device().id());
+        assertThatThrownBy(() -> devices.verify(bearer))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(devices.verify("Bearer " + backup.token()).id()).isEqualTo(backup.device().id());
+        sessions.revoke(root.token());
+        assertThatThrownBy(() -> devices.renew("Bearer " + backup.token()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test
+    void nativeSessionRejectsRemovedBranchAndExpiredCredentials() {
+        var user = user("COUNTER_STAFF");
+        long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches(code,name) VALUES (?,'Native session branch')"
+                                + " RETURNING id",
+                        Long.class,
+                        "native-" + UUID.randomUUID());
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(user);
+        jdbc.update(
+                "INSERT INTO staff_branch_access(staff_user_id,branch_id) VALUES (?,?)",
+                user.getId(),
+                branch);
+        var root = sessions.issue(user);
+        var phone = devices.issue(branch, root.token());
+        String bearer = "Bearer " + phone.token();
+        assertThat(devices.verify(bearer).branchId()).isEqualTo(branch);
+        jdbc.update(
+                "DELETE FROM staff_branch_access WHERE staff_user_id=? AND branch_id=?",
+                user.getId(),
+                branch);
+        assertThatThrownBy(() -> devices.verify(bearer))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        jdbc.update(
+                "INSERT INTO staff_branch_access(staff_user_id,branch_id) VALUES (?,?)",
+                user.getId(),
+                branch);
+        jdbc.update(
+                "UPDATE staff_device_sessions SET expires_at=clock_timestamp()-interval '1 second'"
+                        + " WHERE id=?",
+                phone.device().id());
+        assertThatThrownBy(() -> devices.renew(bearer))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 }

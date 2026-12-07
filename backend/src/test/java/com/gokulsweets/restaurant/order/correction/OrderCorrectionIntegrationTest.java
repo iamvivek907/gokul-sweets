@@ -3,7 +3,9 @@ package com.gokulsweets.restaurant.order.correction;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.customer.identity.CustomerVisitPolicy;
+import com.gokulsweets.restaurant.order.acceptance.OrderAcceptance;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 
 import org.junit.jupiter.api.*;
@@ -22,7 +24,9 @@ import java.util.concurrent.*;
         properties = {
             "spring.datasource.hikari.maximum-pool-size=3",
             "spring.datasource.hikari.minimum-idle=0",
-            "payment.refund-check-interval-ms=3600000"
+            "payment.refund-check-interval-ms=3600000",
+            "gokul.order-acceptance.enabled=true",
+            "gokul.order-acceptance.poll-ms=3600000"
         })
 @org.springframework.test.annotation.DirtiesContext(
         classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
@@ -32,6 +36,8 @@ class OrderCorrectionIntegrationTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderCorrectionService corrections;
+    @Autowired OrderAcceptance acceptance;
+    @Autowired BranchRepository branches;
     @Autowired CustomerVisitPolicy visits;
     @Autowired com.gokulsweets.restaurant.rebate.RebateVisitRuleController visitRules;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
@@ -49,6 +55,7 @@ class OrderCorrectionIntegrationTest {
                 Clock.fixed(NOW, ZoneId.of("Asia/Kolkata")));
     }
 
+    long staffId;
     long source,
             target,
             sourceSlot,
@@ -111,6 +118,7 @@ class OrderCorrectionIntegrationTest {
         role.setName("MANAGER");
         user.setRole(role);
         when(staff.getCurrentStaff()).thenReturn(user);
+        staffId = user.getId();
         reference = ("FIX-" + UUID.randomUUID()).toUpperCase(Locale.ROOT);
         subject = UUID.randomUUID();
         source = branch(reference + "S");
@@ -833,5 +841,185 @@ class OrderCorrectionIntegrationTest {
         assertThat(visits.completed("DEV", UUID.randomUUID())).isZero();
         jdbc.update("UPDATE payments SET payment_status='REFUND_PENDING' WHERE id=?", payment);
         assertThat(visits.completed("DEV", subject)).isZero();
+    }
+
+    void enrollAcceptance() {
+        long backup =
+                jdbc.queryForObject(
+                        "INSERT INTO staff_users(username,password_hash,full_name,role_id) SELECT"
+                                + " ?,'test-only','Backup',role_id FROM staff_users WHERE id=?"
+                                + " RETURNING id",
+                        Long.class,
+                        "backup-" + UUID.randomUUID(),
+                        staffId);
+        long manager =
+                jdbc.queryForObject(
+                        "INSERT INTO staff_users(username,password_hash,full_name,role_id) SELECT"
+                                + " ?,'test-only','Manager',role_id FROM staff_users WHERE id=?"
+                                + " RETURNING id",
+                        Long.class,
+                        "manager-" + UUID.randomUUID(),
+                        staffId);
+        jdbc.update(
+                "INSERT INTO staff_branch_access(staff_user_id,branch_id) VALUES (?,?),(?,?),(?,?)",
+                staffId,
+                source,
+                backup,
+                source,
+                manager,
+                source);
+        acceptance.configure(
+                source, new OrderAcceptance.Policy(true, 120, staffId, backup, manager));
+        var transaction =
+                new org.springframework.transaction.support.TransactionTemplate(transactions);
+        transaction.executeWithoutResult(status -> acceptance.enroll(payment));
+        transaction.executeWithoutResult(status -> acceptance.enroll(payment));
+    }
+
+    @Test
+    void duplicateEnrollmentAndDecisionRetryPreserveOneRecordedStaffDecision() {
+        assertThat(acceptance.allowsPreparation(order)).isTrue();
+        enrollAcceptance();
+        assertThat(acceptance.allowsPreparation(order)).isFalse();
+        assertThat(acceptance.queue(target)).isEmpty();
+        assertThat(acceptance.queue(source))
+                .singleElement()
+                .satisfies(
+                        value -> {
+                            assertThat(value.orderNumber()).isEqualTo(reference);
+                            assertThat(value.state()).isEqualTo("PENDING");
+                        });
+        UUID key = UUID.randomUUID();
+        var command = new OrderAcceptance.Command("ACCEPT", "");
+        assertThat(acceptance.decide(reference, key, command).state()).isEqualTo("ACCEPTED");
+        assertThat(acceptance.decide(reference, key, command).handler())
+                .isEqualTo("Correction manager");
+        assertThatThrownBy(
+                        () ->
+                                acceptance.decide(
+                                        reference,
+                                        key,
+                                        new OrderAcceptance.Command("DECLINE", "late")))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(acceptance.allowsPreparation(order)).isTrue();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM paid_order_acceptance_decisions WHERE"
+                                        + " order_id=?",
+                                Long.class,
+                                order))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void deadlinePausesBranchBeforeOneRefundAndRejectsLateAcceptance() {
+        enrollAcceptance();
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET deadline=clock_timestamp()-interval '1 second', "
+                        + "next_action_at=clock_timestamp()-interval '1 second' WHERE order_id=?",
+                order);
+        acceptance.advance(reference);
+        assertThat(branches.isOrderAcceptancePaused(source)).isTrue();
+        assertThat(branches.isOrderAcceptancePaused(target)).isFalse();
+        assertThat(
+                        acceptance
+                                .decide(
+                                        reference,
+                                        UUID.randomUUID(),
+                                        new OrderAcceptance.Command("ACCEPT", ""))
+                                .state())
+                .isEqualTo("TIMED_OUT");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT payment_status FROM payments WHERE id=?",
+                                String.class,
+                                payment))
+                .isEqualTo("PAID");
+        acceptance.advance(reference);
+        acceptance.advance(reference);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("CANCELLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT payment_status FROM payments WHERE id=?",
+                                String.class,
+                                payment))
+                .isEqualTo("REFUND_PENDING");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM order_corrections WHERE order_id=? AND"
+                                        + " kind='CANCEL'",
+                                Long.class,
+                                order))
+                .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT booked_count FROM pickup_slots WHERE id=?",
+                                Integer.class,
+                                sourceSlot))
+                .isZero();
+        acceptance.resume(source);
+        assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
+    }
+
+    @Test
+    void concurrentAcceptAndDeclineCommitOnlyOneWinner() throws Exception {
+        enrollAcceptance();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var accept =
+                    executor.submit(
+                            () ->
+                                    acceptance.decide(
+                                            reference,
+                                            UUID.randomUUID(),
+                                            new OrderAcceptance.Command("ACCEPT", "")));
+            var decline =
+                    executor.submit(
+                            () ->
+                                    acceptance.decide(
+                                            reference,
+                                            UUID.randomUUID(),
+                                            new OrderAcceptance.Command("DECLINE", "No capacity")));
+            assertThat(accept.get(10, TimeUnit.SECONDS).state())
+                    .isEqualTo(decline.get(10, TimeUnit.SECONDS).state());
+        }
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM paid_order_acceptance_decisions WHERE"
+                                        + " order_id=?",
+                                Long.class,
+                                order))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void missedLeadAndBackupEscalateExactlyOnceInSequence() {
+        enrollAcceptance();
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET next_action_at=clock_timestamp()-interval '1"
+                        + " second' WHERE order_id=?",
+                order);
+        acceptance.advance(reference);
+        acceptance.advance(reference);
+        assertThat(acceptance.queue(source))
+                .singleElement()
+                .satisfies(row -> assertThat(row.stage()).isEqualTo(1));
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET next_action_at=clock_timestamp()-interval '1"
+                        + " second' WHERE order_id=?",
+                order);
+        acceptance.advance(reference);
+        assertThat(acceptance.queue(source))
+                .singleElement()
+                .satisfies(row -> assertThat(row.stage()).isEqualTo(2));
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT stage FROM paid_order_acceptance_escalations WHERE"
+                                        + " order_id=? ORDER BY stage",
+                                Integer.class,
+                                order))
+                .containsExactly(0, 1, 2);
     }
 }

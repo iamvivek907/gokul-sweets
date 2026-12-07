@@ -74,6 +74,11 @@ public class DeliveryOrderPreparationService {
                                     () ->
                                             new IllegalArgumentException(
                                                     "Selected branch is unavailable."));
+            if (!branch.isOperational() || branches.isOrderAcceptancePaused(branch.getId())) {
+                throw new IllegalStateException(
+                        "This branch has paused delivery. Choose another branch or try again"
+                                + " later.");
+            }
             if (request.items().stream()
                     .anyMatch(i -> i.mealSelections() != null && !i.mealSelections().isEmpty()))
                 throw new IllegalArgumentException(

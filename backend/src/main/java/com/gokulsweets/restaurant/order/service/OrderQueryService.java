@@ -73,6 +73,11 @@ public class OrderQueryService {
                     order.getItems().stream().map(this::toItemResponse).toList();
             var window = deliveryWindow(order);
             var slot = order.getPickupSlot();
+            var acceptance =
+                    jdbc.queryForList(
+                            "SELECT state FROM paid_order_acceptance WHERE order_id=?",
+                            String.class,
+                            order.getId());
             return new CustomerOrderResponse(
                     order.getOrderNumber(),
                     order.getCustomerOrderNumber(),
@@ -117,7 +122,8 @@ public class OrderQueryService {
                     order.getLoyaltyRewardCode(),
                     order.getRebateDiscountAmount(),
                     order.getBranch().getId(),
-                    slot == null ? null : slot.getId());
+                    slot == null ? null : slot.getId(),
+                    acceptance.isEmpty() ? null : acceptance.getFirst());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, OrderQueryService.class, "getCustomerOrder(String)");
