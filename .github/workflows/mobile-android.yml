@@ -94,6 +94,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$ANDROID_DEV_KEYSTORE_BASE64" && -z "$ANDROID_DEV_KEYSTORE_PASSWORD" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::Configure both Android DEV signing secrets in the android-dev-signing environment before running manual distribution. See mobile/README.md."
+              exit 1
+            fi
             echo "::notice::DEV signing is not configured. See mobile/README.md."
             exit 0
           fi

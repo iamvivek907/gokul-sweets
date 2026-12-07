@@ -17,7 +17,7 @@ Android Studio can open `mobile/` and run either `devDebug` variant for local te
 
 ## Signed DEV APKs from GitHub Actions
 
-Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes the signed `gokul-dev-android` artifact when the DEV secrets are configured.
+Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes the signed `gokul-dev-android` artifact when the DEV secrets are configured. A manual run on `dev` fails with setup instructions if the secrets are missing. Automatic builds can pass without publishing while both secrets are unset.
 
 1. In **Settings → Environments**, create `android-dev-signing`. Limit deployment branches to the `dev` branch.
 2. Generate a dedicated DEV key once and keep a secure backup of the keystore and its password. Use the same password for the PKCS12 store and key. Treat this key separately from future production signing.
