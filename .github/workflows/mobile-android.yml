@@ -36,10 +36,80 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Build and lint both DEV apps
         working-directory: mobile
-        run: ./gradlew --no-daemon :app-staff:assembleDevDebug :app-rider:assembleDevDebug :app-staff:lintDevDebug :app-rider:lintDevDebug
-      - name: Upload separate debug APKs
+        run: >-
+          ./gradlew --no-daemon
+          :app-staff:assembleDevDebug :app-rider:assembleDevDebug
+          :app-staff:assembleDevRelease :app-rider:assembleDevRelease
+          :app-staff:lintDevDebug :app-rider:lintDevDebug
+      - name: Verify DEV APK signing with a temporary test key
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          test_dir="$(mktemp -d)"
+          trap 'rm -rf "$test_dir"' EXIT
+          mkdir -p "$test_dir/unsigned"
+          cp app-*/build/outputs/apk/dev/release/*-unsigned.apk "$test_dir/unsigned/"
+          export ANDROID_DEV_KEYSTORE="$test_dir/signing-test.p12"
+          export ANDROID_DEV_KEYSTORE_PASSWORD=dev-ci-test-only
+          keytool -genkeypair -keystore "$ANDROID_DEV_KEYSTORE" -storetype PKCS12 \
+            -storepass:env ANDROID_DEV_KEYSTORE_PASSWORD -alias gokul-dev \
+            -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Gokul CI signing test'
+          bash scripts/sign-dev-apks.sh "$test_dir/unsigned" "$test_dir/signed"
+      - name: Stage unsigned DEV APKs
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+        working-directory: mobile
+        run: |
+          mkdir -p "$RUNNER_TEMP/dev-unsigned"
+          cp app-*/build/outputs/apk/dev/release/*-unsigned.apk "$RUNNER_TEMP/dev-unsigned/"
+      - name: Transfer unsigned APKs to DEV signing job
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gokul-dev-unsigned
+          path: ${{ runner.temp }}/dev-unsigned/
+          if-no-files-found: error
+          retention-days: 1
+
+  android-dev-distribute:
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    needs: android-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: android-dev-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gokul-dev-unsigned
+          path: ${{ runner.temp }}/dev-unsigned/
+      - name: Install Android signing tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Sign DEV apps for repeatable installs and upgrades
+        id: sign
+        env:
+          ANDROID_DEV_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
+          ANDROID_DEV_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEV_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ANDROID_DEV_KEYSTORE_BASE64" && -z "$ANDROID_DEV_KEYSTORE_PASSWORD" ]]; then
+            echo "::notice::DEV signing is not configured. See mobile/README.md."
+            exit 0
+          fi
+          : "${ANDROID_DEV_KEYSTORE_BASE64:?Missing Android DEV keystore secret}"
+          : "${ANDROID_DEV_KEYSTORE_PASSWORD:?Missing Android DEV keystore password secret}"
+          umask 077
+          export ANDROID_DEV_KEYSTORE="$RUNNER_TEMP/android-dev-signing.p12"
+          trap 'rm -f "$ANDROID_DEV_KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_DEV_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_DEV_KEYSTORE"
+          unset ANDROID_DEV_KEYSTORE_BASE64
+          bash mobile/scripts/sign-dev-apks.sh "$RUNNER_TEMP/dev-unsigned" "$RUNNER_TEMP/dev-signed"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Upload signed DEV APKs
+        if: steps.sign.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: gokul-dev-android
-          path: mobile/app-*/build/outputs/apk/dev/debug/*.apk
+          path: ${{ runner.temp }}/dev-signed/*.apk
           if-no-files-found: error

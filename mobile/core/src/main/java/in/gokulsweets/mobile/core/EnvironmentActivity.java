@@ -17,7 +17,7 @@ public abstract class EnvironmentActivity extends Activity {
     private TextView status;
     private Button check;
 
-    /** Builds the launch screen and keeps its controls clear of the system bars. */
+    /** Builds the launch screen and keeps its controls clear of system bars and display cutouts. */
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -29,8 +29,9 @@ public abstract class EnvironmentActivity extends Activity {
         scroll.setOnApplyWindowInsetsListener(
                 (view, insets) -> {
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                        view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                        android.graphics.Insets safeArea = insets.getInsets(
+                                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                        view.setPadding(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
                     }
                     return insets;
                 });
