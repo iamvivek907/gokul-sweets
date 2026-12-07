@@ -33,7 +33,10 @@ try {
     const categories=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:27,name:'Sugar Free Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}];
     if(searchParams.get('branchId')==='3')categories.push({id:10,name:'Pizza'},{id:11,name:'Burgers'});
     else categories.push({id:7,name:'Sweets'},{id:8,name:'Restaurant'});
-    json=categories.map(category=>({...category,products:[]}));
+    json=categories.map(category=>({...category,products:[{
+     id:100+category.id,name:`${category.name} sample`,price:120,available:true,vegetarian:true,
+     categoryId:category.id,categoryName:category.name,saleMode:'UNIT'
+    }]}));
    }
    return route.fulfill({json,headers});
   });
@@ -143,6 +146,44 @@ try {
    await page.waitForFunction(()=>JSON.parse(localStorage.getItem('gokul-selected-branch'))?.id===1);
    await pickup.waitFor({state:'detached'});
    assert.equal(new URL(page.url()).search,'?category=7','header selection preserves the category deep link');
+  }
+  const categoryPicker=page.locator('.menu-floating-category-trigger');
+  const categoryChoices=page.getByRole('navigation',{name:'Jump to menu category'});
+  const selectCategory=async name=>{
+   await categoryPicker.click();
+   await categoryChoices.getByRole('button',{name:new RegExp(`^${name}\\b`)}).click();
+  };
+  const sweetsSection=page.locator('#menu-category-7');
+  const thaliSection=page.locator('#menu-category-9');
+  await sweetsSection.waitFor();
+  const historyBeforeCategory=await page.evaluate(()=>history.length);
+  await selectCategory('Thali');
+  await thaliSection.waitFor();
+  await sweetsSection.waitFor({state:'detached'});
+  assert.equal(new URL(page.url()).searchParams.get('category'),'9');
+  assert.equal(await page.evaluate(()=>history.length),historyBeforeCategory,'changing categories does not add history entries');
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+  await headerPicker.click();
+  await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 2/}).click();
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('gokul-selected-branch'))?.id===2);
+  await thaliSection.waitFor();
+  await sweetsSection.waitFor({state:'detached'});
+  assert.equal(new URL(page.url()).searchParams.get('category'),'9','switching branches preserves the latest category');
+  await page.reload();
+  await thaliSection.waitFor();
+  await sweetsSection.waitFor({state:'detached'});
+  await selectCategory('All items');
+  await sweetsSection.waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('category'),false,'clearing the filter clears the category link');
+  if(width<=640) {
+   const sugarFreeSection=page.locator('#menu-category-27');
+   await page.getByRole('button',{name:'Browse Sweets',exact:true}).click();
+   await thaliSection.waitFor({state:'detached'});
+   assert.equal(new URL(page.url()).searchParams.get('browse'),'1');
+   await page.reload();
+   await sweetsSection.waitFor();
+   await sugarFreeSection.waitFor();
+   await thaliSection.waitFor({state:'detached'});
   }
   assert.deepEqual(errors,[]);
   await context.close();
