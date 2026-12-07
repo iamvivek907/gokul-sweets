@@ -3,6 +3,7 @@ package com.gokulsweets.restaurant.delivery;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.identity.TrustedCheckoutIdentity;
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.order.service.CheckoutReservationExpiryProcessor;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -11,10 +12,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
 
 /** Accepts a recently signed delivery price and creates a pending payment order atomically. */
 @RestController
@@ -26,6 +30,37 @@ public class DeliveryOrderController {
     private final DeliveryOrderCreationService orders;
 
     private final TrustedCheckoutIdentity identity;
+
+    private final CheckoutReservationExpiryProcessor expiry;
+
+    /**
+     * Order-scoped release proof kept by the checkout attempt.
+     *
+     * @param reservationReleaseKey one-time random checkout key
+     */
+    public record AbandonRequest(UUID reservationReleaseKey) {}
+
+    /**
+     * Releases a matching, unpaid delivery reservation without requiring a live customer session.
+     * All valid request shapes receive the same status regardless of reservation state.
+     *
+     * @param orderNumber order reference from the checkout response
+     * @param request release proof for this order
+     * @return an empty, non-cacheable response
+     */
+    @PostMapping("/api/storefront/delivery/orders/{orderNumber}/abandon")
+    public ResponseEntity<Void> abandon(
+            @PathVariable String orderNumber, @RequestBody AbandonRequest request) {
+        final long started =
+                MethodTiming.start(DeliveryOrderController.class, "abandon(String,AbandonRequest)");
+        try {
+            expiry.abandonDeliveryReservation(orderNumber, request.reservationReleaseKey());
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOrderController.class, "abandon(String,AbandonRequest)");
+        }
+    }
 
     /**
      * Handles {@code POST /api/storefront/delivery/orders} for delivery order.

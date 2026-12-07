@@ -252,8 +252,8 @@ public class PaymentStatusService {
             paymentRepository.flush();
             if (pickupCodes != null) pickupCodes.issueForPaidPayment(paymentId);
             loyalty.reconcile(payment.getOrder().getId());
-            notifications.paymentChanged(paymentId);
             if (orderAcceptance != null) orderAcceptance.enroll(paymentId);
+            notifications.paymentChanged(paymentId);
             staffAlerts.paymentConfirmed(paymentId);
             log.info(
                     "Payment marked paid, order confirmed and rebate redemption processed:"

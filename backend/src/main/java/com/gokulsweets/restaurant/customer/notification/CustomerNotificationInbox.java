@@ -160,14 +160,18 @@ INSERT INTO customer_notification_events(environment, subject_id, event_key, kin
     target_type, target_id, title, message)
 SELECT own.environment, own.verified_subject_id, 'payment:' || p.id || ':' || p.payment_status,
     'PAYMENT_' || p.payment_status, 'ORDER', o.order_number,
-    CASE p.payment_status WHEN 'PAID' THEN 'Your order is confirmed'
+    CASE p.payment_status WHEN 'PAID' THEN
+         CASE WHEN a.state='PENDING' THEN 'Payment received' ELSE 'Your order is confirmed' END
          WHEN 'REFUNDED' THEN 'Refund completed' ELSE 'Payment needs refund review' END,
-    CASE p.payment_status WHEN 'PAID' THEN 'Order ' || COALESCE('#' || o.customer_order_number::text,o.order_number) || ' · ' || b.name || '. Payment verified. ' || CASE WHEN ps.id IS NOT NULL THEN 'Pickup booked for ' || to_char(ps.slot_date, 'DD Mon YYYY') || ', ' || to_char(ps.start_time, 'HH12:MI AM') || ' IST. We will notify you when preparation starts.' ELSE 'Open your order for its delivery window.' END
+    CASE p.payment_status WHEN 'PAID' THEN 'Order ' || COALESCE('#' || o.customer_order_number::text,o.order_number) || ' · ' || b.name || '. Payment verified. ' || CASE
+             WHEN a.state='PENDING' THEN 'The branch is reviewing your order. We will notify you when it is accepted.'
+             WHEN ps.id IS NOT NULL THEN 'Pickup booked for ' || to_char(ps.slot_date, 'DD Mon YYYY') || ', ' || to_char(ps.start_time, 'HH12:MI AM') || ' IST. We will notify you when preparation starts.' ELSE 'Open your order for its delivery window.' END
          WHEN 'REFUNDED' THEN 'The payment provider confirmed a refund of ₹' || COALESCE(p.refund_amount,p.amount)::text || '. Bank processing times may apply. Open the order for retained charges.'
          ELSE 'This payment requires a refund review. This message does not confirm that money has been refunded.' END
 FROM payments p JOIN orders o ON o.id = p.order_id
 JOIN branches b ON b.id = o.branch_id LEFT JOIN pickup_slots ps ON ps.id = o.pickup_slot_id
 JOIN verified_order_ownership own ON own.order_id = o.id
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
 WHERE p.id = ? AND own.environment = ? AND p.payment_status IN ('PAID','REFUNDED','REFUND_PENDING')
 ON CONFLICT (environment, subject_id, event_key) DO NOTHING
 """,
@@ -281,7 +285,10 @@ SELECT own.environment, own.verified_subject_id, 'order:' || o.id || ':' || o.or
          ELSE 'This order was cancelled. Check your order for payment or refund status.' END
 FROM orders o JOIN verified_order_ownership own ON own.order_id = o.id
 JOIN branches b ON b.id = o.branch_id LEFT JOIN pickup_slots ps ON ps.id = o.pickup_slot_id
-WHERE o.id = ? AND own.environment = ? AND o.order_status IN
+WHERE o.id = ? AND own.environment = ?
+    AND (o.order_status <> 'CONFIRMED' OR NOT EXISTS (
+        SELECT 1 FROM paid_order_acceptance a WHERE a.order_id=o.id AND a.state<>'ACCEPTED'))
+    AND o.order_status IN
     ('CONFIRMED','PREPARING','READY_FOR_PICKUP','READY_FOR_DELIVERY','OUT_FOR_DELIVERY','PICKED_UP','DELIVERED','CANCELLED','PICKUP_WINDOW_EXPIRED','NO_SHOW')
 ON CONFLICT (environment, subject_id, event_key) DO NOTHING
 """,

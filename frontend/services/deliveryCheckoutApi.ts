@@ -18,6 +18,7 @@ export interface DeliveryOrderDraft {
     customerPhone: string;
     addressLine: string;
     acceptedQuoteToken?: string;
+    reservationReleaseKey?: string;
 }
 
 export interface DeliveryAcceptedQuote {
@@ -60,5 +61,12 @@ export function createDeliveryOrder(request: DeliveryOrderDraft, idempotencyKey:
     return apiClient<CreatedDeliveryOrder>("/api/storefront/delivery/orders", {
         method: "POST", headers: {"Idempotency-Key": idempotencyKey},
         body: JSON.stringify(request), credentials: "include"
+    });
+}
+
+export function abandonDeliveryOrder(orderNumber: string, reservationReleaseKey: string): Promise<void> {
+    return apiClient<void>(`/api/storefront/delivery/orders/${encodeURIComponent(orderNumber)}/abandon`, {
+        method: "POST", body: JSON.stringify({reservationReleaseKey}), credentials: "omit",
+        keepalive: true, signal: AbortSignal.timeout(5000)
     });
 }

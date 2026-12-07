@@ -191,6 +191,7 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var draft =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, windowId, "Customer", "9999999999", "12 Main Road", null);
+        UUID releaseKey = UUID.randomUUID();
         var request =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote,
@@ -198,7 +199,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                         "Customer",
                         "9999999999",
                         "12 Main Road",
-                        accepted.preview(draft).token());
+                        accepted.preview(draft).token(),
+                        releaseKey);
         String idempotencyKey = "delivery-create-" + key;
 
         var first = service.create(request, idempotencyKey, null);
@@ -226,6 +228,9 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                 .isEqualTo(1);
         var saved = orders.findByOrderNumber(first.orderNumber()).orElseThrow();
         assertThat(saved.getFulfillmentType()).isEqualTo(FulfillmentType.DELIVERY);
+        assertThat(saved.getDeliveryReleaseKeyHash())
+                .isEqualTo(DeliveryOrderCreationService.digest(releaseKey.toString()))
+                .isNotEqualTo(releaseKey.toString());
         assertThat(saved.getPickupSlot()).isNull();
         assertThat(saved.getItems()).hasSize(1);
         var kitchenWindow = deliveryWindows.require(saved);
@@ -242,6 +247,25 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                 .isInstanceOf(IllegalStateException.class);
         verify(inventory, times(1)).synchronizePendingDeliveryOrder(eq(saved), any());
         verify(preparation, times(2)).prepare(quote, windowId);
+
+        var payments = mock(com.gokulsweets.restaurant.payment.repository.PaymentRepository.class);
+        var expiry =
+                new com.gokulsweets.restaurant.order.service.CheckoutReservationExpiryProcessor(
+                        orders,
+                        payments,
+                        mock(
+                                com.gokulsweets.restaurant.pickup.service
+                                        .PickupSlotReservationService.class),
+                        inventory,
+                        rider);
+        expiry.abandonDeliveryReservation(first.orderNumber(), UUID.randomUUID());
+        assertThat(saved.getOrderStatus())
+                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
+        when(payments.existsByOrderId(saved.getId())).thenReturn(true);
+        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
+        assertThat(saved.getOrderStatus())
+                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
+        verify(inventory, never()).releasePendingOrderHolds(any(), any());
 
         // The paid-order transition uses the selected IST rider window rather than a pickup slot.
         saved.setOrderStatus(OrderStatus.CONFIRMED);
@@ -289,5 +313,25 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                 .contains("\"fulfillmentType\":\"DELIVERY\"")
                 .contains("\"deliveryDate\":\"" + date + "\"")
                 .doesNotContain("\"pickupDate\":\"" + date + "\"");
+
+        when(payments.existsByOrderId(saved.getId())).thenReturn(false);
+        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
+        assertThat(saved.getOrderStatus())
+                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED);
+        saved.setOrderStatus(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
+        orders.saveAndFlush(saved);
+        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
+        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
+        assertThat(saved.getOrderStatus())
+                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CANCELLED);
+        assertThat(saved.getDeliveryReleaseKeyHash()).isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT reserved_count FROM delivery_capacity_windows WHERE id=?",
+                                Integer.class,
+                                windowId))
+                .isZero();
+        verify(inventory)
+                .releasePendingOrderHolds(first.orderNumber(), "Delivery checkout was abandoned.");
     }
 }

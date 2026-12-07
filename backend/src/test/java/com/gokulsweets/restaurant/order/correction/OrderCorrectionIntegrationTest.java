@@ -5,15 +5,20 @@ import static org.mockito.Mockito.*;
 
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.customer.identity.CustomerVisitPolicy;
+import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
 import com.gokulsweets.restaurant.order.acceptance.OrderAcceptance;
+import com.gokulsweets.restaurant.payment.service.PaymentStatusService;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.PermissionName;
 
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.math.BigDecimal;
 import java.time.*;
@@ -26,6 +31,7 @@ import java.util.concurrent.*;
             "spring.datasource.hikari.minimum-idle=0",
             "payment.refund-check-interval-ms=3600000",
             "gokul.order-acceptance.enabled=true",
+            "gokul.environment-isolation.environment=DEV",
             "gokul.order-acceptance.poll-ms=3600000"
         })
 @org.springframework.test.annotation.DirtiesContext(
@@ -44,6 +50,8 @@ class OrderCorrectionIntegrationTest {
     @Autowired com.gokulsweets.restaurant.rebate.RebateVisitRuleController visitRules;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @MockitoBean StaffAuthorizationService staff;
+    @MockitoSpyBean CustomerNotificationInbox customerNotifications;
+    @Autowired PaymentStatusService paymentStatus;
 
     @TestBean(name = "inventoryClock", methodName = "testClock")
     Clock clock;
@@ -845,7 +853,7 @@ class OrderCorrectionIntegrationTest {
         assertThat(visits.completed("DEV", subject)).isZero();
     }
 
-    void enrollAcceptance() {
+    void configureAcceptance() {
         long backup =
                 jdbc.queryForObject(
                         "INSERT INTO staff_users(username,password_hash,full_name,role_id) SELECT"
@@ -872,6 +880,10 @@ class OrderCorrectionIntegrationTest {
                 source);
         acceptance.configure(
                 source, new OrderAcceptance.Policy(true, 180, staffId, backup, manager));
+    }
+
+    void enrollAcceptance() {
+        configureAcceptance();
         var transaction =
                 new org.springframework.transaction.support.TransactionTemplate(transactions);
         transaction.executeWithoutResult(status -> acceptance.enroll(payment));
@@ -911,6 +923,103 @@ class OrderCorrectionIntegrationTest {
                                 Long.class,
                                 order))
                 .isEqualTo(1);
+    }
+
+    @Test
+    void verifiedPaymentWaitsForBranchAcceptanceInTheCustomerInbox() {
+        doReturn(true).when(customerNotifications).enabled();
+        configureAcceptance();
+        jdbc.update(
+                """
+UPDATE orders SET order_status='PENDING_PAYMENT',
+    reservation_expires_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata') + interval '5 minutes'
+WHERE id=?
+""",
+                order);
+        jdbc.update(
+                """
+UPDATE payments SET payment_status='PENDING', paid_at=NULL, provider_payment_id=NULL,
+    expires_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata') + interval '5 minutes'
+WHERE id=?
+""",
+                payment);
+
+        paymentStatus.markPaid(payment, reference + "-captured");
+        assertThat(acceptance.queue(source))
+                .singleElement()
+                .extracting(OrderAcceptance.Decision::state)
+                .isEqualTo("PENDING");
+        new org.springframework.transaction.support.TransactionTemplate(transactions)
+                .executeWithoutResult(status -> customerNotifications.orderReady(order));
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT title FROM customer_notification_events WHERE target_id=?"
+                                        + " ORDER BY id",
+                                String.class,
+                                reference))
+                .containsExactly("Payment received");
+        acceptance.decide(reference, UUID.randomUUID(), new OrderAcceptance.Command("ACCEPT", ""));
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT title FROM customer_notification_events WHERE target_id=?"
+                                        + " ORDER BY id",
+                                String.class,
+                                reference))
+                .containsExactly("Payment received", "Branch accepted your order");
+    }
+
+    @Test
+    void acceptedTransferRecordsReceivingHandlerAndRemovesOriginalQueueEntry() {
+        enrollAcceptance();
+        var input =
+                new OrderCorrectionService.Transfer(
+                        UUID.randomUUID(), target, targetSlot, "Move branch");
+        assertThatThrownBy(() -> corrections.transfer(reference, input))
+                .hasMessageContaining("Resolve branch acceptance");
+        acceptance.decide(reference, UUID.randomUUID(), new OrderAcceptance.Command("ACCEPT", ""));
+        doThrow(new AccessDeniedException("Preparation permission required"))
+                .when(staff)
+                .requirePermission(PermissionName.ORDER_START_PREPARATION);
+        assertThatThrownBy(() -> corrections.transfer(reference, input))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(branchOf()).isEqualTo(source);
+
+        long receiver =
+                jdbc.queryForObject(
+                        "INSERT INTO staff_users(username,password_hash,full_name,role_id) SELECT"
+                            + " ?,'test-only','Receiving handler',role_id FROM staff_users WHERE"
+                            + " id=? RETURNING id",
+                        Long.class,
+                        "receiver-" + UUID.randomUUID(),
+                        staffId);
+        var receivingStaff = staff.getCurrentStaff();
+        receivingStaff.setId(receiver);
+        doNothing().when(staff).requirePermission(PermissionName.ORDER_START_PREPARATION);
+        corrections.transfer(reference, input);
+        corrections.transfer(reference, input);
+
+        assertThat(acceptance.queue(source)).isEmpty();
+        assertThat(acceptance.queue(target))
+                .singleElement()
+                .satisfies(
+                        decision -> {
+                            assertThat(decision.state()).isEqualTo("ACCEPTED");
+                            assertThat(decision.handler()).isEqualTo("Receiving handler");
+                        });
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT actor_id FROM paid_order_acceptance_decisions WHERE"
+                                        + " order_id=?",
+                                Long.class,
+                                order))
+                .isEqualTo(staffId);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT actor FROM order_corrections WHERE order_id=? AND"
+                                        + " kind='TRANSFER'",
+                                String.class,
+                                order))
+                .isEqualTo("staff:" + receiver);
     }
 
     @Test
@@ -981,6 +1090,20 @@ class OrderCorrectionIntegrationTest {
                                 Integer.class,
                                 sourceSlot))
                 .isZero();
+        doThrow(new AccessDeniedException("Branch configuration permission required"))
+                .when(staff)
+                .requirePermission(PermissionName.BRANCH_MANAGE);
+        doThrow(new AccessDeniedException("Branch not assigned"))
+                .when(staff)
+                .requireBranchAccess(target);
+        assertThat(acceptance.settings(source))
+                .isEqualTo(new OrderAcceptance.Settings(false, null, true, List.of()));
+        assertThatThrownBy(() -> acceptance.settings(target))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> acceptance.resume(target))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> acceptance.configure(source, null))
+                .isInstanceOf(AccessDeniedException.class);
         acceptance.resume(source);
         assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
     }

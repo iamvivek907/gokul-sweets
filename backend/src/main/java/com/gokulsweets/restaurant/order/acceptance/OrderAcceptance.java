@@ -59,12 +59,13 @@ public class OrderAcceptance {
     /** Eligible roster member for the currently managed branch. */
     public record RosterMember(long id, String name, boolean manager) {}
 
-    /** Manager view of the stored branch configuration and current pause. */
+    /** Branch pause and, for configuration administrators, policy and roster choices. */
     public record Settings(
             boolean available, Policy policy, boolean paused, List<RosterMember> roster) {}
 
     /**
-     * Loads the branch policy and eligible staff under the same permission as configuration.
+     * Loads the branch pause for assigned managers and the full policy for configuration
+     * administrators.
      *
      * @param branchId branch administered by the current staff member
      * @return current configuration and roster choices
@@ -74,7 +75,8 @@ public class OrderAcceptance {
         final long started = MethodTiming.start(OrderAcceptance.class, "settings(long)");
         try {
             authorization.requireBranchAccess(branchId);
-            authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            boolean manager = "MANAGER".equals(authorization.getCurrentStaff().getRole().getName());
+            if (!manager) authorization.requirePermission(PermissionName.BRANCH_MANAGE);
             var stored =
                     jdbc.query(
                             """
@@ -94,7 +96,8 @@ FROM branch_order_acceptance_settings WHERE branch_id=?
                                             List.of()),
                             branchId);
             boolean paused = !stored.isEmpty() && stored.getFirst().paused();
-            if (!enabled && !paused) return new Settings(false, null, false, List.of());
+            if (manager || (!enabled && !paused))
+                return new Settings(false, null, paused, List.of());
             var roster =
                     jdbc.query(
                             """
@@ -556,7 +559,9 @@ FROM orders o WHERE o.id=a.order_id AND o.order_number=?
         final long started = MethodTiming.start(OrderAcceptance.class, "resume(long)");
         try {
             authorization.requireBranchAccess(branchId);
-            authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName())) {
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            }
             jdbc.update(
                     "UPDATE branch_order_acceptance_settings SET paused_at=NULL WHERE branch_id=?",
                     branchId);

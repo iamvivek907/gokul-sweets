@@ -715,7 +715,8 @@ public class OrderCorrectionService {
     }
 
     /**
-     * Moves pickup.
+     * Moves pickup under the order lock. For an accepted cross-branch order, the transferring staff
+     * member acknowledges the order at the receiving branch in the same transaction.
      *
      * @param number the number
      * @param input the input
@@ -752,13 +753,19 @@ public class OrderCorrectionService {
                     throw conflict("This request key was already used for another action.");
                 return summary(order, true);
             }
-            if (Boolean.TRUE.equals(
-                    jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE order_id=?"
-                                    + " AND state IN ('PENDING','TIMED_OUT'))",
-                            Boolean.class,
-                            order.getId()))) {
+            var acceptanceStates =
+                    jdbc.queryForList(
+                            "SELECT state FROM paid_order_acceptance WHERE order_id=?",
+                            String.class,
+                            order.getId());
+            String acceptanceState =
+                    acceptanceStates.isEmpty() ? null : acceptanceStates.getFirst();
+            if (acceptanceState != null && !"ACCEPTED".equals(acceptanceState)) {
                 throw conflict("Resolve branch acceptance before moving this order.");
+            }
+            boolean acknowledgeAtDestination = !reschedule && "ACCEPTED".equals(acceptanceState);
+            if (acknowledgeAtDestination) {
+                staff.requirePermission(PermissionName.ORDER_START_PREPARATION);
             }
             if (!summary(order, true).canTransfer()
                     || (!reschedule && order.getBranch().getId() == input.targetBranchId())
@@ -850,7 +857,8 @@ public class OrderCorrectionService {
                                     + " instead.");
             }
             var oldBranch = order.getBranch().getId();
-            String actor = "staff:" + staff.getCurrentStaff().getId();
+            long actorId = staff.getCurrentStaff().getId();
+            String actor = "staff:" + actorId;
             int reserved =
                     order.getPickupType() == PickupType.NORMAL
                             ? slots.reserveNormalCapacity(input.targetSlotId())
@@ -882,6 +890,17 @@ public class OrderCorrectionService {
                     input.targetSlotId(),
                     actor,
                     input.reason().trim());
+            if (acknowledgeAtDestination) {
+                // The linked correction keeps the original and receiving branches in the audit.
+                jdbc.update(
+                        """
+UPDATE paid_order_acceptance SET branch_id=?,handler_id=?,decided_at=clock_timestamp()
+WHERE order_id=?
+""",
+                        input.targetBranchId(),
+                        actorId,
+                        order.getId());
+            }
             staffAlerts.pickupTransferred(order, input.requestKey());
             notifications.correction(
                     order.getId(),

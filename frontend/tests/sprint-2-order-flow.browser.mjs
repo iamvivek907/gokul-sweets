@@ -36,6 +36,9 @@ try {
     let decisions = 0;
     let quotes = 0;
     let reservationCount = 0;
+    let abandoned = 0;
+    let releaseKey;
+    let paused = true;
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
@@ -70,6 +73,13 @@ try {
                 permissions: ["ORDER_VIEW", "ORDER_START_PREPARATION", "ORDER_CANCEL"]};
         } else if (path === "/api/admin/order-acceptance") {
             json = url.searchParams.get("branchId") === "1" ? [decision()] : [];
+        } else if (path === "/api/admin/order-acceptance/branches/1") {
+            json = {available: false, paused, policy: null, roster: []};
+        } else if (path === "/api/admin/order-acceptance/branches/1/resume") {
+            assert.equal(request.method(), "POST");
+            assert.equal(request.headers()["x-staff-csrf"], "test-csrf");
+            paused = false;
+            return route.fulfill({status: 204, headers});
         } else if (path.endsWith("/GOKUL-PAID-TEST/decision")) {
             decisions++;
             const sentKey = request.headers()["idempotency-key"];
@@ -100,11 +110,21 @@ try {
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
         } else if (path === "/api/storefront/delivery/orders") {
             reservationCount++;
+            releaseKey = request.postDataJSON().reservationReleaseKey;
+            assert.match(releaseKey, /^[0-9a-f-]{36}$/);
+            assert.notEqual(releaseKey, request.headers()["idempotency-key"]);
             await reservationGate;
             json = {id: 902, orderNumber: "STALE-DELIVERY-ORDER", branchId: 1, windowId: 5,
                 orderStatus: "PENDING_PAYMENT", totalAmount: 330,
                 reservationExpiresAt: new Date(Date.now() + 600000).toISOString(),
                 createdAt: new Date().toISOString()};
+        } else if (path === "/api/storefront/delivery/orders/STALE-DELIVERY-ORDER/abandon") {
+            assert.equal(request.method(), "POST");
+            assert.equal(customerSignedIn, false);
+            assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
+            abandoned++;
+            reservationCount--;
+            return route.fulfill({status: 204, headers});
         } else if (path === "/api/admin/orders/queue") json = {orders: [], returnedCount: 0, limit: 50, hasMore: false};
         else if (path === "/api/admin/orders/planning") json = {orders: [], slots: [], counts: {}, page: 0, total: 0};
         else if (path === "/api/admin/orders/queue/counts") json = {eligible: 0, preparing: 0, ready: 0, actionableTotal: 0};
@@ -163,16 +183,25 @@ try {
     await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "");
     const finished = page.waitForResponse(response => new URL(response.url()).pathname === "/api/storefront/delivery/orders"
         && response.request().method() === "POST");
+    const abandonedResponse = page.waitForResponse(response => new URL(response.url()).pathname
+        === "/api/storefront/delivery/orders/STALE-DELIVERY-ORDER/abandon"
+        && response.request().method() === "POST");
     releaseReservation();
     await (await finished).finished();
+    assert.equal((await abandonedResponse).status(), 204);
     await review.waitFor();
-    assert.equal(reservationCount, 1);
+    assert.equal(reservationCount, 0);
+    assert.equal(abandoned, 1);
     assert.equal(await review.isDisabled(), true);
     assert.match(page.url(), /\/delivery\/check/);
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
     assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /STALE-DELIVERY-ORDER/);
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
+    await page.getByRole("button", {name: "Resume checkout", exact: true}).click();
+    await page.getByText("Branch checkout resumed.", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("button", {name: "Save settings", exact: true}).count(), 0);
+    assert.equal(paused, false);
     const queue = page.getByRole("region", {name: "Paid orders awaiting branch acceptance"});
     await queue.getByRole("button", {name: "Decline", exact: true}).click();
     await queue.getByText("Enter a reason before declining an order.").waitFor();

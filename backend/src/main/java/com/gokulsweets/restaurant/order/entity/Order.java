@@ -142,6 +142,9 @@ public class Order {
     @Column(name = "delivery_hold_key", length = 100)
     private String deliveryHoldKey;
 
+    @Column(name = "delivery_release_key_hash", length = 64)
+    private String deliveryReleaseKeyHash;
+
     @Column(name = "delivery_address_line", length = 300)
     private String deliveryAddressLine;
 

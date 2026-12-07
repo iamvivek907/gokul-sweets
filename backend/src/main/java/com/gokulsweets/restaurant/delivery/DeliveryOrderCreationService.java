@@ -25,6 +25,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.UUID;
 
 /**
  * Atomic delivery order transaction. Customer entry remains OFF until the delivery checkout flag is
@@ -107,6 +108,9 @@ public class DeliveryOrderCreationService {
             order.setFulfillmentType(FulfillmentType.DELIVERY);
             order.setDeliveryWindowId(request.windowId());
             order.setDeliveryHoldKey(holdKey);
+            if (request.reservationReleaseKey() != null) {
+                order.setDeliveryReleaseKeyHash(digest(request.reservationReleaseKey().toString()));
+            }
             order.setDeliveryAddressLine(request.addressLine().trim());
             order.setDeliveryLocality(request.quote().locality().trim());
             order.setDeliveryPostalCode(request.quote().postalCode());
@@ -217,7 +221,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     || !request.customerPhone().matches("[6-9][0-9]{9}")
                     || request.addressLine() == null
                     || request.addressLine().isBlank()
-                    || request.addressLine().trim().length() > 300)
+                    || request.addressLine().trim().length() > 300
+                    || (request.reservationReleaseKey() != null
+                            && (request.reservationReleaseKey().version() != 4
+                                    || request.reservationReleaseKey().variant() != 2)))
                 throw new IllegalArgumentException("Complete delivery order details are required.");
         } finally {
             MethodTiming.finish(
@@ -260,6 +267,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 append(canonical, String.valueOf(item.quantity()));
                                 append(canonical, String.valueOf(item.weightGrams()));
                             });
+            if (request.reservationReleaseKey() != null) {
+                append(canonical, request.reservationReleaseKey().toString());
+            }
             return digest(canonical.toString());
         } finally {
             MethodTiming.finish(
@@ -297,7 +307,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @throws IllegalStateException when the method rejects the request with {@code SHA-256 is
      *     unavailable.}
      */
-    private static String digest(String value) {
+    public static String digest(String value) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryOrderCreationService.class, "digest(String)");
         try {
@@ -353,6 +363,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @param customerPhone the customer phone
      * @param addressLine the address line
      * @param acceptedQuoteToken the accepted quote token
+     * @param reservationReleaseKey optional checkout-scoped key for releasing an unpaid hold
      */
     public record CreateRequest(
             DeliveryCapacityService.QuoteRequest quote,
@@ -360,7 +371,36 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             String customerName,
             String customerPhone,
             String addressLine,
-            String acceptedQuoteToken) {}
+            String acceptedQuoteToken,
+            UUID reservationReleaseKey) {
+
+        /**
+         * Builds a delivery draft without an early-release key for compatible callers.
+         *
+         * @param quote the quoted cart and area
+         * @param windowId the selected delivery window
+         * @param customerName the checkout contact name
+         * @param customerPhone the checkout contact phone
+         * @param addressLine the delivery address
+         * @param acceptedQuoteToken the accepted quote token
+         */
+        public CreateRequest(
+                DeliveryCapacityService.QuoteRequest quote,
+                long windowId,
+                String customerName,
+                String customerPhone,
+                String addressLine,
+                String acceptedQuoteToken) {
+            this(
+                    quote,
+                    windowId,
+                    customerName,
+                    customerPhone,
+                    addressLine,
+                    acceptedQuoteToken,
+                    null);
+        }
+    }
 
     /**
      * Immutable created data contract.

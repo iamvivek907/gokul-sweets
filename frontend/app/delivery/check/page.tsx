@@ -19,7 +19,7 @@ import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
-import {createDeliveryOrder, previewDeliveryPrice, type DeliveryAcceptedQuote,
+import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, type DeliveryAcceptedQuote,
     type DeliveryCartCheck, type DeliveryOrderDraft} from "@/services/deliveryCheckoutApi";
 import styles from "./page.module.css";
 
@@ -51,7 +51,7 @@ export default function DeliveryCheckPage() {
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
     const [checkoutPending, setCheckoutPending] = useState(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
-    const idempotencyKey = useRef<string | null>(null);
+    const checkoutAttempt = useRef<{idempotencyKey: string; releaseKey: string} | null>(null);
     const revision = useRef(0);
     const router = useRouter();
     const cart = useCart();
@@ -96,7 +96,7 @@ export default function DeliveryCheckPage() {
             setCustomerPhone("");
             setAccepted(null);
             revision.current++;
-            idempotencyKey.current = null;
+            checkoutAttempt.current = null;
             if (selectedSavedAddress.current) {
                 selectedSavedAddress.current = false;
                 setAddressLine(""); setLocality(""); setPostalCode(""); setPin("");
@@ -112,7 +112,7 @@ export default function DeliveryCheckPage() {
         if (cartContext.current === activeCartKey) return;
         cartContext.current = activeCartKey;
         revision.current++;
-        idempotencyKey.current = null;
+        checkoutAttempt.current = null;
         queueMicrotask(() => {
             setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
             setMessage("Your branch or cart changed. Check delivery availability again.");
@@ -121,7 +121,7 @@ export default function DeliveryCheckPage() {
 
     const onIdentity = useCallback((session: CustomerSession) => {
         revision.current++;
-        setAccepted(null); setCheckoutMessage(""); idempotencyKey.current = null;
+        setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
         setIdentity(session);
         if (!session.authenticated) setSavedAddresses([]);
         const contact = verifiedCheckoutContact(session);
@@ -130,12 +130,12 @@ export default function DeliveryCheckPage() {
     function invalidateArea() {
         revision.current++;
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
-        setCheckoutMessage(""); idempotencyKey.current = null;
+        setCheckoutMessage(""); checkoutAttempt.current = null;
     }
 
     function invalidatePrice() {
         revision.current++;
-        setAccepted(null); setCheckoutMessage(""); idempotencyKey.current = null;
+        setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
     }
 
     function chooseSavedAddress(id: number) {
@@ -245,7 +245,7 @@ export default function DeliveryCheckPage() {
                 checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
-            idempotencyKey.current = null;
+            checkoutAttempt.current = null;
         } catch (error) {
             if (revision.current === requestRevision)
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not prepare a delivery price. Try again.");
@@ -261,7 +261,7 @@ export default function DeliveryCheckPage() {
         if (submitted.draft.quote.branchId !== cartAtSubmission.branchId ||
             (branchAtSubmission && submitted.draft.quote.branchId !== branchAtSubmission) ||
             submitted.fingerprint !== createCartFingerprint(cartAtSubmission.items) ||
-            (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !idempotencyKey.current)) {
+            (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !checkoutAttempt.current)) {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
         }
         const requestRevision = revision.current;
@@ -273,11 +273,18 @@ export default function DeliveryCheckPage() {
                 && createCartFingerprint(liveCart.items) === submitted.fingerprint;
         }
         setCheckoutPending(true); setCheckoutMessage("");
-        if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID();
+        checkoutAttempt.current ??= {idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID()};
+        const attempt = checkoutAttempt.current;
         try {
             const order = await createDeliveryOrder({...submitted.draft,
-                acceptedQuoteToken: submitted.quote.token}, idempotencyKey.current);
-            if (!stillCurrent()) return;
+                acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey},
+                attempt.idempotencyKey);
+            if (!stillCurrent()) {
+                // The old session may already be gone. If the release cannot reach the server,
+                // the reservation will still expire at the original checkout deadline.
+                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
+                return;
+            }
             addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
             savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
                 branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",

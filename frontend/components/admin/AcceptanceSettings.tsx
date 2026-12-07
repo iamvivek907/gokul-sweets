@@ -13,7 +13,9 @@ const positions = [
     ["dutyLeadId", "Duty lead"], ["backupId", "Backup"], ["managerId", "Manager"]
 ] as const;
 
-export default function AcceptanceSettings({branchId, authorization}: {branchId: number; authorization: string}) {
+export default function AcceptanceSettings({branchId, authorization, pauseOnly}: {
+    branchId: number; authorization: string; pauseOnly: boolean;
+}) {
     const [settings, setSettings] = useState<Settings | null>(null);
     const [draft, setDraft] = useState(empty);
     const [notice, setNotice] = useState("");
@@ -23,19 +25,35 @@ export default function AcceptanceSettings({branchId, authorization}: {branchId:
 
     useEffect(() => {
         const controller = new AbortController();
-        void adminFetch(path, authorization, {
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
-        }).then(async response => {
-            if (!response.ok) return;
-            const next = await response.json() as Settings;
-            if (controller.signal.aborted) return;
-            setSettings(next);
-            setDraft(next.policy ?? empty);
-        }).catch(() => {
-            if (!controller.signal.aborted) setNotice("Could not load acceptance settings.");
-        });
-        return () => controller.abort();
-    }, [path, authorization, revision]);
+        let loading = false;
+        async function load() {
+            if (loading) return;
+            loading = true;
+            try {
+                const response = await adminFetch(path, authorization, {
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+                });
+                if (!response.ok) throw new Error("Could not load acceptance settings.");
+                const next = await response.json() as Settings;
+                if (controller.signal.aborted) return;
+                setSettings(next);
+                if (!pauseOnly) setDraft(next.policy ?? empty);
+            } catch {
+                if (!controller.signal.aborted) setNotice("Could not load acceptance settings.");
+            } finally {
+                loading = false;
+            }
+        }
+        void load();
+        const refreshOnReturn = () => {if (document.visibilityState === "visible") void load();};
+        const refresh = pauseOnly ? window.setInterval(refreshOnReturn, 15000) : undefined;
+        if (pauseOnly) document.addEventListener("visibilitychange", refreshOnReturn);
+        return () => {
+            controller.abort();
+            window.clearInterval(refresh);
+            document.removeEventListener("visibilitychange", refreshOnReturn);
+        };
+    }, [path, authorization, pauseOnly, revision]);
 
     async function save(event: FormEvent<HTMLFormElement>, action: "configure" | "resume") {
         event.preventDefault();
