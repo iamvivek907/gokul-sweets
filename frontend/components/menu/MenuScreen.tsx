@@ -44,6 +44,7 @@ import {T,useTranslation} from "@/lib/language";
 import {groupMenuProducts} from "@/lib/menuGroups";
 
 import Link from "next/link";
+import {useSearchParams} from "next/navigation";
 import BranchMenuGallery from "@/components/menu/BranchMenuGallery";
 import BranchMenuAppearance from "@/components/menu/BranchMenuAppearance";
 import NewBranchItems from "@/components/menu/NewBranchItems";
@@ -689,6 +690,7 @@ export default function MenuScreen() {
     const campaignControls={position:campaignPosition?.key===campaignKey?campaignPosition.index:0,onPositionChange:(index:number)=>setCampaignPosition(previous=>previous?.key===campaignKey&&previous.index===index?previous:{key:campaignKey,index})};
     const favourites=useMenuFavourites(branch?.id);
     const [savedOnly,setSavedOnly]=useState(false);
+    const menuQuery=useSearchParams().toString();
     function changeMenuSelection({saved = false, categoryId = null, family = null}: {
         saved?: boolean; categoryId?: number | null; family?: string | null;
     } = {}) {
@@ -713,7 +715,7 @@ export default function MenuScreen() {
                 else url.searchParams.delete("browse");
             }
         }
-        if (url.href !== location.href) history.replaceState(history.state, "", url);
+        if (url.href !== location.href) history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry}, "", url);
     }
 
     const [browseCategory,setBrowseCategory]=useState<{branchId:number;id:number}|null|undefined>(undefined);
@@ -732,10 +734,21 @@ export default function MenuScreen() {
     // Keep a search entered before saved browsing state finishes restoring.
     const searchEditedBranch=useRef<number|null>(null);
     const savedBrowse=useRef<{branchId:number;entryId:string;value:MenuBrowseState}|null>(null);
+    const saveActiveBrowse=useRef<(() => void)|null>(null);
+    const [menuTraversal,setMenuTraversal]=useState(0);
     useEffect(()=>{
-        if(!branch||loadedBranchId!==branch.id||restoredBrowse?.branchId===branch.id)return;
-        // The browser restores this ID on reload and traversal. A new link gets a new entry.
+        const onPopState=()=>{
+            if(location.pathname==="/menu")setMenuTraversal(current=>current+1);
+        };
+        window.addEventListener("popstate",onPopState);
+        return()=>window.removeEventListener("popstate",onPopState);
+    },[]);
+    useEffect(()=>{
+        if(!branch||loadedBranchId!==branch.id)return;
+        // A same-page link can replace the active history entry without remounting the menu.
         const previousEntry=history.state?.gokulMenuEntry;
+        if(restoredBrowse?.branchId===branch.id&&restoredBrowse.entryId===previousEntry)return;
+        saveActiveBrowse.current?.();
         const entryId=typeof previousEntry==="string"?previousEntry:crypto.getRandomValues(new Uint32Array(4)).join("-");
         if (entryId!==previousEntry) history.replaceState({...history.state,gokulMenuEntry:entryId},"",location.href);
         const storage=browserMenuStorage();
@@ -765,7 +778,7 @@ export default function MenuScreen() {
             : !explicit&&preferences?(preferences.browseId&&ids.has(preferences.browseId)?{branchId:branch.id,id:preferences.browseId}:null):undefined);
         setRestoredBrowse({branchId:branch.id,entryId});
         setRestoreScroll({branchId:branch.id,y:preferences?.scrollY??0});
-    },[branch,loadedBranchId,categories,restoredBrowse]);
+    },[branch,loadedBranchId,categories,restoredBrowse,menuQuery,menuTraversal]);
     useEffect(()=>{
         if(!restoreScroll||restoreScroll.branchId!==loadedBranchId)return;
         let second=0,cancelled=false;const cancel=()=>{cancelled=true;};
@@ -790,8 +803,14 @@ export default function MenuScreen() {
             writeMenuBrowseEntry(storage,id,entryId,snapshot);
         };
         const scroll=()=>{y=window.scrollY;};
+        saveActiveBrowse.current=save;
         window.addEventListener("scroll",scroll,{passive:true});window.addEventListener("pagehide",save);
-        return()=>{save();window.removeEventListener("scroll",scroll);window.removeEventListener("pagehide",save);};
+        return()=>{
+            save();
+            saveActiveBrowse.current=null;
+            window.removeEventListener("scroll",scroll);
+            window.removeEventListener("pagehide",save);
+        };
     },[branch,restoredBrowse]);
     const [portionSnapshot,setPortionSnapshot]=useState<{branchId:number;groups:PortionGroup[]}|null>(null);
     const [portionFailure, setPortionFailure] = useState<string | null>(null);
@@ -913,7 +932,7 @@ export default function MenuScreen() {
             || (appearanceOrder[a.section.id]??10000)-(appearanceOrder[b.section.id]??10000)).map(value=>value.section);
     },[phoneMenu,retailBrowse,categories,filteredProducts,groupedMenu,appearanceOrder,search,menuOrderableIds]);
 
-    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");history.replaceState(history.state,"",url);});},[branch]);
+    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry},"",url);});},[branch]);
 
     const [browseScroll,setBrowseScroll]=useState<{branchId:number;id:number;revision:number}|null>(null);
     const completedBrowseScroll=useRef<object|null>(null);

@@ -252,6 +252,23 @@ try {
   await page.waitForURL('**/menu?category=9');
   await thaliSection.waitFor();
   assert.equal(await menuSearch.inputValue(),'Thali','Forward restores the search from the later visit');
+
+  await page.locator('.customer-bottom-navigation [data-nav-icon="menu"]').click();
+  await page.waitForURL(`${base}/menu`);
+  await selectCategory('Biscuits');
+  const biscuitsSection=page.locator('#menu-category-19');
+  await biscuitsSection.waitFor();
+  await menuSearch.fill('Biscuits sample');
+  await page.goBack();
+  await page.waitForURL('**/menu?category=9');
+  await thaliSection.waitFor();
+  await biscuitsSection.waitFor({state:'detached'});
+  assert.equal(await menuSearch.inputValue(),'Thali','Back restores the previous entry without remounting the menu');
+  await page.goForward();
+  await page.waitForURL('**/menu?category=19');
+  await biscuitsSection.waitFor();
+  await thaliSection.waitFor({state:'detached'});
+  assert.equal(await menuSearch.inputValue(),'Biscuits sample','Forward restores the next entry without remounting the menu');
   assert.deepEqual(errors,[]);
   await context.close();
   console.log(`PASS: legacy entrance and direct ordering at ${width}px`);
