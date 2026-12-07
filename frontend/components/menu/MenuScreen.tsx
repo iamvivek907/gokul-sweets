@@ -37,7 +37,7 @@ import {apiClient} from "@/services/apiClient";
 import {MENU_READ_RETRY_DEADLINE_MS, retryMenuRead} from "@/services/availabilityApi";
 import {matchesMobileFilters,mobileMenuRows,type PortionGroup} from "@/lib/mobileMenu";
 import {progressiveBatches} from "@/lib/progressiveBatches";
-import {readMenuBrowse,writeMenuBrowse,browserMenuStorage,type MenuBrowseState} from "@/lib/menuBrowseState";
+import {readMenuBrowse,readMenuBrowseEntry,writeMenuBrowse,writeMenuBrowseEntry,browserMenuStorage,type MenuBrowseState} from "@/lib/menuBrowseState";
 import {matchesMenuSearch,menuSearchRank,normalizeMenuSearch} from "@/lib/menuSearch";
 import MobileMenuFilters from "./MobileMenuFilters";
 import {T,useTranslation} from "@/lib/language";
@@ -713,10 +713,7 @@ export default function MenuScreen() {
                 else url.searchParams.delete("browse");
             }
         }
-        if (url.href !== location.href) {
-            const gokulMenuVisit=branch&&!saved?JSON.stringify([branch.id,url.search]):null;
-            history.replaceState({...history.state,gokulMenuVisit}, "", url);
-        }
+        if (url.href !== location.href) history.replaceState(history.state, "", url);
     }
 
     const [browseCategory,setBrowseCategory]=useState<{branchId:number;id:number}|null|undefined>(undefined);
@@ -731,30 +728,32 @@ export default function MenuScreen() {
     const [maximumPrice,setMaximumPrice]=useState<number|null>(null);
     const [portionsOnly,setPortionsOnly]=useState(false);
     const [restoreScroll,setRestoreScroll]=useState<{branchId:number;y:number}|null>(null);
-    const [restoredBrowse,setRestoredBrowse]=useState<number|null>(null);
+    const [restoredBrowse,setRestoredBrowse]=useState<{branchId:number;entryId:string}|null>(null);
     // Keep a search entered before saved browsing state finishes restoring.
     const searchEditedBranch=useRef<number|null>(null);
-    const savedBrowse=useRef<{branchId:number;value:MenuBrowseState}|null>(null);
+    const savedBrowse=useRef<{branchId:number;entryId:string;value:MenuBrowseState}|null>(null);
     useEffect(()=>{
-        if(!branch||loadedBranchId!==branch.id||restoredBrowse===branch.id)return;
-        const saved=readMenuBrowse(browserMenuStorage(),branch.id);
+        if(!branch||loadedBranchId!==branch.id||restoredBrowse?.branchId===branch.id)return;
+        // The browser restores this ID on reload and traversal. A new link gets a new entry.
+        const previousEntry=history.state?.gokulMenuEntry;
+        const entryId=typeof previousEntry==="string"?previousEntry:crypto.getRandomValues(new Uint32Array(4)).join("-");
+        if (entryId!==previousEntry) history.replaceState({...history.state,gokulMenuEntry:entryId},"",location.href);
+        const storage=browserMenuStorage();
+        const entry=readMenuBrowseEntry(storage,branch.id,entryId);
         const parameters=new URLSearchParams(location.search);
         const wantsSaved=parameters.get("saved")==="1";
         const categoryParam=parameters.get("category");
         const familyParam=parameters.get("browse");
         const explicit=wantsSaved||categoryParam!==null||familyParam!==null;
         const ids=new Set(categories.map(category=>category.id));
+        const saved=entry??(!explicit?readMenuBrowse(storage,branch.id):null);
         const familyCategory=wantsSaved||!familyParam?undefined:categories.find(category=>
             familyParam==="1"?category.id===Number(categoryParam):menuFamily(category.name)===familyParam);
         const destination=wantsSaved||familyCategory?null:explicit?Number(categoryParam):saved?.categoryId??null;
         const selected=destination && ids.has(destination) ? destination : null;
-        // A fresh link applies only its URL. Refreshing the same history entry also restores this branch's filters.
-        const visitKey=JSON.stringify([branch.id,location.search]);
-        const sameVisit=history.state?.gokulMenuVisit===visitKey;
-        const matchingSelection=familyCategory ? saved?.browseId===familyCategory.id
-            : saved?.categoryId===selected || (saved?.categories?.length===1&&saved.categories[0]===selected);
-        const preferences=!explicit||(!wantsSaved&&sameVisit&&matchingSelection)?saved:null;
-        if (!wantsSaved && !sameVisit) history.replaceState({...history.state,gokulMenuVisit:visitKey},"",location.href);
+        const matchingSelection=familyCategory ? entry?.browseId===familyCategory.id
+            : entry?.categoryId===selected || (entry?.categories?.length===1&&entry.categories[0]===selected);
+        const preferences=!explicit||(!wantsSaved&&matchingSelection)?saved:null;
         queueMicrotask(()=>setSavedOnly(wantsSaved));
         if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??"");
         searchEditedBranch.current=null;
@@ -764,7 +763,7 @@ export default function MenuScreen() {
         setMaximumPrice(preferences?.maximum??null);setPortionsOnly(!!preferences?.portions);
         setBrowseCategory(familyCategory ? {branchId:branch.id,id:familyCategory.id}
             : !explicit&&preferences?(preferences.browseId&&ids.has(preferences.browseId)?{branchId:branch.id,id:preferences.browseId}:null):undefined);
-        setRestoredBrowse(branch.id);
+        setRestoredBrowse({branchId:branch.id,entryId});
         setRestoreScroll({branchId:branch.id,y:preferences?.scrollY??0});
     },[branch,loadedBranchId,categories,restoredBrowse]);
     useEffect(()=>{
@@ -776,12 +775,20 @@ export default function MenuScreen() {
         return()=>{cancelAnimationFrame(first);cancelAnimationFrame(second);events.forEach(event=>window.removeEventListener(event,cancel,true));};
     },[restoreScroll,loadedBranchId]);
     useEffect(()=>{
-        if(branch&&restoredBrowse===branch.id)savedBrowse.current={branchId:branch.id,value:{savedAt:Date.now(),search,categoryId:selectedCategoryId,categories:mobileCategories,maximum:maximumPrice,portions:portionsOnly,browseId:browseCategory?.branchId===branch.id?browseCategory.id:null,scrollY:window.scrollY}};
+        if(branch&&restoredBrowse?.branchId===branch.id)savedBrowse.current={...restoredBrowse,value:{savedAt:Date.now(),search,categoryId:selectedCategoryId,categories:mobileCategories,maximum:maximumPrice,portions:portionsOnly,browseId:browseCategory?.branchId===branch.id?browseCategory.id:null,scrollY:window.scrollY}};
     },[branch,restoredBrowse,search,selectedCategoryId,mobileCategories,maximumPrice,portionsOnly,browseCategory]);
     useEffect(()=>{
-        if(!branch||restoredBrowse!==branch.id)return;
-        const id=branch.id;let y=readMenuBrowse(browserMenuStorage(),id)?.scrollY??window.scrollY;
-        const save=()=>{const current=savedBrowse.current;if(current?.branchId===id)writeMenuBrowse(browserMenuStorage(),id,{...current.value,savedAt:Date.now(),scrollY:y});};
+        if(!branch||restoredBrowse?.branchId!==branch.id)return;
+        const {branchId:id,entryId}=restoredBrowse;
+        const storage=browserMenuStorage();
+        let y=readMenuBrowseEntry(storage,id,entryId)?.scrollY??window.scrollY;
+        const save=()=>{
+            const current=savedBrowse.current;
+            if(current?.branchId!==id||current.entryId!==entryId)return;
+            const snapshot={...current.value,savedAt:Date.now(),scrollY:y};
+            writeMenuBrowse(storage,id,snapshot);
+            writeMenuBrowseEntry(storage,id,entryId,snapshot);
+        };
         const scroll=()=>{y=window.scrollY;};
         window.addEventListener("scroll",scroll,{passive:true});window.addEventListener("pagehide",save);
         return()=>{save();window.removeEventListener("scroll",scroll);window.removeEventListener("pagehide",save);};
@@ -1520,7 +1527,7 @@ export default function MenuScreen() {
                             search
                         }
                         onChange={value => {
-                            if(restoredBrowse!==branch.id)searchEditedBranch.current=branch.id;
+                            if(restoredBrowse?.branchId!==branch.id)searchEditedBranch.current=branch.id;
                             setSearchDestination(null);
                             setSearch(value);
                         }}

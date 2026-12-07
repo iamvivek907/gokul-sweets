@@ -226,6 +226,32 @@ try {
    await page.locator('#menu-category-27').waitFor();
    await thaliSection.waitFor({state:'detached'});
   }
+  const openThaliFromHome=async()=>{
+   await home.getByRole('link',{name:'Thali',exact:true}).click();
+   await page.waitForURL('**/menu?category=9');
+   await thaliSection.waitFor();
+  };
+  await page.goto(base);
+  await openThaliFromHome();
+  await menuSearch.fill('Thali sample');
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+  await page.locator('header').getByRole('link',{name:'Gokul Sweets · Home'}).click();
+  await page.waitForURL(base+'/');
+  await openThaliFromHome();
+  assert.equal(await menuSearch.inputValue(),'','a second visit to the same link starts clean');
+  await menuSearch.fill('Thali');
+  await page.goBack();
+  await page.waitForURL(base+'/');
+  await page.goBack();
+  await page.waitForURL('**/menu?category=9');
+  await thaliSection.waitFor();
+  assert.equal(await menuSearch.inputValue(),'Thali sample','Back restores the search from the earlier visit');
+  await page.goForward();
+  await page.waitForURL(base+'/');
+  await page.goForward();
+  await page.waitForURL('**/menu?category=9');
+  await thaliSection.waitFor();
+  assert.equal(await menuSearch.inputValue(),'Thali','Forward restores the search from the later visit');
   assert.deepEqual(errors,[]);
   await context.close();
   console.log(`PASS: legacy entrance and direct ordering at ${width}px`);
