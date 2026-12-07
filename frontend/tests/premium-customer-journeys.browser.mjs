@@ -314,12 +314,26 @@ try {
       .getByText("Saved on this device for this branch", { exact: true })
       .waitFor();
     assert.equal(await page.locator("#gokul-product-2").count(), 0);
+    await page.addInitScript(() => {
+      if (new URLSearchParams(location.search).get("saved") !== "1") return;
+      window.__unsavedDishRendered = false;
+      new MutationObserver(records => {
+        if (records.some(record => [...record.addedNodes].some(node =>
+          node instanceof Element && (node.matches("#gokul-product-2") || node.querySelector("#gokul-product-2"))
+        ))) window.__unsavedDishRendered = true;
+      }).observe(document, { childList: true, subtree: true });
+    });
     await page.reload();
     await first.waitFor();
     assert.equal(
       await page.locator("#gokul-product-2").count(),
       0,
       "saved filter survives reload",
+    );
+    assert.equal(
+      await page.evaluate(() => window.__unsavedDishRendered),
+      false,
+      "unsaved dishes never render during a Saved reload",
     );
     await page.evaluate(() => {
       sessionStorage.setItem(

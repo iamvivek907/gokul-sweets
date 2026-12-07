@@ -689,8 +689,9 @@ export default function MenuScreen() {
     const campaignKey=JSON.stringify([branch?.id,appearance?.banners,categories.map(category=>category.id)]);
     const campaignControls={position:campaignPosition?.key===campaignKey?campaignPosition.index:0,onPositionChange:(index:number)=>setCampaignPosition(previous=>previous?.key===campaignKey&&previous.index===index?previous:{key:campaignKey,index})};
     const favourites=useMenuFavourites(branch?.id);
-    const [savedOnly,setSavedOnly]=useState(false);
-    const menuQuery=useSearchParams().toString();
+    const menuParams=useSearchParams();
+    const menuQuery=menuParams.toString();
+    const savedOnly=menuParams.get("saved")==="1";
     const menuLocation=useRef<{url:URL;state:Record<string,unknown>|null}|null>(null);
     const replaceMenuQuery=useCallback((url:URL)=>{
         history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry}, "", url);
@@ -699,7 +700,6 @@ export default function MenuScreen() {
     function changeMenuSelection({saved = false, categoryId = null, family = null}: {
         saved?: boolean; categoryId?: number | null; family?: string | null;
     } = {}) {
-        setSavedOnly(saved);
         const url = new URL(location.href);
         if (saved) {
             url.searchParams.set("saved", "1");
@@ -785,7 +785,6 @@ export default function MenuScreen() {
         const matchingSelection=familyCategory ? entry?.browseId===familyCategory.id
             : entry?.categoryId===selected || (entry?.categories?.length===1&&entry.categories[0]===selected);
         const preferences=!explicit||(!wantsSaved&&matchingSelection)?saved:null;
-        queueMicrotask(()=>setSavedOnly(wantsSaved));
         if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??"");
         searchEditedBranch.current=null;
         // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -950,7 +949,7 @@ export default function MenuScreen() {
             || (appearanceOrder[a.section.id]??10000)-(appearanceOrder[b.section.id]??10000)).map(value=>value.section);
     },[phoneMenu,retailBrowse,categories,filteredProducts,groupedMenu,appearanceOrder,search,menuOrderableIds]);
 
-    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");replaceMenuQuery(url);});},[branch,replaceMenuQuery]);
+    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");replaceMenuQuery(url);});},[branch,replaceMenuQuery]);
 
     const [browseScroll,setBrowseScroll]=useState<{branchId:number;id:number;revision:number}|null>(null);
     const completedBrowseScroll=useRef<object|null>(null);
