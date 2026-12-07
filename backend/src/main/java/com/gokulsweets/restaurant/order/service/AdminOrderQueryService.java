@@ -288,8 +288,7 @@ public class AdminOrderQueryService {
             LocalDateTime now = applicationClock.now();
             QueueCutoffs cutoffs = createQueueCutoffs(now);
             long confirmedTotal =
-                    orderRepository.countByBranchIdAndOrderStatusAndFulfillmentType(
-                                    branchId, OrderStatus.CONFIRMED, FulfillmentType.PICKUP)
+                    orderRepository.countConfirmedPickupsForPreparation(branchId)
                             + deliveryPreparationQueue.confirmed(branchId);
             long actionableTotal =
                     orderRepository.countPreparationQueueCandidates(

@@ -13,7 +13,12 @@ public final class AppConstant {
     public static final String PREPARATION_QUEUE_QUERIES_IMPL_SCOPE =
             """
 FROM orders o JOIN pickup_slots ps ON ps.id=o.pickup_slot_id
-WHERE o.branch_id=? AND o.order_status=? AND (
+WHERE o.branch_id=? AND o.order_status=? AND
+"""
+                    + com.gokulsweets.restaurant.order.acceptance.OrderAcceptance
+                            .PREPARATION_ALLOWED
+                    + """
+ AND (
     (o.pickup_type=? AND (ps.slot_date<? OR (ps.slot_date=? AND ps.start_time<=?)))
     OR (o.pickup_type=? AND (ps.slot_date<? OR (ps.slot_date=? AND ps.start_time<=?)))
     OR (o.pickup_type=? AND (ps.slot_date<? OR (ps.slot_date=? AND ps.start_time<=?)))

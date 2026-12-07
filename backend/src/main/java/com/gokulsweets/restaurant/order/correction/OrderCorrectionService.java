@@ -295,8 +295,14 @@ public class OrderCorrectionService {
             }
             BigDecimal fees = retained(order),
                     food = money(order.getTotalAmount()).subtract(fees).max(BigDecimal.ZERO);
+            boolean timedOut = awaitingTimeoutRefund(order);
+            if (timedOut) {
+                fees = BigDecimal.ZERO;
+                food = money(order.getTotalAmount());
+            }
             boolean cancel =
-                    CANCEL.contains(order.getOrderStatus())
+                    !timedOut
+                            && CANCEL.contains(order.getOrderStatus())
                             && paid.size() == 1
                             && (manager || deadline != null && now.isBefore(deadline));
             boolean refundRequested = payment != null && payment.getRefundReferenceId() != null;
@@ -324,6 +330,7 @@ public class OrderCorrectionService {
                     deadline,
                     cancel,
                     manager
+                            && !timedOut
                             && order.getOrderStatus() == OrderStatus.CONFIRMED
                             && order.getFulfillmentType() == FulfillmentType.PICKUP
                             && paid.size() == 1,
@@ -336,14 +343,16 @@ public class OrderCorrectionService {
                             ? payment.getProvider().name()
                             : null,
                     payment != null && payment.isRefundReviewRequired(),
-                    cancel
-                            ? "The food amount is refundable. Priority, delivery, convenience and"
-                                    + " payment processing charges, including their taxes, are not"
-                                    + " refunded."
-                            : "Customer cancellation closes when the order becomes eligible for"
-                                    + " preparation. Orders in the current slot or already being"
-                                    + " prepared cannot be cancelled by the customer. Contact the"
-                                    + " branch for help.");
+                    timedOut
+                            ? "The branch did not respond in time. A full refund is being prepared."
+                            : cancel
+                                    ? "The food amount is refundable. Priority, delivery,"
+                                          + " convenience and payment processing charges, including"
+                                          + " their taxes, are not refunded."
+                                    : "Customer cancellation closes when the order becomes eligible"
+                                            + " for preparation. Orders in the current slot or"
+                                            + " already being prepared cannot be cancelled by the"
+                                            + " customer. Contact the branch for help.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -406,6 +415,9 @@ public class OrderCorrectionService {
                                             + " AND kind='CANCEL')",
                                     Boolean.class,
                                     order.getId()))) return summary(order, manager);
+            if (awaitingTimeoutRefund(order)) {
+                throw conflict("Branch acceptance timed out. A full refund is being prepared.");
+            }
             var preview = summary(order, manager);
             if (!preview.canCancel())
                 throw conflict(
@@ -474,6 +486,32 @@ public class OrderCorrectionService {
     }
 
     /**
+     * Checks whether a recorded branch timeout owns cancellation of this confirmed order.
+     *
+     * <p>Reads {@code paid_order_acceptance}. The cancellation command calls this under the order
+     * lock used by timeout processing.
+     *
+     * @param order order being reviewed for cancellation
+     * @return whether ordinary cancellation must leave the full refund to reconciliation
+     */
+    private boolean awaitingTimeoutRefund(Order order) {
+        final long started =
+                MethodTiming.start(OrderCorrectionService.class, "awaitingTimeoutRefund(Order)");
+        try {
+            return order.getOrderStatus() == OrderStatus.CONFIRMED
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS (SELECT 1 FROM paid_order_acceptance "
+                                            + "WHERE order_id=? AND state='TIMED_OUT')",
+                                    Boolean.class,
+                                    order.getId()));
+        } finally {
+            MethodTiming.finish(
+                    started, OrderCorrectionService.class, "awaitingTimeoutRefund(Order)");
+        }
+    }
+
+    /**
      * Cancels an unfulfilled acceptance order and queues a full refund for its verified capture.
      *
      * <p>The acceptance decision and the caller's order lock must be in the same transaction.
@@ -512,7 +550,7 @@ public class OrderCorrectionService {
             order.setOrderStatus(OrderStatus.CANCELLED);
             orders.saveAndFlush(order);
             payment.setRefundAmount(payment.getAmount());
-            payment.setRefundReferenceId("GKC-" + requestKey);
+            payment.setRefundReferenceId("GKC-" + UUID.randomUUID());
             payment.setRefundFailureReason(null);
             payment.setPaymentStatus(PaymentStatus.REFUND_PENDING);
             payments.saveAndFlush(payment);

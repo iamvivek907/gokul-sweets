@@ -16,6 +16,9 @@ public final class AppConstant {
             JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
             JOIN delivery_zones z ON z.id = w.zone_id AND z.branch_id = o.branch_id
             WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
-              AND o.order_status = 'CONFIRMED'
-            """;
+              AND o.order_status = 'CONFIRMED' AND
+            """
+                    + com.gokulsweets.restaurant.order.acceptance.OrderAcceptance
+                            .PREPARATION_ALLOWED
+                    + " ";
 }

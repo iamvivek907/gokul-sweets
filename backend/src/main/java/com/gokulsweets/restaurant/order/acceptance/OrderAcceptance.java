@@ -29,6 +29,11 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OrderAcceptance {
 
+    /** SQL predicate for preparation queries whose order relation is aliased as {@code o}. */
+    public static final String PREPARATION_ALLOWED =
+            "NOT EXISTS (SELECT 1 FROM paid_order_acceptance a"
+                    + " WHERE a.order_id=o.id AND a.state<>'ACCEPTED')";
+
     private final JdbcTemplate jdbc;
     private final OrderRepository orders;
     private final StaffAuthorizationService authorization;

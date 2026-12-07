@@ -140,6 +140,44 @@ class KitchenPlanningIntegrationTest {
     }
 
     @Test
+    void awaitingBranchDecisionIsExcludedFromPlanAndAlarmUntilAccepted() {
+        order("CONFIRMED", branch, slot);
+        var staffId =
+                jdbc.queryForObject(
+                        "INSERT INTO staff_users (username,password_hash,full_name,role_id) VALUES"
+                                + " (?,'test','Acceptance staff',(SELECT id FROM roles WHERE"
+                                + " name='MANAGER')) RETURNING id",
+                        Long.class,
+                        "kitchen-" + UUID.randomUUID());
+        jdbc.update(
+                """
+INSERT INTO paid_order_acceptance
+    (order_id,branch_id,opened_at,deadline,next_action_at,duty_lead_id,backup_id,manager_id)
+SELECT id,branch_id,now(),now()+interval '3 minutes',now()+interval '1 minute',?,?,?
+FROM orders WHERE branch_id=?
+""",
+                staffId,
+                staffId,
+                staffId,
+                branch);
+
+        assertThat(service.alerts(branch)).isEqualTo(new KitchenPlanningService.AlertCounts(0, 0));
+        assertThat(
+                        service.get(branch, KitchenPlanningService.Filter.WAITING, null, null, 0)
+                                .orders())
+                .isEmpty();
+        assertThat(queueCount(LocalDate.of(2026, 10, 1), LocalTime.of(18, 0))).isZero();
+
+        jdbc.update("UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE branch_id=?", branch);
+        assertThat(service.alerts(branch)).isEqualTo(new KitchenPlanningService.AlertCounts(1, 0));
+        assertThat(
+                        service.get(branch, KitchenPlanningService.Filter.WAITING, null, null, 0)
+                                .orders())
+                .hasSize(1);
+        assertThat(queueCount(LocalDate.of(2026, 10, 1), LocalTime.of(18, 0))).isEqualTo(1);
+    }
+
+    @Test
     void permissionFlagAndInputChecksRunBeforeQueries() {
         doThrow(new IllegalStateException("Other branch")).when(staff).requireBranchAccess(999L);
         assertThatThrownBy(() -> service.get(999, KitchenPlanningService.Filter.ALL, null, null, 0))

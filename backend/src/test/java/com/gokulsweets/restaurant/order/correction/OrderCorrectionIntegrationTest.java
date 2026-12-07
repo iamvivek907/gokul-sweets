@@ -38,6 +38,8 @@ class OrderCorrectionIntegrationTest {
     @Autowired OrderCorrectionService corrections;
     @Autowired OrderAcceptance acceptance;
     @Autowired BranchRepository branches;
+    @Autowired com.gokulsweets.restaurant.order.repository.OrderRepository orders;
+    @Autowired com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts staffAlerts;
     @Autowired CustomerVisitPolicy visits;
     @Autowired com.gokulsweets.restaurant.rebate.RebateVisitRuleController visitRules;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
@@ -913,6 +915,10 @@ class OrderCorrectionIntegrationTest {
 
     @Test
     void deadlinePausesBranchBeforeOneRefundAndRejectsLateAcceptance() {
+        jdbc.update("UPDATE orders SET convenience_fee=5,total_amount=105 WHERE id=?", order);
+        jdbc.update("UPDATE payments SET amount=105 WHERE id=?", payment);
+        var ordinaryCancellation = cancel(UUID.randomUUID());
+        assertThat(ordinaryCancellation.acceptedRetainedCharges()).isEqualByComparingTo("5");
         enrollAcceptance();
         jdbc.update(
                 "UPDATE paid_order_acceptance SET deadline=clock_timestamp()-interval '1 second', "
@@ -935,8 +941,23 @@ class OrderCorrectionIntegrationTest {
                                 String.class,
                                 payment))
                 .isEqualTo("PAID");
+        for (boolean manager : List.of(false, true)) {
+            var preview = corrections.preview(reference, manager);
+            assertThat(preview.canCancel()).isFalse();
+            assertThat(preview.retainedCharges()).isEqualByComparingTo("0");
+            assertThat(preview.refundAmount()).isEqualByComparingTo("105");
+            assertThatThrownBy(() -> corrections.cancel(reference, ordinaryCancellation, manager))
+                    .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                    .hasMessageContaining("full refund");
+        }
         acceptance.advance(reference);
         acceptance.advance(reference);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT refund_amount FROM payments WHERE id=?",
+                                BigDecimal.class,
+                                payment))
+                .isEqualByComparingTo("105");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, order))
@@ -962,6 +983,120 @@ class OrderCorrectionIntegrationTest {
                 .isZero();
         acceptance.resume(source);
         assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
+    }
+
+    @Test
+    void ordinaryCancellationBeforeTimeoutKeepsItsOriginalRefund() {
+        jdbc.update("UPDATE orders SET convenience_fee=5,total_amount=105 WHERE id=?", order);
+        jdbc.update("UPDATE payments SET amount=105 WHERE id=?", payment);
+        enrollAcceptance();
+        var cancellation = cancel(UUID.randomUUID());
+        corrections.cancel(reference, cancellation, false);
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET deadline=clock_timestamp()-interval '1 second', "
+                        + "next_action_at=clock_timestamp()-interval '1 second' WHERE order_id=?",
+                order);
+
+        acceptance.advance(reference);
+
+        assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM paid_order_acceptance WHERE order_id=?",
+                                String.class,
+                                order))
+                .isEqualTo("CANCELLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT refund_amount FROM payments WHERE id=?",
+                                BigDecimal.class,
+                                payment))
+                .isEqualByComparingTo("100");
+    }
+
+    @Test
+    void distinctOrdersSharingADeclineRequestKeyReceiveDistinctRefundReferences() {
+        enrollAcceptance();
+        var key = UUID.randomUUID();
+        var decline = new OrderAcceptance.Command("DECLINE", "No capacity");
+        assertThat(acceptance.decide(reference, key, decline).state()).isEqualTo("DECLINED");
+        long firstPayment = payment;
+
+        setup();
+        enrollAcceptance();
+        assertThat(acceptance.decide(reference, key, decline).state()).isEqualTo("DECLINED");
+        assertThat(acceptance.decide(reference, key, decline).state()).isEqualTo("DECLINED");
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT refund_reference_id FROM payments WHERE id IN (?,?) AND"
+                                        + " payment_status='REFUND_PENDING'",
+                                String.class,
+                                firstPayment,
+                                payment))
+                .hasSize(2)
+                .doesNotHaveDuplicates();
+    }
+
+    @Test
+    void pickupQueueAndAlertsWaitForAcceptance() {
+        ((AdjustableClock) clock).setInstant(Instant.parse("2026-10-05T12:35:00Z"));
+        var beforePickup = java.time.LocalDateTime.of(2026, 10, 5, 17, 45);
+        var pickupStart = java.time.LocalDateTime.of(2026, 10, 5, 18, 0);
+        var event =
+                new com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts.Event(
+                        1,
+                        order,
+                        reference,
+                        source,
+                        "PREPARATION_OVERDUE",
+                        "Start preparation",
+                        "The kitchen can start",
+                        pickupStart,
+                        NOW);
+        assertThat(orders.countConfirmedPickupsForPreparation(source)).isEqualTo(1);
+        assertThat(
+                        orders.countOverdueConfirmedOrders(
+                                source,
+                                com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime()))
+                .isEqualTo(1);
+
+        enrollAcceptance();
+        assertThat(orders.countConfirmedPickupsForPreparation(source)).isZero();
+        assertThat(
+                        orders.countOverdueConfirmedOrders(
+                                source,
+                                com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime()))
+                .isZero();
+        assertThat(staffAlerts.actionable(event)).isFalse();
+        acceptance.decide(reference, UUID.randomUUID(), new OrderAcceptance.Command("ACCEPT", ""));
+        assertThat(staffAlerts.actionable(event)).isTrue();
+        assertThat(orders.countConfirmedPickupsForPreparation(source)).isEqualTo(1);
+        assertThat(
+                        orders.countOverdueConfirmedOrders(
+                                source,
+                                com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime()))
+                .isEqualTo(1);
+        assertThat(
+                        orders.countPreparationQueueCandidates(
+                                source,
+                                com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED,
+                                com.gokulsweets.restaurant.order.enums.PickupType.NORMAL,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime(),
+                                com.gokulsweets.restaurant.order.enums.PickupType.PRIORITY,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime(),
+                                com.gokulsweets.restaurant.order.enums.PickupType.ADMIN_OVERRIDE,
+                                pickupStart.toLocalDate(),
+                                pickupStart.toLocalTime(),
+                                beforePickup.toLocalDate()))
+                .isEqualTo(1);
     }
 
     @Test

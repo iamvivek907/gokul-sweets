@@ -388,8 +388,12 @@ ON CONFLICT(environment,event_key) DO NOTHING
             while (true) {
                 var ids =
                         jdbc.query(
-                                "SELECT id FROM orders WHERE id > ? AND order_status IN"
-                                        + " ('CONFIRMED','PREPARING') ORDER BY id LIMIT 100",
+                                "SELECT o.id FROM orders o WHERE o.id > ? AND"
+                                    + " (o.order_status='PREPARING' OR (o.order_status='CONFIRMED'"
+                                    + " AND "
+                                        + com.gokulsweets.restaurant.order.acceptance
+                                                .OrderAcceptance.PREPARATION_ALLOWED
+                                        + ")) ORDER BY o.id LIMIT 100",
                                 (rs, row) -> rs.getLong(1),
                                 after);
                 if (ids.isEmpty()) return;
@@ -636,6 +640,15 @@ AND ((?=3 AND a.state='TIMED_OUT') OR
                 return order.getOrderStatus() == OrderStatus.CONFIRMED;
             if (order.getOrderStatus() != OrderStatus.CONFIRMED
                     && order.getOrderStatus() != OrderStatus.PREPARING) return false;
+            if (order.getOrderStatus() == OrderStatus.CONFIRMED
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT "
+                                            + com.gokulsweets.restaurant.order.acceptance
+                                                    .OrderAcceptance.PREPARATION_ALLOWED
+                                            + " FROM orders o WHERE o.id=?",
+                                    Boolean.class,
+                                    order.getId()))) return false;
             try {
                 var plan = schedule(order);
                 var now = now();

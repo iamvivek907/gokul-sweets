@@ -56,6 +56,12 @@ WITH timed AS (
   LEFT JOIN delivery_zones z ON z.id=w.zone_id AND z.branch_id=o.branch_id
   WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_PICKUP','READY_FOR_DELIVERY')
     AND (o.fulfillment_type<>'DELIVERY' OR z.id IS NOT NULL)
+    AND (o.order_status<>'CONFIRMED' OR
+"""
+                    + com.gokulsweets.restaurant.order.acceptance.OrderAcceptance
+                            .PREPARATION_ALLOWED
+                    + """
+ )
 ), planned AS (
   SELECT *, CASE WHEN early_preparation THEN LEAST(service_date::timestamp,service_date+starts_at-(lead*INTERVAL '1 minute'))
     ELSE service_date+starts_at-(lead*INTERVAL '1 minute') END preparation_at,

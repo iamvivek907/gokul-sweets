@@ -14,6 +14,7 @@ import {useCart} from "@/hooks/useCart";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
+import {getStoredBranchSnapshot, parseStoredBranch} from "@/lib/branchStorage";
 import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
@@ -62,6 +63,8 @@ export default function DeliveryCheckPage() {
     const cartContext = useRef(activeCartKey);
     const selectedSavedAddress = useRef(false);
     const addressOwner = identity?.authenticated ? identity.phone : null;
+
+    useEffect(() => () => {revision.current++;}, []);
 
     useEffect(() => {
         if (!features?.deliveryCheckout) return;
@@ -252,25 +255,38 @@ export default function DeliveryCheckPage() {
     async function placeOrder() {
         if (!features?.deliveryCheckout || !accepted || checkoutPending) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
-        if (accepted.draft.quote.branchId !== parseCart(getCartSnapshot()).branchId ||
-            (branch && accepted.draft.quote.branchId !== branch.id) ||
-            accepted.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items) ||
+        const submitted = accepted;
+        const branchAtSubmission = parseStoredBranch(getStoredBranchSnapshot())?.id;
+        const cartAtSubmission = parseCart(getCartSnapshot());
+        if (submitted.draft.quote.branchId !== cartAtSubmission.branchId ||
+            (branchAtSubmission && submitted.draft.quote.branchId !== branchAtSubmission) ||
+            submitted.fingerprint !== createCartFingerprint(cartAtSubmission.items) ||
             (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !idempotencyKey.current)) {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
+        }
+        const requestRevision = revision.current;
+        function stillCurrent() {
+            const liveCart = parseCart(getCartSnapshot());
+            return revision.current === requestRevision
+                && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
+                && liveCart.branchId === submitted.draft.quote.branchId
+                && createCartFingerprint(liveCart.items) === submitted.fingerprint;
         }
         setCheckoutPending(true); setCheckoutMessage("");
         if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID();
         try {
-            const order = await createDeliveryOrder({...accepted.draft,
-                acceptedQuoteToken: accepted.quote.token}, idempotencyKey.current);
+            const order = await createDeliveryOrder({...submitted.draft,
+                acceptedQuoteToken: submitted.quote.token}, idempotencyKey.current);
+            if (!stillCurrent()) return;
             addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
             savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
                 branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
                 totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-                createdAt: order.createdAt, cartFingerprint: accepted.fingerprint});
+                createdAt: order.createdAt, cartFingerprint: submitted.fingerprint});
             router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
         } catch (error) {
-            setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
+            if (stillCurrent())
+                setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
         } finally {setCheckoutPending(false);}
     }
 

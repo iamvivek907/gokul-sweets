@@ -35,6 +35,9 @@ try {
     let key;
     let decisions = 0;
     let quotes = 0;
+    let reservationCount = 0;
+    let releaseReservation;
+    const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
         orderNumber: "GOKUL-PAID-TEST",
         state: accepted ? "ACCEPTED" : "PENDING",
@@ -90,6 +93,18 @@ try {
                     unavailableProductIds: [product.id]}
                 : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
                     orderable: false, notice: "Provisional delivery window"};
+        } else if (path === "/api/storefront/delivery/accepted-quote") {
+            json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
+                items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
+                subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
+                expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
+        } else if (path === "/api/storefront/delivery/orders") {
+            reservationCount++;
+            await reservationGate;
+            json = {id: 902, orderNumber: "STALE-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "PENDING_PAYMENT", totalAmount: 330,
+                reservationExpiresAt: new Date(Date.now() + 600000).toISOString(),
+                createdAt: new Date().toISOString()};
         } else if (path === "/api/admin/orders/queue") json = {orders: [], returnedCount: 0, limit: 50, hasMore: false};
         else if (path === "/api/admin/orders/planning") json = {orders: [], slots: [], counts: {}, page: 0, total: 0};
         else if (path === "/api/admin/orders/queue/counts") json = {eligible: 0, preparing: 0, ready: 0, actionableTotal: 0};
@@ -135,6 +150,27 @@ try {
     assert.equal(await review.isEnabled(), true);
     assert.equal(await page.getByLabel("Full delivery address").inputValue(), "House 20 Main Road");
     assert.equal(await page.getByLabel("Your name").inputValue(), "Test Customer");
+
+    await page.locator('input[name="delivery-window"]').check();
+    await review.click();
+    await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/orders"
+            && request.method() === "POST"),
+        page.getByRole("button", {name: "Confirm delivery and continue to payment"}).click()
+    ]);
+    customerSignedIn = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "");
+    const finished = page.waitForResponse(response => new URL(response.url()).pathname === "/api/storefront/delivery/orders"
+        && response.request().method() === "POST");
+    releaseReservation();
+    await (await finished).finished();
+    await review.waitFor();
+    assert.equal(reservationCount, 1);
+    assert.equal(await review.isDisabled(), true);
+    assert.match(page.url(), /\/delivery\/check/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
+    assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /STALE-DELIVERY-ORDER/);
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const queue = page.getByRole("region", {name: "Paid orders awaiting branch acceptance"});

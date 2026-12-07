@@ -139,6 +139,21 @@ public interface OrderRepository extends JpaRepository<Order, Long>, Preparation
      * =========================================================
      */
     /**
+     * Counts confirmed pickup orders visible to preparation, including those scheduled for later.
+     *
+     * @param branchId kitchen branch
+     * @return accepted and legacy confirmed pickups
+     */
+    @Query(
+            value =
+                    "SELECT count(*) FROM orders o WHERE o.branch_id=:branchId"
+                            + " AND o.order_status='CONFIRMED' AND o.fulfillment_type='PICKUP' AND "
+                            + com.gokulsweets.restaurant.order.acceptance.OrderAcceptance
+                                    .PREPARATION_ALLOWED,
+            nativeQuery = true)
+    long countConfirmedPickupsForPreparation(@Param("branchId") Long branchId);
+
+    /**
      * Counts overdue confirmed orders.
      *
      * @param branchId the branch id
@@ -148,21 +163,16 @@ public interface OrderRepository extends JpaRepository<Order, Long>, Preparation
      * @return the count overdue confirmed orders result
      */
     @Query(
-            """
-            SELECT COUNT(o)
-            FROM Order o
-            JOIN o.branch b
-            JOIN o.pickupSlot ps
-            WHERE b.id = :branchId
-              AND o.orderStatus = :confirmedStatus
-              AND (
-                    ps.slotDate < :currentDate
-                    OR (
-                        ps.slotDate = :currentDate
-                        AND ps.startTime <= :currentTime
-                    )
-              )
-            """)
+            value =
+                    """
+                    SELECT count(*) FROM orders o JOIN pickup_slots ps ON ps.id=o.pickup_slot_id
+                    WHERE o.branch_id=:branchId AND o.order_status=:#{#confirmedStatus.name()}
+                      AND (ps.slot_date, ps.start_time) <= (:currentDate, :currentTime)
+                      AND
+                    """
+                            + com.gokulsweets.restaurant.order.acceptance.OrderAcceptance
+                                    .PREPARATION_ALLOWED,
+            nativeQuery = true)
     long countOverdueConfirmedOrders(
             @Param("branchId") Long branchId,
             @Param("confirmedStatus") OrderStatus confirmedStatus,
