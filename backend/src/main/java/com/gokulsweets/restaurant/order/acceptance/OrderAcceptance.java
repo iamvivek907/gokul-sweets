@@ -144,9 +144,11 @@ ORDER BY u.full_name,u.id
         try {
             authorization.requireBranchAccess(branchId);
             authorization.requirePermission(PermissionName.BRANCH_MANAGE);
-            if (policy == null || policy.deadlineSeconds() < 60 || policy.deadlineSeconds() > 900) {
+            if (policy == null
+                    || policy.deadlineSeconds() < 180
+                    || policy.deadlineSeconds() > 900) {
                 throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST, "Choose a deadline of 60–900 seconds.");
+                        HttpStatus.BAD_REQUEST, "Choose a deadline of 180–900 seconds.");
             }
             if (policy.dutyLeadId() == policy.backupId()
                     || policy.dutyLeadId() == policy.managerId()

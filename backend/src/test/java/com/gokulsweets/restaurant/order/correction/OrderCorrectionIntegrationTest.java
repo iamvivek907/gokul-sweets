@@ -869,7 +869,7 @@ class OrderCorrectionIntegrationTest {
                 manager,
                 source);
         acceptance.configure(
-                source, new OrderAcceptance.Policy(true, 120, staffId, backup, manager));
+                source, new OrderAcceptance.Policy(true, 180, staffId, backup, manager));
         var transaction =
                 new org.springframework.transaction.support.TransactionTemplate(transactions);
         transaction.executeWithoutResult(status -> acceptance.enroll(payment));

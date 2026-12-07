@@ -1,7 +1,7 @@
 CREATE TABLE branch_order_acceptance_settings (
     branch_id BIGINT PRIMARY KEY REFERENCES branches(id),
     enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    deadline_seconds INTEGER NOT NULL CHECK (deadline_seconds BETWEEN 60 AND 900),
+    deadline_seconds INTEGER NOT NULL CHECK (deadline_seconds BETWEEN 180 AND 900),
     duty_lead_id BIGINT NOT NULL REFERENCES staff_users(id),
     backup_id BIGINT NOT NULL REFERENCES staff_users(id),
     manager_id BIGINT NOT NULL REFERENCES staff_users(id),

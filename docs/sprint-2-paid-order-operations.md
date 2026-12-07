@@ -10,7 +10,7 @@ The backend applies Flyway migrations V165 and V166 before the corresponding fea
 | `GOKUL_ORDER_ACCEPTANCE_POLL_MS` | `15000` | Keep the polling cadence comfortably below one third of the branch response window. |
 | `GOKUL_STAFF_DEVICE_SESSIONS_ENABLED` | `false` | Secure cookie staff sessions are active and a native client has an approved credential handoff and secure storage. |
 
-Use **Order desk → Branch acceptance settings** to select the branch's lead, backup and manager and set its deadline. The three staff must be distinct and eligible for preparation at that branch. A disabled global or branch switch stops new enrollment. Open decisions keep their deadlines, notifications and recovery rules. A manager must explicitly resume a paused branch even after disabling new enrollment.
+Use **Order desk → Branch acceptance settings** to select the branch's lead, backup and manager and set its deadline. Choose three to fifteen minutes. The three-minute minimum gives each escalation stage time for the 30-second dispatch cycle and the scheduled acceptance check. The three staff must be distinct and eligible for preparation at that branch. A disabled global or branch switch stops new enrollment. Open decisions keep their deadlines, notifications and recovery rules. A manager must explicitly resume a paused branch even after disabling new enrollment.
 
 ## Paid order flow
 

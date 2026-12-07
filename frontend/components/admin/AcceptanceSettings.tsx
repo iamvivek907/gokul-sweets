@@ -86,7 +86,7 @@ export default function AcceptanceSettings({branchId, authorization}: {branchId:
                     </select>
                 </label>)}
                 <label className="grid gap-1"><T text="Response deadline (seconds)"/>
-                    <input className="min-h-11 min-w-0 rounded-lg border border-stone-500 px-2" type="number" min={60} max={900}
+                    <input className="min-h-11 min-w-0 rounded-lg border border-stone-500 px-2" type="number" min={180} max={900}
                         required value={draft.deadlineSeconds} onChange={event => setDraft({...draft, deadlineSeconds: Number(event.target.value)})}/>
                 </label>
             </div>
