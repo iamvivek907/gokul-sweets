@@ -2,11 +2,21 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??'playwright');
 const browser=await chromium.launch({headless:true}),base=process.env.BROWSER_BASE??'http://127.0.0.1:3311';
+const contrastFor=locator=>locator.evaluate(element=>{
+ const luminance=color=>{
+  const channels=color.match(/\d+/g).slice(0,3).map(value=>Number(value)/255);
+  return channels.reduce((sum,value,index)=>sum+[0.2126,0.7152,0.0722][index]
+   *(value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4),0);
+ };
+ const style=getComputedStyle(element);
+ const text=luminance(style.color),background=luminance(style.backgroundColor);
+ return (Math.max(text,background)+0.05)/(Math.min(text,background)+0.05);
+});
 try {
  for(const width of [320,390,768,1280]) {
   const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block',reducedMotion:'reduce'}),page=await context.newPage();
   let gateway=true;
-  const branches=[1,2,3].map(id=>({id,name:`Test branch ${id}`,code:`TEST${id}`,active:true,operational:true,pickupAvailable:true,address:'Test pickup address'}));
+  const branches=[1,2,3,4].map(id=>({id,name:`Test branch ${id}`,code:`TEST${id}`,active:true,operational:id!==4,pickupAvailable:id!==4,address:'Test pickup address',openingTime:'09:00:00',closingTime:'21:00:00'}));
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await context.addInitScript(()=>{localStorage.setItem('gokul-ordering-tour:v1','seen');localStorage.setItem('gokul-social-follow-popup-seen','true');});
   await context.route('**/api/**',async route=>{
@@ -19,7 +29,7 @@ try {
    else if(path==='/api/customer/identity/me')json={authenticated:false};
    else if(path==='/api/branches')json=branches;
    else if(/^\/api\/branches\/\d+$/.test(path))json=branches.find(branch=>path.endsWith(`/${branch.id}`));
-   else if(path==='/api/menu')json=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:7,name:'Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}].map(category=>({...category,products:[]}));
+   else if(path==='/api/menu')json=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:27,name:'Sugar Free Sweets'},{id:7,name:'Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}].map(category=>({...category,products:[]}));
    return route.fulfill({json,headers});
   });
   const links=page.getByRole('link',{name:'Order food',exact:true});
@@ -46,16 +56,7 @@ try {
   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
   assert.equal(await page.locator('.gokul-arrival').count(),0);
-  const contrast = await home.getByRole('link',{name:'Order Now',exact:true}).evaluate(element => {
-   const luminance = color => {
-    const channels = color.match(/\d+/g).slice(0,3).map(value => Number(value)/255);
-    return channels.reduce((sum, value, index) => sum + [0.2126,0.7152,0.0722][index]
-     * (value <= 0.04045 ? value/12.92 : ((value+0.055)/1.055)**2.4),0);
-   };
-   const style=getComputedStyle(element);
-   const text=luminance(style.color), background=luminance(style.backgroundColor);
-   return (Math.max(text,background)+0.05)/(Math.min(text,background)+0.05);
-  });
+  const contrast=await contrastFor(home.getByRole('link',{name:'Order Now',exact:true}));
   assert.ok(contrast>=4.5,`Order Now contrast at ${width}px was ${contrast.toFixed(2)}:1`);
   await home.getByRole('button',{name:/Select a branch/}).click();
   await home.getByRole('button',{name:/Test branch 1/}).click();
@@ -64,6 +65,7 @@ try {
   for (const [name,id] of [['Sweets',7],['Restaurant',9],['Namkeen',34],['Biscuits',19],['Chocolates',51]]) {
    assert.equal(await home.getByRole('link',{name,exact:true}).getAttribute('href'),`/menu?category=${id}`);
   }
+  assert.equal(await home.getByRole('link',{name:'Sugar Free Sweets',exact:true}).getAttribute('href'),'/menu?category=27');
   const layout=await home.evaluate(element=>{
    const location=element.firstElementChild.getBoundingClientRect();
    const categories=element.querySelector('section').getBoundingClientRect();
@@ -82,7 +84,26 @@ try {
 
   await page.goto(`${base}/branches`);
   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
-  await page.getByRole('button',{name:'Browse menu · Test branch 2',exact:true}).click();
+  const browse=page.getByRole('button',{name:'Browse menu · Test branch 2',exact:true});
+  const details=page.getByRole('link',{name:'Branch details · Test branch 2',exact:true});
+  for(const action of [browse,details]) {
+   await action.waitFor();
+   assert.ok((await action.boundingBox()).height>=44,'branch actions have a 44px tap target');
+   const ratio=await contrastFor(action);
+   assert.ok(ratio>=4.5,`${await action.textContent()} contrast at ${width}px was ${ratio.toFixed(2)}:1`);
+  }
+  assert.ok(await page.getByRole('button',{name:'Test branch 4 · Currently not operational',exact:true}).isDisabled());
+  assert.equal(await page.getByRole('link',{name:'Branch details · Test branch 4',exact:true}).getAttribute('href'),'/branches/4');
+  await details.focus();
+  await details.press('Enter');
+  await page.waitForURL('**/branches/2');
+  await page.getByRole('heading',{name:'Test branch 2',exact:true}).waitFor();
+  await page.getByText('09:00–21:00 IST',{exact:true}).waitFor();
+  assert.match(await page.getByRole('link',{name:/Get directions/}).getAttribute('href'),/Test%20pickup%20address/);
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('gokul-selected-branch')).id),1,'viewing details preserves the current ordering branch');
+  await page.goto(`${base}/branches`);
+  await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
+  await browse.click();
   await page.waitForURL('**/menu');
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('gokul-selected-branch')).id),2);
 
@@ -94,6 +115,16 @@ try {
   await pickup.getByRole('button',{name:/Test branch 3/}).click();
   await pickup.waitFor({state:'detached'});
   assert.equal(new URL(page.url()).search,'?category=7','in-place selection preserves the category deep link');
+  for(const startWithBranch of [true,false]) {
+   if(!startWithBranch)await page.evaluate(()=>localStorage.removeItem('gokul-selected-branch'));
+   await page.goto(`${base}/menu?category=7`);
+   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
+   await page.locator('header .future-branch-control button[popovertarget]').click();
+   await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 1/}).click();
+   await page.waitForFunction(()=>JSON.parse(localStorage.getItem('gokul-selected-branch'))?.id===1);
+   await pickup.waitFor({state:'detached'});
+   assert.equal(new URL(page.url()).search,'?category=7','header selection preserves the category deep link');
+  }
   assert.deepEqual(errors,[]);
   await context.close();
   console.log(`PASS: legacy entrance and direct ordering at ${width}px`);

@@ -141,7 +141,7 @@ export default function EditorialArrival({campaignsEnabled, accessible, branchEx
                 <p><T text="Choose a Gokul branch near you to see its live menu and pickup choices." /></p>
             </div>
             <div className={styles.branchGrid}>
-                {branches.map(item => <article className={`${styles.branchCard} arrival-pickup-card ${item.operational===false?"arrival-pickup-card--closed":""}`} key={item.id}>
+                {branches.map(item => <article className={`${styles.branchCard} ${directOrdering ? styles.directBranchCard : ""} arrival-pickup-card ${item.operational===false?"arrival-pickup-card--closed":""}`} key={item.id}>
                     {!failedBranchPhotos.includes(item.id) && branchExperience && item.coverImageUrl
                         ? <picture><source media="(max-width: 700px)" srcSet={item.mobileCoverImageUrl || item.coverImageUrl} />
                             <img src={item.coverImageUrl} alt={item.coverAltText || item.name} loading={phone===true?"lazy":undefined} decoding={phone===true?"async":undefined}
@@ -154,9 +154,12 @@ export default function EditorialArrival({campaignsEnabled, accessible, branchEx
                         {branchExperience && item.operational !== false && <p><T text={item.pickupAvailable ? "Order for pickup" : "Online pickup unavailable"} /></p>}
                         <p className="arrival-mobile-address">{[item.address,item.city,item.pincode].filter(Boolean).join(", ")||translate("Contact the branch for its pickup address")}</p>
                         {phone===true&&<span className="arrival-pickup-status"><T text={item.operational===false?"Currently not operational":item.pickupAvailable?"Collect your order here":"Online pickup unavailable"}/></span>}
-                        <span className={styles.cardPrompt}><T text={item.operational===false?"Currently not operational":"Explore this branch"} /></span>
+                        {directOrdering ? <div className={styles.branchActions}>
+                            <BranchSelector cardBranch={item} actionLabel="Browse menu" />
+                            <Link href={`/branches/${item.id}`} aria-label={`${translate("Branch details")} · ${item.name}`}><T text="Branch details" /><LinkFeedback /></Link>
+                        </div> : <span className={styles.cardPrompt}><T text={item.operational===false?"Currently not operational":"Explore this branch"} /></span>}
                     </div>
-                    <BranchSelector cardBranch={item} destination={branchExperience && !directOrdering ? "branchHome" : "menu"} actionLabel={directOrdering ? "Browse menu" : undefined} />
+                    {!directOrdering && <BranchSelector cardBranch={item} destination={branchExperience ? "branchHome" : "menu"} />}
                 </article>)}
             </div>
             {branchState === "loading" && <div className={styles.branchLoading} role="status"><div aria-hidden="true" className={styles.branchSkeleton}><span /><span /><span /></div><p>Loading branches…</p></div>}
