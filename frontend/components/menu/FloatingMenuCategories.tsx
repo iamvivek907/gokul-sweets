@@ -5,7 +5,7 @@ import type {MenuCategory} from "@/types/menu";
 import {T} from "@/lib/language";
 import MenuDiscoverySheet from "./MenuDiscoverySheet";
 
-export default function FloatingMenuCategories({categories,selectedId,hasCart,onSelect}:{categories:MenuCategory[];selectedId?:number;hasCart:boolean;onSelect:(id:number|null)=>void}) {
+export default function FloatingMenuCategories({categories,selectedId,allSelected=selectedId==null,hasCart,onSelect}:{categories:MenuCategory[];selectedId?:number;allSelected?:boolean;hasCart:boolean;onSelect:(id:number|null)=>void}) {
     const features=useStorefrontFeatures(),modern=!!(features?.futuristicStorefrontV2||features?.checkoutExperienceV2),panelId=useId(),triggerId=`${panelId}-trigger`;
     const [opener,setOpener]=useState<HTMLButtonElement|null>(null),[cartHeight,setCartHeight]=useState(0),[bottom,setBottom]=useState(68);
     const open=opener!==null;
@@ -38,7 +38,7 @@ export default function FloatingMenuCategories({categories,selectedId,hasCart,on
         {open&&<MenuDiscoverySheet title="Jump to a category" returnFocusId={triggerId} restoreFocus={opener} hideClose={modern} footer={modern?(close=><button className="menu-category-close" type="button" onClick={close}><T text="Close"/></button>):undefined} onClose={()=>setOpener(null)} className={`menu-floating-category-sheet ${modern?"menu-category-anchored":""}`}>
 
             <nav id={panelId} aria-label="Jump to menu category">
-                <button type="button" aria-current={selectedId==null?"true":undefined} onClick={()=>select(null)}><T text="All items" /><span>{categories.reduce((total,category)=>total+category.products.length,0)}</span></button>
+                <button type="button" aria-current={allSelected?"true":undefined} onClick={()=>select(null)}><T text="All items" /><span>{categories.reduce((total,category)=>total+category.products.length,0)}</span></button>
                 {categories.map(category=><button type="button" key={category.id} aria-current={selectedId===category.id?"true":undefined} onClick={()=>select(category.id)}>
                     <span>{category.name}</span><span>{category.products.length}</span>
                 </button>)}

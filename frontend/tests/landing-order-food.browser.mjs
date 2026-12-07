@@ -31,7 +31,10 @@ try {
    else if(/^\/api\/branches\/\d+$/.test(path))json=branches.find(branch=>path.endsWith(`/${branch.id}`));
    else if(path==='/api/menu') {
     const categories=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:27,name:'Sugar Free Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}];
-    if(searchParams.get('branchId')==='3')categories.push({id:10,name:'Pizza'},{id:11,name:'Burgers'});
+    if(searchParams.get('branchId')==='3') {
+     categories.find(category=>category.id===27).id=28;
+     categories.push({id:10,name:'Pizza'},{id:11,name:'Burgers'});
+    }
     else categories.push({id:7,name:'Sweets'},{id:8,name:'Restaurant'});
     json=categories.map(category=>({...category,products:[{
      id:100+category.id,name:`${category.name} sample`,price:120,available:true,vegetarian:true,
@@ -90,7 +93,7 @@ try {
   await home.getByRole('link',{name:'Pizza',exact:true}).waitFor();
   assert.equal(new URL(page.url()).pathname,'/','the header branch picker stays on Home');
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('gokul-selected-branch')).id),3);
-  for(const [name,id] of [['Sugar Free Sweets',27],['Thali',9],['Pizza',10],['Burgers',11]]) {
+  for(const [name,id] of [['Sugar Free Sweets',28],['Thali',9],['Pizza',10],['Burgers',11]]) {
    assert.equal(await home.getByRole('link',{name,exact:true}).getAttribute('href'),`/menu?category=${id}`);
   }
   assert.equal(await sweets.count(),0,'a narrow sweets category keeps its own label');
@@ -169,9 +172,34 @@ try {
   await thaliSection.waitFor();
   await sweetsSection.waitFor({state:'detached'});
   assert.equal(new URL(page.url()).searchParams.get('category'),'9','switching branches preserves the latest category');
+  const menuSearch=page.locator('#gokul-menu-search');
+  const filters=page.getByRole('button',{name:'Browse all item categories'});
+  const maximum=page.getByRole('spinbutton',{name:'Maximum price'});
+  if(width<=640) {
+   await filters.click();
+   await maximum.fill('150');
+   await page.getByRole('button',{name:'Show items',exact:true}).click();
+  }
+  await menuSearch.fill('Thali sample');
   await page.reload();
   await thaliSection.waitFor();
   await sweetsSection.waitFor({state:'detached'});
+  assert.equal(await menuSearch.inputValue(),'Thali sample','refresh restores search within the current category');
+  if(width<=640) {
+   await filters.click();
+   assert.equal(await maximum.inputValue(),'150','refresh restores the maximum price within the current category');
+   await page.getByRole('button',{name:'Show items',exact:true}).click();
+  }
+  await page.goto(base);
+  await home.getByRole('link',{name:'Thali',exact:true}).click();
+  await page.waitForURL('**/menu?category=9');
+  await thaliSection.waitFor();
+  assert.equal(await menuSearch.inputValue(),'','a fresh category link starts with an empty search');
+  if(width<=640) {
+   await filters.click();
+   assert.equal(await maximum.inputValue(),'','a fresh category link starts with no price filter');
+   await page.getByRole('button',{name:'Show items',exact:true}).click();
+  }
   await selectCategory('All items');
   await sweetsSection.waitFor();
   assert.equal(new URL(page.url()).searchParams.has('category'),false,'clearing the filter clears the category link');
@@ -179,10 +207,23 @@ try {
    const sugarFreeSection=page.locator('#menu-category-27');
    await page.getByRole('button',{name:'Browse Sweets',exact:true}).click();
    await thaliSection.waitFor({state:'detached'});
-   assert.equal(new URL(page.url()).searchParams.get('browse'),'1');
+   assert.equal(new URL(page.url()).searchParams.get('browse'),'Sweets');
+   assert.equal(new URL(page.url()).searchParams.has('category'),false);
    await page.reload();
    await sweetsSection.waitFor();
    await sugarFreeSection.waitFor();
+   await thaliSection.waitFor({state:'detached'});
+   await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+   await headerPicker.click();
+   await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 3/}).click();
+   await page.locator('#menu-category-28').waitFor();
+   await sugarFreeSection.waitFor({state:'detached'});
+   assert.equal(await thaliSection.count(),0,'only the sweets family stays visible when its category IDs change');
+   assert.equal(new URL(page.url()).searchParams.get('browse'),'Sweets');
+  } else {
+   await page.goto(`${base}/menu?browse=Sweets`);
+   await sweetsSection.waitFor();
+   await page.locator('#menu-category-27').waitFor();
    await thaliSection.waitFor({state:'detached'});
   }
   assert.deepEqual(errors,[]);

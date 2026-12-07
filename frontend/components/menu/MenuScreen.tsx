@@ -689,8 +689,8 @@ export default function MenuScreen() {
     const campaignControls={position:campaignPosition?.key===campaignKey?campaignPosition.index:0,onPositionChange:(index:number)=>setCampaignPosition(previous=>previous?.key===campaignKey&&previous.index===index?previous:{key:campaignKey,index})};
     const favourites=useMenuFavourites(branch?.id);
     const [savedOnly,setSavedOnly]=useState(false);
-    function changeMenuSelection({saved = false, categoryId = null, browse = false}: {
-        saved?: boolean; categoryId?: number | null; browse?: boolean;
+    function changeMenuSelection({saved = false, categoryId = null, family = null}: {
+        saved?: boolean; categoryId?: number | null; family?: string | null;
     } = {}) {
         setSavedOnly(saved);
         const url = new URL(location.href);
@@ -709,18 +709,24 @@ export default function MenuScreen() {
             if (usesDirectOrderingHome(mobileFeatures)) {
                 if (categoryId === null) url.searchParams.delete("category");
                 else url.searchParams.set("category", String(categoryId));
-                if (browse && categoryId !== null) url.searchParams.set("browse", "1");
+                if (family) url.searchParams.set("browse", family);
                 else url.searchParams.delete("browse");
             }
         }
-        if (url.href !== location.href) history.replaceState(history.state, "", url);
+        if (url.href !== location.href) {
+            const gokulMenuVisit=branch&&!saved?JSON.stringify([branch.id,url.search]):null;
+            history.replaceState({...history.state,gokulMenuVisit}, "", url);
+        }
     }
 
     const [browseCategory,setBrowseCategory]=useState<{branchId:number;id:number}|null|undefined>(undefined);
     const initialCategoryId=browseCategory===undefined?(effectiveCategoryId??undefined):undefined;
-    const activeBrowseId=phoneMenu?(browseCategory?.branchId===branch?.id?browseCategory?.id:initialCategoryId):undefined;
+    const explicitBrowseId=browseCategory?.branchId===branch?.id?browseCategory?.id:undefined;
+    const activeBrowseId=explicitBrowseId??(phoneMenu?initialCategoryId:undefined);
     const activeBrowse=categories.find(c=>c.id===activeBrowseId);
-    const retailBrowse=!!activeBrowse&&/snack|dairy|drink|beverage|biscuit|namkeen/i.test(activeBrowse.name);
+    const desktopFamily=usesDirectOrderingHome(mobileFeatures)&&!phoneMenu&&explicitBrowseId!==undefined&&effectiveCategoryId===null&&activeBrowse
+        ? menuFamily(activeBrowse.name) : null;
+    const retailBrowse=phoneMenu&&!!activeBrowse&&/snack|dairy|drink|beverage|biscuit|namkeen/i.test(activeBrowse.name);
     const [mobileCategories,setMobileCategories]=useState<number[]|null>(null);
     const [maximumPrice,setMaximumPrice]=useState<number|null>(null);
     const [portionsOnly,setPortionsOnly]=useState(false);
@@ -732,24 +738,34 @@ export default function MenuScreen() {
     useEffect(()=>{
         if(!branch||loadedBranchId!==branch.id||restoredBrowse===branch.id)return;
         const saved=readMenuBrowse(browserMenuStorage(),branch.id);
-        const parameters=new URLSearchParams(location.search),wantsSaved=parameters.get("saved")==="1";
-        const explicit=wantsSaved?"saved":parameters.get("category");
-        queueMicrotask(()=>setSavedOnly(wantsSaved));
-        const destination=wantsSaved?null:explicit?Number(explicit):saved?.categoryId??null;
+        const parameters=new URLSearchParams(location.search);
+        const wantsSaved=parameters.get("saved")==="1";
+        const categoryParam=parameters.get("category");
+        const familyParam=parameters.get("browse");
+        const explicit=wantsSaved||categoryParam!==null||familyParam!==null;
         const ids=new Set(categories.map(category=>category.id));
+        const familyCategory=wantsSaved||!familyParam?undefined:categories.find(category=>
+            familyParam==="1"?category.id===Number(categoryParam):menuFamily(category.name)===familyParam);
+        const destination=wantsSaved||familyCategory?null:explicit?Number(categoryParam):saved?.categoryId??null;
         const selected=destination && ids.has(destination) ? destination : null;
-        const familyBrowse=selected!==null && parameters.get("browse")==="1";
-        // Restore UI preferences only. Cart, stock and pickup remain independently authoritative.
-        if(searchEditedBranch.current!==branch.id)setSearch(explicit?"":saved?.search??"");
+        // A fresh link applies only its URL. Refreshing the same history entry also restores this branch's filters.
+        const visitKey=JSON.stringify([branch.id,location.search]);
+        const sameVisit=history.state?.gokulMenuVisit===visitKey;
+        const matchingSelection=familyCategory ? saved?.browseId===familyCategory.id
+            : saved?.categoryId===selected || (saved?.categories?.length===1&&saved.categories[0]===selected);
+        const preferences=!explicit||(!wantsSaved&&sameVisit&&matchingSelection)?saved:null;
+        if (!wantsSaved && !sameVisit) history.replaceState({...history.state,gokulMenuVisit:visitKey},"",location.href);
+        queueMicrotask(()=>setSavedOnly(wantsSaved));
+        if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??"");
         searchEditedBranch.current=null;
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setSelectedCategoryId(selected);
-        setMobileCategories(explicit?(selected!==null&&!familyBrowse?[selected]:[]):saved?.categories?.filter(id=>ids.has(id))??null);
-        setMaximumPrice(explicit?null:saved?.maximum??null);setPortionsOnly(!explicit&&!!saved?.portions);
-        setBrowseCategory(familyBrowse ? {branchId:branch.id,id:selected}
-            : !explicit&&saved?(saved.browseId&&ids.has(saved.browseId)?{branchId:branch.id,id:saved.browseId}:null):undefined);
+        setMobileCategories(explicit?(selected!==null?[selected]:[]):preferences?.categories?.filter(id=>ids.has(id))??null);
+        setMaximumPrice(preferences?.maximum??null);setPortionsOnly(!!preferences?.portions);
+        setBrowseCategory(familyCategory ? {branchId:branch.id,id:familyCategory.id}
+            : !explicit&&preferences?(preferences.browseId&&ids.has(preferences.browseId)?{branchId:branch.id,id:preferences.browseId}:null):undefined);
         setRestoredBrowse(branch.id);
-        setRestoreScroll({branchId:branch.id,y:!explicit&&saved?saved.scrollY:0});
+        setRestoreScroll({branchId:branch.id,y:preferences?.scrollY??0});
     },[branch,loadedBranchId,categories,restoredBrowse]);
     useEffect(()=>{
         if(!restoreScroll||restoreScroll.branchId!==loadedBranchId)return;
@@ -852,6 +868,7 @@ export default function MenuScreen() {
 
                         return (
                             categoryMatch
+                            && (!desktopFamily||menuFamily(product.categoryName)===desktopFamily)
                             && (!groupedMenu||!savedOnly||favourites.ids.includes(product.id))
                             && (!phoneMenu||!!query||!activeBrowse||(menuFamily(product.categoryName)===menuFamily(activeBrowse.name)))
                             &&
@@ -864,7 +881,7 @@ export default function MenuScreen() {
             [
                 catalogForResults,
                 effectiveCategoryId,
-                search,phoneMenu,mobileCategories,maximumPrice,portionsOnly,portionGroups,activeBrowse,groupedMenu,savedOnly,favourites.ids
+                search,phoneMenu,mobileCategories,maximumPrice,portionsOnly,portionGroups,activeBrowse,desktopFamily,groupedMenu,savedOnly,favourites.ids
             ]
         );
 
@@ -894,7 +911,9 @@ export default function MenuScreen() {
     const [browseScroll,setBrowseScroll]=useState<{branchId:number;id:number;revision:number}|null>(null);
     const completedBrowseScroll=useRef<object|null>(null);
     function browseMenu(id:number|null){
-        changeMenuSelection({categoryId:id,browse:true});
+        const category=categories.find(item=>item.id===id);
+        changeMenuSelection({family:category?menuFamily(category.name):null});
+        if (usesDirectOrderingHome(mobileFeatures)) setSelectedCategoryId(null);
         setBrowseCategory(id===null||!branch?null:{branchId:branch.id,id});
         setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setSearch("");
         setBrowseScroll(previous=>id===null||!branch?null:{branchId:branch.id,id,revision:(previous?.revision??0)+1});
@@ -945,6 +964,7 @@ export default function MenuScreen() {
     const hasActiveFilters =
         filterByPickup ||
         (groupedMenu&&savedOnly) ||
+        desktopFamily!==null ||
         search.trim().length > 0
         ||
         (phoneMenu ? (!!(mobileCategories??(effectiveCategoryId===null?[]:[effectiveCategoryId])).length || maximumPrice!==null || portionsOnly) : effectiveCategoryId !== null);
@@ -1522,10 +1542,11 @@ export default function MenuScreen() {
                                         categories
                                     }
                                     selectedCategoryId={
-                                        effectiveCategoryId
+                                        desktopFamily ? undefined : effectiveCategoryId
                                     }
                                     onSelect={id => {
                                         if (!savedOnly) changeMenuSelection({categoryId:id});
+                                        setBrowseCategory(null);
                                         setSelectedCategoryId(id);
                                     }}
                                 />}
@@ -1623,7 +1644,7 @@ export default function MenuScreen() {
                                             {
                                                 phoneMenu&&mobileCategories!==null ? mobileCategories.map(id=>categories.find(c=>c.id===id)?.name).filter(Boolean).join(" + ")||translate("All items") : selectedCategory
                                                     ? selectedCategory.name
-                                                    : translate("All items")
+                                                    : translate(desktopFamily??"All items")
                                             }
                                         </p>
 
@@ -1855,7 +1876,7 @@ export default function MenuScreen() {
                 )}
 
 
-            {(mobileFeatures?.futuristicStorefrontV2===true||mobileFeatures?.checkoutExperienceV2===true)&&mobileFeatures?.contextualStorefrontV2===true&&!error&&categories.length>0&&<FloatingMenuCategories key={branch.id} categories={categories} selectedId={phoneMenu?(mobileCategories?.length===1?mobileCategories[0]:undefined):(effectiveCategoryId??undefined)} hasCart={itemCount>0} onSelect={jumpMenuCategory}/>}
+            {(mobileFeatures?.futuristicStorefrontV2===true||mobileFeatures?.checkoutExperienceV2===true)&&mobileFeatures?.contextualStorefrontV2===true&&!error&&categories.length>0&&<FloatingMenuCategories key={branch.id} categories={categories} selectedId={phoneMenu?(mobileCategories?.length===1?mobileCategories[0]:undefined):(effectiveCategoryId??undefined)} allSelected={desktopFamily?false:undefined} hasCart={itemCount>0} onSelect={jumpMenuCategory}/>}
             <FloatingCartButton />
 
 
