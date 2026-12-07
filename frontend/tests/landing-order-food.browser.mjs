@@ -20,7 +20,7 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await context.addInitScript(()=>{localStorage.setItem('gokul-ordering-tour:v1','seen');localStorage.setItem('gokul-social-follow-popup-seen','true');});
   await context.route('**/api/**',async route=>{
-   const path=new URL(route.request().url()).pathname;
+   const {pathname:path,searchParams}=new URL(route.request().url());
    const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
    let json=[];
@@ -29,7 +29,12 @@ try {
    else if(path==='/api/customer/identity/me')json={authenticated:false};
    else if(path==='/api/branches')json=branches;
    else if(/^\/api\/branches\/\d+$/.test(path))json=branches.find(branch=>path.endsWith(`/${branch.id}`));
-   else if(path==='/api/menu')json=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:27,name:'Sugar Free Sweets'},{id:7,name:'Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}].map(category=>({...category,products:[]}));
+   else if(path==='/api/menu') {
+    const categories=[{id:41,name:'Cold Drinks'},{id:19,name:'Biscuits'},{id:9,name:'Thali'},{id:27,name:'Sugar Free Sweets'},{id:51,name:'Chocolates & Confectionery'},{id:34,name:'Namkeen & Chips'}];
+    if(searchParams.get('branchId')==='3')categories.push({id:10,name:'Pizza'},{id:11,name:'Burgers'});
+    else categories.push({id:7,name:'Sweets'},{id:8,name:'Restaurant'});
+    json=categories.map(category=>({...category,products:[]}));
+   }
    return route.fulfill({json,headers});
   });
   const links=page.getByRole('link',{name:'Order food',exact:true});
@@ -62,7 +67,7 @@ try {
   await home.getByRole('button',{name:/Test branch 1/}).click();
   const sweets=home.getByRole('link',{name:'Sweets',exact:true});
   await sweets.waitFor();
-  for (const [name,id] of [['Sweets',7],['Restaurant',9],['Namkeen',34],['Biscuits',19],['Chocolates',51]]) {
+  for (const [name,id] of [['Sweets',7],['Restaurant',8],['Namkeen & Chips',34],['Biscuits',19],['Chocolates & Confectionery',51]]) {
    assert.equal(await home.getByRole('link',{name,exact:true}).getAttribute('href'),`/menu?category=${id}`);
   }
   assert.equal(await home.getByRole('link',{name:'Sugar Free Sweets',exact:true}).getAttribute('href'),'/menu?category=27');
@@ -75,7 +80,21 @@ try {
   assert.ok(Math.abs(layout.locationLeft-layout.categoriesLeft)<=1,'branch control and category section share a gutter');
   assert.ok(layout.categoriesRight<=layout.viewport+1,'category section fits the viewport');
   assert.ok(layout.pageWidth<=layout.viewport+1,'storefront does not overflow the viewport');
-  assert.equal(new URL(page.url()).pathname,'/','choosing a branch on Home stays on the storefront');
+  assert.equal(new URL(page.url()).pathname,'/','the inline branch picker stays on Home');
+  const headerPicker=page.locator('header .future-branch-control button[popovertarget]');
+  await headerPicker.click();
+  await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 3/}).click();
+  await home.getByRole('link',{name:'Pizza',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).pathname,'/','the header branch picker stays on Home');
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('gokul-selected-branch')).id),3);
+  for(const [name,id] of [['Sugar Free Sweets',27],['Thali',9],['Pizza',10],['Burgers',11]]) {
+   assert.equal(await home.getByRole('link',{name,exact:true}).getAttribute('href'),`/menu?category=${id}`);
+  }
+  assert.equal(await sweets.count(),0,'a narrow sweets category keeps its own label');
+  assert.equal(await home.getByRole('link',{name:'Restaurant',exact:true}).count(),0,'an individual meal category does not claim to be the full restaurant menu');
+  await headerPicker.click();
+  await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 1/}).click();
+  await sweets.waitFor();
   await sweets.click();
   await page.waitForURL('**/menu?category=7');
   assert.equal(await page.locator('.customer-bottom-navigation [data-nav-icon=home]').getAttribute('href'),'/');
@@ -112,7 +131,7 @@ try {
   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
   const pickup=page.getByRole('heading',{name:'Select your pickup branch'}).locator('..');
   await pickup.getByRole('button',{name:/Select a branch/}).click();
-  await pickup.getByRole('button',{name:/Test branch 3/}).click();
+  await pickup.getByRole('button',{name:/Test branch 2/}).click();
   await pickup.waitFor({state:'detached'});
   assert.equal(new URL(page.url()).search,'?category=7','in-place selection preserves the category deep link');
   for(const startWithBranch of [true,false]) {

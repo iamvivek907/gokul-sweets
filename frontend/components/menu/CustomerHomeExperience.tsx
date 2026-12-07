@@ -40,11 +40,11 @@ function homeCategoryEntries(categories: MenuCategory[], directOrdering: boolean
     const pinnedIds = new Set<number>();
     const pinned = orderingCategories.flatMap(({label, names}) => {
         const available = categories.filter(item => !pinnedIds.has(item.id));
-        const category = available.find(item => item.name.trim().toLowerCase() === label.toLowerCase())
-            ?? names.map(pattern => available.find(item => pattern.test(item.name))).find(Boolean);
+        const exact = available.find(item => item.name.trim().toLowerCase() === label.toLowerCase());
+        const category = exact ?? names.map(pattern => available.find(item => pattern.test(item.name))).find(Boolean);
         if (!category) return [];
         pinnedIds.add(category.id);
-        return [{category, label}];
+        return [{category, label: exact ? label : null}];
     });
     return [...pinned, ...categories.filter(category => !pinnedIds.has(category.id)).map(category => ({category, label: null}))];
 }
