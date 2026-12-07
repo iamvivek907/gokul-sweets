@@ -691,6 +691,11 @@ export default function MenuScreen() {
     const favourites=useMenuFavourites(branch?.id);
     const [savedOnly,setSavedOnly]=useState(false);
     const menuQuery=useSearchParams().toString();
+    const menuLocation=useRef<{url:URL;state:Record<string,unknown>|null}|null>(null);
+    const replaceMenuQuery=useCallback((url:URL)=>{
+        history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry}, "", url);
+        menuLocation.current={url,state:history.state};
+    },[]);
     function changeMenuSelection({saved = false, categoryId = null, family = null}: {
         saved?: boolean; categoryId?: number | null; family?: string | null;
     } = {}) {
@@ -715,7 +720,7 @@ export default function MenuScreen() {
                 else url.searchParams.delete("browse");
             }
         }
-        if (url.href !== location.href) history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry}, "", url);
+        if (url.href !== location.href) replaceMenuQuery(url);
     }
 
     const [browseCategory,setBrowseCategory]=useState<{branchId:number;id:number}|null|undefined>(undefined);
@@ -738,19 +743,32 @@ export default function MenuScreen() {
     const [menuTraversal,setMenuTraversal]=useState(0);
     useEffect(()=>{
         const onPopState=()=>{
-            if(location.pathname==="/menu")setMenuTraversal(current=>current+1);
+            if(location.pathname!=="/menu")return;
+            const previous=menuLocation.current;
+            const next=new URL(location.href);
+            const entryId=history.state?.gokulMenuEntry;
+            const fragmentOnly=previous?.url.pathname===next.pathname&&previous.url.search===next.search&&previous.url.hash!==next.hash;
+            const keepBrowsing=fragmentOnly&&restoredBrowse&&(entryId==null||entryId===restoredBrowse.entryId);
+            // Native anchors create entries without state. Carry the router state into those entries too.
+            if(keepBrowsing&&entryId==null)history.replaceState({...previous.state,...history.state,gokulMenuEntry:restoredBrowse.entryId},"");
+            menuLocation.current={url:next,state:history.state};
+            if(!keepBrowsing)setMenuTraversal(current=>current+1);
         };
         window.addEventListener("popstate",onPopState);
         return()=>window.removeEventListener("popstate",onPopState);
-    },[]);
+    },[restoredBrowse]);
     useEffect(()=>{
+        menuLocation.current={url:new URL(location.href),state:history.state};
         if(!branch||loadedBranchId!==branch.id)return;
         // A same-page link can replace the active history entry without remounting the menu.
         const previousEntry=history.state?.gokulMenuEntry;
         if(restoredBrowse?.branchId===branch.id&&restoredBrowse.entryId===previousEntry)return;
         saveActiveBrowse.current?.();
         const entryId=typeof previousEntry==="string"?previousEntry:crypto.getRandomValues(new Uint32Array(4)).join("-");
-        if (entryId!==previousEntry) history.replaceState({...history.state,gokulMenuEntry:entryId},"",location.href);
+        if (entryId!==previousEntry) {
+            history.replaceState({...history.state,gokulMenuEntry:entryId},"",location.href);
+            menuLocation.current={url:new URL(location.href),state:history.state};
+        }
         const storage=browserMenuStorage();
         const entry=readMenuBrowseEntry(storage,branch.id,entryId);
         const parameters=new URLSearchParams(location.search);
@@ -932,7 +950,7 @@ export default function MenuScreen() {
             || (appearanceOrder[a.section.id]??10000)-(appearanceOrder[b.section.id]??10000)).map(value=>value.section);
     },[phoneMenu,retailBrowse,categories,filteredProducts,groupedMenu,appearanceOrder,search,menuOrderableIds]);
 
-    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");history.replaceState({gokulMenuEntry:history.state?.gokulMenuEntry},"",url);});},[branch]);
+    useEffect(()=>{if(!branch||!new URLSearchParams(window.location.search).has("mealEdit"))return;queueMicrotask(()=>{setSearch("");setSelectedCategoryId(null);setMobileCategories([]);setMaximumPrice(null);setPortionsOnly(false);setBrowseCategory(null);setSavedOnly(false);const url=new URL(location.href);url.searchParams.delete("saved");url.searchParams.delete("category");url.searchParams.delete("browse");replaceMenuQuery(url);});},[branch,replaceMenuQuery]);
 
     const [browseScroll,setBrowseScroll]=useState<{branchId:number;id:number;revision:number}|null>(null);
     const completedBrowseScroll=useRef<object|null>(null);
