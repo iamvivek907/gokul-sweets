@@ -396,6 +396,7 @@ try {
     await search.press("Enter");
     assert.equal(await search.inputValue(), "Paneer Samosa");
     await search.fill("");
+    await search.blur();
     await search.focus();
     await page
       .getByRole("listbox", { name: "Recent searches", exact: true })

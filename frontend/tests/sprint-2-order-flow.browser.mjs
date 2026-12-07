@@ -30,6 +30,7 @@ try {
         });
     }, {branch, product});
     let signedIn = true;
+    let customerSignedIn = false;
     let accepted = false;
     let key;
     let decisions = 0;
@@ -54,6 +55,9 @@ try {
         else if (path === "/api/branches") json = [branch, alternate];
         else if (path === "/api/branches/1") json = branch;
         else if (path === "/api/branches/2") json = alternate;
+        else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
+        else if (path === "/api/customer/identity/me") json = customerSignedIn
+            ? {authenticated: true, name: "Test Customer", phone: "+919876543210"} : {authenticated: false};
         else if (path === "/api/customer/identity/account") json = {
             addresses: [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}]
         };
@@ -81,8 +85,11 @@ try {
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
             assert.equal(request.postDataJSON().latitude, 26.85);
-            json = {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
-                unavailableProductIds: [product.id]};
+            json = quotes === 1
+                ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
+                    unavailableProductIds: [product.id]}
+                : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
+                    orderable: false, notice: "Provisional delivery window"};
         } else if (path === "/api/admin/orders/queue") json = {orders: [], returnedCount: 0, limit: 50, hasMore: false};
         else if (path === "/api/admin/orders/planning") json = {orders: [], slots: [], counts: {}, page: 0, total: 0};
         else if (path === "/api/admin/orders/queue/counts") json = {eligible: 0, preparing: 0, ready: 0, actionableTotal: 0};
@@ -104,6 +111,30 @@ try {
     await page.getByLabel("Locality or neighbourhood").fill("Main Road East");
     await page.getByText("Unavailable for delivery", {exact: true}).waitFor({state: "hidden"});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    // A newly verified account must repopulate checkout without losing a manually entered address.
+    await page.goto(`${base}/delivery/check?manual=1`);
+    await page.getByLabel("Use a saved address").waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    assert.equal(await page.getByLabel("Six-digit PIN code").inputValue(), "226001");
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByLabel("Map pin coordinates (latitude, longitude)").fill("26.85,80.94");
+    await page.getByRole("button", {name: "Check area"}).click();
+    const review = page.getByRole("button", {name: "Review delivery price"});
+    await review.waitFor();
+    assert.equal(await review.isDisabled(), true);
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
+    customerSignedIn = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    assert.equal(await review.isEnabled(), true);
+    assert.equal(await page.getByLabel("Full delivery address").inputValue(), "House 20 Main Road");
+    assert.equal(await page.getByLabel("Your name").inputValue(), "Test Customer");
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const queue = page.getByRole("region", {name: "Paid orders awaiting branch acceptance"});
@@ -128,7 +159,7 @@ try {
     await page.waitForURL("**/admin/login");
     await queue.waitFor({state: "hidden"});
     await context.close();
-    console.log("Sprint 2 delivery, order acceptance retry, branch isolation and cross-tab logout passed");
+    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
 } finally {
     await browser.close();
 }

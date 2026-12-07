@@ -44,6 +44,7 @@ export default function DeliveryCheckPage() {
     const [addressLine, setAddressLine] = useState("");
     const [guestAllowed, setGuestAllowed] = useState(false);
     const [identity, setIdentity] = useState<CustomerSession | null>(null);
+    const [identityRevision, setIdentityRevision] = useState(0);
     const [customerName, setCustomerName] = useState("");
     const [customerPhone, setCustomerPhone] = useState("");
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
@@ -86,6 +87,8 @@ export default function DeliveryCheckPage() {
         const unsubscribe = subscribeCustomerIdentityChanges(() => {
             setSavedAddresses([]);
             setIdentity(null);
+            setIdentityRevision(value => value + 1);
+            setGuestAllowed(false);
             setCustomerName("");
             setCustomerPhone("");
             setAccepted(null);
@@ -298,7 +301,7 @@ export default function DeliveryCheckPage() {
     }
 
     return <AppShell showSocialPopup={false}>
-        <main className={styles.page}>
+        <div className={styles.page}>
             <div className={styles.frame}>
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
                 <p className={styles.eyebrow}>Gokul Sweets / Delivery</p>
@@ -382,7 +385,7 @@ export default function DeliveryCheckPage() {
                             <span className={styles.step}>03 / DELIVERY CHECKOUT</span>
                             <h2 id="delivery-checkout">Choose a window, then review the price.</h2>
                             <p>Rider windows remain provisional until your order is created. All times are IST.</p>
-                            <CustomerIdentityPanel mode="checkout" onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />
+                            <CustomerIdentityPanel key={identityRevision} mode="checkout" onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />
                             <form onSubmit={reviewPrice}>
                                 <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>
@@ -429,6 +432,6 @@ export default function DeliveryCheckPage() {
                         </section>}
                 </div>}
             </div>
-        </main>
+        </div>
     </AppShell>;
 }
