@@ -41,4 +41,17 @@ public interface BranchRepository extends JpaRepository<Branch, Long> {
      * @return the find by active true order by name asc result
      */
     List<Branch> findByActiveTrueOrderByNameAsc();
+
+    /**
+     * Checks whether an unattended paid order paused new branch checkout.
+     *
+     * @param id branch identifier
+     * @return whether a manager must resume checkout
+     */
+    @org.springframework.data.jpa.repository.Query(
+            value =
+                    "SELECT EXISTS (SELECT 1 FROM branch_order_acceptance_settings"
+                            + " WHERE branch_id=:id AND paused_at IS NOT NULL)",
+            nativeQuery = true)
+    boolean isOrderAcceptancePaused(@org.springframework.data.repository.query.Param("id") Long id);
 }

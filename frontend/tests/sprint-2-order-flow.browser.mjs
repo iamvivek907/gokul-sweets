@@ -1,0 +1,589 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {createRequire} from "node:module";
+
+const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const browser = await chromium.launch({headless: true});
+const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
+const today = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date());
+const branch = {id: 1, code: "MAIN", name: "Main branch", active: true, operational: true};
+const alternate = {id: 2, code: "ALT", name: "Other branch", active: true, operational: true};
+const product = {id: 101, name: "Kaju katli", price: 300, saleMode: "UNIT", available: true};
+const headers = {
+    "Access-Control-Allow-Origin": base,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, x-staff-csrf, idempotency-key",
+    "Access-Control-Expose-Headers": "X-Staff-CSRF",
+    "X-Staff-CSRF": "test-csrf"
+};
+
+try {
+    const context = await browser.newContext({viewport: {width: 390, height: 900}, serviceWorkers: "block"});
+    await context.addInitScript(({branch, product}) => {
+        Object.defineProperty(window, "BroadcastChannel", {value: undefined});
+        if (!localStorage.getItem("gokul-selected-branch")) {
+            localStorage.setItem("gokul-selected-branch", JSON.stringify(branch));
+            localStorage.setItem("gokul-cart", JSON.stringify({branchId: branch.id, items: [{product, quantity: 1}]}));
+        }
+        Object.defineProperty(navigator, "geolocation", {
+            value: {getCurrentPosition: (_, failure) => failure({code: 1})}
+        });
+    }, {branch, product});
+    let signedIn = true;
+    let customerSignedIn = true;
+    let customerPhone = "+919876543210";
+    let allWindowsHeld = false;
+    let accepted = false;
+    let key;
+    let decisions = 0;
+    let quotes = 0;
+    let reservationCount = 0;
+    let abandoned = 0;
+    let releaseKey;
+    let staleAttemptKey;
+    let paused = true;
+    let resumeAttempts = 0;
+    const oldPause = "1a6e785d-a021-499e-b372-43c4418b0dfe";
+    const newPause = "d63891cc-a434-439c-8283-11bc2446e02a";
+    const laterPause = "7609c717-ad48-4b58-818d-df75d5fc4f9b";
+    let pauseToken = oldPause;
+    let replayAttemptKey;
+    let replayReleaseKey;
+    let testExpiredRetry = false;
+    let testReloadRecovery = false;
+    let recoveryLookups = 0;
+    let retireCalls = 0;
+    let heldAreaQuote;
+    function delayNextAreaQuote(staleResponse = true) {
+        let finish;
+        const gate = new Promise(resolve => {finish = resolve;});
+        heldAreaQuote = {gate, staleResponse};
+        return finish;
+    }
+    let heldIdentityResponses;
+    let heldAddressResponses;
+    function delayIdentityResponses(addressesOnly = false) {
+        let finish;
+        const gate = new Promise(resolve => {finish = resolve;});
+        if (addressesOnly) heldAddressResponses = gate;
+        else heldIdentityResponses = gate;
+        return () => {
+            if (addressesOnly) heldAddressResponses = undefined;
+            else heldIdentityResponses = undefined;
+            finish();
+        };
+    }
+    let releaseReservation;
+    const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
+    const decision = () => ({
+        orderNumber: "GOKUL-PAID-TEST",
+        state: accepted ? "ACCEPTED" : "PENDING",
+        deadline: new Date(Date.now() + 120000).toISOString(),
+        stage: 0,
+        handler: accepted ? "Duty lead one" : null
+    });
+    await context.route("**/api/**", async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (request.method() === "OPTIONS") return route.fulfill({status: 204, headers});
+        let json = [];
+        if (path === "/api/storefront/features") json = {
+            today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
+            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true
+        };
+        else if (path === "/api/branches") json = [branch, alternate];
+        else if (path === "/api/branches/1") json = branch;
+        else if (path === "/api/branches/2") json = alternate;
+        else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
+        else if (path === "/api/customer/identity/me") {
+            await heldIdentityResponses;
+            if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
+            json = customerSignedIn
+                ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
+            if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
+                json.addresses = customerPhone.endsWith("0001")
+                    ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
+                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}];
+        }
+        else if (path === "/api/admin/auth/me") {
+            if (!signedIn) return route.fulfill({status: 401, headers, json: {}});
+            json = {staffId: 7, fullName: "Duty lead one", username: "lead", roleName: "MANAGER", branchIds: [1, 2],
+                permissions: ["ORDER_VIEW", "ORDER_START_PREPARATION", "ORDER_CANCEL"]};
+        } else if (path === "/api/admin/order-acceptance") {
+            json = url.searchParams.get("branchId") === "1" ? [decision()] : [];
+        } else if (path === "/api/admin/order-acceptance/branches/1") {
+            json = {available: false, paused, pauseToken: paused ? pauseToken : null, policy: null, roster: []};
+        } else if (path === "/api/admin/order-acceptance/branches/1/resume") {
+            assert.equal(request.method(), "POST");
+            assert.equal(request.headers()["x-staff-csrf"], "test-csrf");
+            if (++resumeAttempts === 1) {
+                assert.equal(url.searchParams.get("pauseToken"), oldPause);
+                pauseToken = newPause;
+                return route.fulfill({status: 409, headers, json: {}});
+            }
+            assert.equal(url.searchParams.get("pauseToken"), laterPause);
+            paused = false;
+            return route.fulfill({status: 204, headers});
+        } else if (path.endsWith("/GOKUL-PAID-TEST/decision")) {
+            decisions++;
+            const sentKey = request.headers()["idempotency-key"];
+            assert.ok(sentKey);
+            assert.equal(request.headers()["x-staff-csrf"], "test-csrf");
+            assert.equal(request.postDataJSON().action, "ACCEPT");
+            if (decisions === 1) {
+                key = sentKey;
+                return route.abort("failed");
+            }
+            assert.equal(sentKey, key);
+            accepted = true;
+            json = decision();
+        } else if (path === "/api/storefront/delivery/quote") {
+            quotes++;
+            if (heldAreaQuote) {
+                const {gate, staleResponse} = heldAreaQuote;
+                heldAreaQuote = undefined;
+                await gate;
+                if (staleResponse)
+                    return route.fulfill({headers, json: {provisionalWindows: [], orderable: false, notice: "Stale area response"}});
+            }
+            assert.equal(request.postDataJSON().branchId, 1);
+            assert.equal(request.postDataJSON().postalCode, "226001");
+            assert.equal(request.postDataJSON().latitude, 26.85);
+            json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
+                : quotes === 1
+                ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
+                    unavailableProductIds: [product.id]}
+                : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
+                    orderable: false, notice: "Provisional delivery window"};
+        } else if (path === "/api/storefront/delivery/accepted-quote") {
+            json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
+                items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
+                subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
+                expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote",
+                attempt: {idempotencyKey: randomUUID(), releaseKey: randomUUID(), proof: "server-issued-test-proof"}};
+        } else if (path === "/api/storefront/delivery/orders/retire") {
+            assert.equal(request.headers()["idempotency-key"], staleAttemptKey);
+            assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
+            assert.equal(request.postDataJSON().attemptProof, "server-issued-test-proof");
+            retireCalls++;
+            allWindowsHeld = false;
+            return route.fulfill({status: 204, headers});
+        } else if (path === "/api/storefront/delivery/orders/recover") {
+            assert.equal(request.headers()["idempotency-key"], replayAttemptKey);
+            assert.equal(request.postDataJSON().reservationReleaseKey, replayReleaseKey);
+            if (++recoveryLookups === 1) return route.fulfill({status: 403, headers, json: {}});
+            if (recoveryLookups === 2) return route.fulfill({status: 204, headers});
+            json = {id: 904, orderNumber: "RECOVERED-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "PENDING_PAYMENT", totalAmount: 330, reservationExpired: true, paymentStatus: "PENDING",
+                reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
+        } else if (path === "/api/storefront/delivery/orders" && testReloadRecovery) {
+            replayAttemptKey = request.headers()["idempotency-key"];
+            replayReleaseKey = request.postDataJSON().reservationReleaseKey;
+            return route.abort("failed");
+        } else if (path === "/api/storefront/delivery/orders" && testExpiredRetry) {
+            const checkoutKey = request.headers()["idempotency-key"];
+            const checkoutReleaseKey = request.postDataJSON().reservationReleaseKey;
+            if (!replayAttemptKey) {
+                replayAttemptKey = checkoutKey;
+                replayReleaseKey = checkoutReleaseKey;
+                return route.abort("failed");
+            }
+            assert.equal(checkoutKey, replayAttemptKey);
+            assert.equal(checkoutReleaseKey, replayReleaseKey);
+            json = {id: 903, orderNumber: "EXPIRED-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "CANCELLED", totalAmount: 330, reservationExpired: true,
+                reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
+        } else if (path === "/api/storefront/delivery/orders") {
+            reservationCount++;
+            staleAttemptKey = request.headers()["idempotency-key"];
+            releaseKey = request.postDataJSON().reservationReleaseKey;
+            assert.match(releaseKey, /^[0-9a-f-]{36}$/);
+            assert.notEqual(releaseKey, request.headers()["idempotency-key"]);
+            await reservationGate;
+            json = {id: 902, orderNumber: "STALE-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "PENDING_PAYMENT", totalAmount: 330,
+                reservationExpiresAt: new Date(Date.now() + 600000).toISOString(),
+                createdAt: new Date().toISOString()};
+        } else if (path === "/api/storefront/delivery/orders/STALE-DELIVERY-ORDER/abandon") {
+            assert.equal(request.method(), "POST");
+            assert.equal(customerSignedIn, false);
+            assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
+            abandoned++;
+            reservationCount--;
+            return route.fulfill({status: 204, headers});
+        } else if (path === "/api/admin/orders/queue") json = {orders: [], returnedCount: 0, limit: 50, hasMore: false};
+        else if (path === "/api/admin/orders/planning") json = {orders: [], slots: [], counts: {}, page: 0, total: 0};
+        else if (path === "/api/admin/orders/queue/counts") json = {eligible: 0, preparing: 0, ready: 0, actionableTotal: 0};
+        return route.fulfill({headers, json});
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    await page.goto(`${base}/delivery/check`);
+    await page.getByLabel("Use a saved address").selectOption("10");
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByRole("button", {name: "Use my location"}).click();
+    await page.getByText(/Location is unavailable or permission was declined/).waitFor();
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Map pin coordinates (latitude, longitude)").fill("26.85,80.94");
+    await page.getByRole("button", {name: "Check area"}).click();
+    await page.getByText("Unavailable for delivery", {exact: true}).waitFor();
+    await page.getByText("Kaju katli", {exact: true}).waitFor();
+    assert.equal(quotes, 1);
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road East");
+    await page.getByText("Unavailable for delivery", {exact: true}).waitFor({state: "hidden"});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    // A newly verified account must repopulate checkout without losing a manually entered address.
+    customerSignedIn = false;
+    await page.goto(`${base}/delivery/check?manual=1`);
+    await page.getByRole("button", {name: "Check area"}).waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    assert.equal(await page.getByLabel("Six-digit PIN code").inputValue(), "226001");
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByLabel("Map pin coordinates (latitude, longitude)").fill("26.85,80.94");
+    await page.getByRole("button", {name: "Check area"}).click();
+    const review = page.getByRole("button", {name: "Review delivery price"});
+    await review.waitFor();
+    assert.equal(await review.isDisabled(), true);
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
+    customerSignedIn = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    assert.equal(await review.isEnabled(), true);
+    assert.equal(await page.getByLabel("Full delivery address").inputValue(), "House 20 Main Road");
+    assert.equal(await page.getByLabel("Your name").inputValue(), "Test Customer");
+
+    await page.locator('input[name="delivery-window"]').check();
+    await review.click();
+    await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/orders"
+            && request.method() === "POST"),
+        page.getByRole("button", {name: "Confirm delivery and continue to payment"}).click()
+    ]);
+    customerSignedIn = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.waitForFunction(() => document.querySelector("#delivery-pin")?.value === "");
+    const finished = page.waitForResponse(response => new URL(response.url()).pathname === "/api/storefront/delivery/orders"
+        && response.request().method() === "POST");
+    const abandonedResponse = page.waitForResponse(response => new URL(response.url()).pathname
+        === "/api/storefront/delivery/orders/STALE-DELIVERY-ORDER/abandon"
+        && response.request().method() === "POST");
+    releaseReservation();
+    await (await finished).finished();
+    assert.equal((await abandonedResponse).status(), 204);
+    assert.equal(await review.count(), 0);
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
+    assert.equal(reservationCount, 0);
+    assert.equal(abandoned, 1);
+    assert.match(page.url(), /\/delivery\/check/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
+    assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /STALE-DELIVERY-ORDER/);
+
+    customerSignedIn = true;
+    testExpiredRetry = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    allWindowsHeld = true;
+    const checkArea = page.getByRole("button", {name: "Check area"});
+    const noWindows = page.getByText("No delivery windows are currently available.", {exact: true});
+    await checkArea.click();
+    await noWindows.waitFor();
+    const finishReleasedAreaQuote = delayNextAreaQuote();
+    const startedAreaCheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote" && request.method() === "POST");
+    await checkArea.click();
+    await startedAreaCheck;
+    const quotesBeforeRelease = quotes;
+    const releasePrevious = page.getByRole("button", {name: "Release previous delivery reservation"});
+    await releasePrevious.click();
+    await page.getByText("Previous delivery attempt released. Review the delivery price to continue.", {exact: true}).waitFor();
+    await review.and(page.locator("button:enabled")).waitFor();
+    finishReleasedAreaQuote();
+    assert.equal(retireCalls, 1);
+    assert.equal(quotes, quotesBeforeRelease + 1);
+    await noWindows.waitFor({state: "hidden"});
+    assert.equal(await page.getByText("Stale area response", {exact: true}).count(), 0);
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
+    await page.locator('input[name="delivery-window"]').check();
+    await review.click();
+    const reserve = page.getByRole("button", {name: "Confirm delivery and continue to payment"});
+    await reserve.click();
+    await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
+    const address = page.getByLabel("Full delivery address");
+    await address.fill("House 21 Main Road");
+    await review.click();
+    await reserve.click();
+    await page.getByText("Check or release the previous delivery reservation before changing these details.", {exact: true}).waitFor();
+    await address.fill("House 20 Main Road");
+    await review.click();
+    await reserve.click();
+    await page.getByText("That delivery reservation is closed. Review the delivery price to continue.").waitFor();
+    await review.and(page.locator("button:enabled")).waitFor();
+    assert.match(page.url(), /\/delivery\/check/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
+    assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /EXPIRED-DELIVERY-ORDER/);
+
+    testReloadRecovery = true;
+    const expiredKey = replayAttemptKey;
+    await page.locator('input[name="delivery-window"]').check();
+    await review.click();
+    await reserve.click();
+    await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
+    assert.notEqual(replayAttemptKey, expiredKey);
+    const recover = page.getByRole("button", {name: "Check previous delivery reservation"});
+    allWindowsHeld = true;
+    await page.getByRole("button", {name: "Check area"}).click();
+    await page.getByText("No delivery windows are currently available.", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("heading", {name: "Choose a window, then review the price."}).count(), 0);
+    await recover.click();
+    const previousReservation = page.getByRole("region", {name: "Previous delivery reservation"});
+    await previousReservation.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
+
+    const finishOldAccountQuote = delayNextAreaQuote();
+    const oldAccountQuoteStarted = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote" && request.method() === "POST");
+    await checkArea.click();
+    await oldAccountQuoteStarted;
+    const quotesBeforeSwitch = quotes;
+    const otherAccount = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/customer/identity/me"
+        && response.request().method() === "GET");
+    customerPhone = "+919000000001";
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await (await otherAccount).finished();
+    await recover.waitFor({state: "hidden"});
+    await checkArea.and(page.locator("button:enabled")).waitFor();
+    finishOldAccountQuote();
+    assert.equal(quotes, quotesBeforeSwitch);
+    assert.equal(await review.count(), 0);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
+    assert.equal(await page.getByText("Stale area response", {exact: true}).count(), 0);
+    const persisted = await page.evaluate(() => [JSON.stringify(localStorage), JSON.stringify(sessionStorage)]);
+    for (const storage of persisted) assert.doesNotMatch(storage, /26\.85|80\.94|House 20 Main Road/);
+    allWindowsHeld = false;
+    await page.locator("#delivery-locality").fill("Other account area");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    await checkArea.click();
+    await review.and(page.locator("button:enabled")).waitFor();
+    await page.waitForFunction(() => document.querySelector("#delivery-phone")?.value.includes("9000000001"));
+    customerPhone = "+919876543210";
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await recover.and(page.locator("button:enabled")).waitFor();
+    await page.reload();
+    await recover.and(page.locator("button:enabled")).waitFor();
+    await recover.click();
+    await previousReservation.getByText("We could not find the reservation yet.", {exact: false}).waitFor();
+    await recover.click();
+    await page.waitForURL("**/checkout/payment/RECOVERED-DELIVERY-ORDER");
+    assert.equal(recoveryLookups, 3);
+
+    await page.evaluate(() => {
+        sessionStorage.setItem("gokul-delivery-checkout-attempts", JSON.stringify([{
+            idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID(), proof: "guest-attempt",
+            accountScope: "guest", cartFingerprint: "test-cart", draftDigest: "0".repeat(64)
+        }]));
+    });
+    const finishInitialIdentity = delayIdentityResponses();
+    const finishInitialQuote = delayNextAreaQuote(false);
+    await page.goto(`${base}/delivery/check?restore=1`);
+    await recover.waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        checkArea.click()
+    ]);
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"),
+        Promise.resolve().then(finishInitialIdentity)
+    ]);
+    await recover.waitFor({state: "hidden"});
+    finishInitialQuote();
+    await review.and(page.locator("button:enabled")).waitFor();
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
+    await page.evaluate(() => sessionStorage.removeItem("gokul-delivery-checkout-attempts"));
+
+    const savedAddress = page.getByLabel("Use a saved address");
+    await savedAddress.waitFor();
+    const privateSessionRequest = request => {
+        const url = new URL(request.url());
+        return url.pathname === "/api/customer/identity/me" && url.searchParams.get("includeAddresses") === "true";
+    };
+    const setVisibility = state => page.evaluate(value => {
+        Object.defineProperty(document, "visibilityState", {configurable: true, value});
+        document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+
+    // Returning to the same account preserves a public check already underway.
+    const finishForegroundQuote = delayNextAreaQuote(false);
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        checkArea.click()
+    ]);
+    const quotesBeforeForeground = quotes;
+    await setVisibility("hidden");
+    assert.equal(await page.locator("#delivery-pin").count(), 0);
+    assert.equal(await savedAddress.count(), 0);
+    const finishForegroundIdentity = delayIdentityResponses();
+    const foregroundIdentity = page.waitForRequest(privateSessionRequest);
+    await setVisibility("visible");
+    await foregroundIdentity;
+    finishForegroundQuote();
+    assert.equal(await review.count(), 0);
+    finishForegroundIdentity();
+    await review.and(page.locator("button:enabled")).waitFor();
+    await savedAddress.waitFor();
+    assert.equal(quotes, quotesBeforeForeground);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "26.85,80.94");
+    assert.equal(await page.getByLabel("Full delivery address").inputValue(), "House 20 Main Road");
+
+    // Back/Forward discards the old form even when the verified account is the same.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})));
+    assert.equal(await page.locator("#delivery-pin").count(), 0);
+    assert.equal(await page.locator("#delivery-address").count(), 0);
+    const finishRestoredIdentity = delayIdentityResponses();
+    const restoredIdentity = page.waitForRequest(privateSessionRequest);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})));
+    await restoredIdentity;
+    assert.equal(await savedAddress.count(), 0);
+    finishRestoredIdentity();
+    await checkArea.waitFor();
+    await savedAddress.waitFor();
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
+    assert.equal(await review.count(), 0);
+
+    // If the session expires while backgrounded, the fresh response cannot restore saved addresses.
+    await savedAddress.selectOption("10");
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    await setVisibility("hidden");
+    customerSignedIn = false;
+    const signedOutIdentity = page.waitForResponse(r => privateSessionRequest(r.request()));
+    await setVisibility("visible");
+    await signedOutIdentity;
+    await checkArea.waitFor();
+    assert.equal(await savedAddress.count(), 0);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
+
+    // A late verification-panel read cannot leave a previous account's address book available.
+    customerSignedIn = true;
+    customerPhone = "+919876543210";
+    await page.goto(`${base}/delivery/check?address-owner=1`);
+    await savedAddress.selectOption("10");
+    await page.getByText("Saved address selected. Confirm the pin and check availability.", {exact: true}).waitFor();
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").click();
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "226001");
+    assert.equal(await page.locator("#delivery-service-date").inputValue(), today);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "26.85,80.94");
+    assert.equal(await page.locator("#delivery-locality").evaluate(input => input.form.checkValidity()), true);
+    const finishNewAddressBook = delayIdentityResponses(true);
+    customerPhone = "+919000000001";
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        page.waitForRequest(privateSessionRequest),
+        checkArea.click()
+    ]);
+    assert.equal(await savedAddress.count(), 0);
+    finishNewAddressBook();
+    await savedAddress.getByRole("option", {name: "Other home · Other locality", exact: true}).waitFor({state: "attached"});
+    assert.equal(await savedAddress.getByRole("option", {name: "Home · Main Road", exact: true}).count(), 0);
+
+    // Backgrounding before initial identity discovery still requires a new foreground read.
+    customerPhone = "+919876543210";
+    const finishHiddenInitialIdentity = delayIdentityResponses();
+    const hiddenInitialIdentity = page.waitForRequest(privateSessionRequest);
+    await page.goto(`${base}/delivery/check?initial-background=1`);
+    await hiddenInitialIdentity;
+    await checkArea.waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    const finishPublicQuote = delayNextAreaQuote(false);
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        checkArea.click()
+    ]);
+    await setVisibility("hidden");
+    const hiddenResponse = page.waitForResponse(r => privateSessionRequest(r.request()));
+    finishHiddenInitialIdentity();
+    await (await hiddenResponse).finished();
+    assert.equal(await savedAddress.count(), 0);
+    const finishVisibleIdentity = delayIdentityResponses();
+    customerSignedIn = false;
+    const visibleIdentity = page.waitForRequest(privateSessionRequest);
+    await setVisibility("visible");
+    await visibleIdentity;
+    finishPublicQuote();
+    assert.equal(await savedAddress.count(), 0);
+    finishVisibleIdentity();
+    await review.waitFor();
+    assert.equal(await savedAddress.count(), 0);
+    assert.equal(await review.isEnabled(), false);
+
+    await page.goto(`${base}/admin/order-desk?branch=1`);
+    const resume = page.getByRole("button", {name: "Resume checkout", exact: true});
+    await resume.click();
+    await page.getByRole("button", {name: "Confirm resume checkout"}).click();
+    await page.getByText("The checkout pause changed. Review the latest branch status before resuming.").waitFor();
+    assert.equal(paused, true);
+    await resume.click();
+    const confirmResume = page.getByRole("button", {name: "Confirm resume checkout"});
+    await confirmResume.waitFor();
+    pauseToken = laterPause;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText("Another order timed out. Review the updated pause before confirming.").waitFor();
+    assert.equal(await confirmResume.count(), 0);
+    assert.equal(resumeAttempts, 1);
+    await resume.click();
+    await confirmResume.click();
+    await page.getByText("Branch checkout resumed.", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("button", {name: "Save settings", exact: true}).count(), 0);
+    assert.equal(paused, false);
+    const queue = page.getByRole("region", {name: "Paid orders awaiting branch acceptance"});
+    await queue.getByRole("button", {name: "Decline", exact: true}).click();
+    await queue.getByText("Enter a reason before declining an order.").waitFor();
+    assert.equal(decisions, 0);
+    await queue.getByRole("button", {name: "Accept", exact: true}).click();
+    await queue.getByText(/Decision could not be confirmed/).waitFor();
+    await queue.getByRole("button", {name: "Accept", exact: true}).click();
+    await queue.getByText("Accepted · Duty lead one", {exact: true}).waitFor();
+    assert.equal(decisions, 2);
+    await page.getByLabel("Branch", {exact: true}).selectOption("2");
+    await queue.waitFor({state: "hidden"});
+    await page.getByLabel("Branch", {exact: true}).selectOption("1");
+    await queue.getByText("Accepted · Duty lead one", {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    const other = await context.newPage();
+    await other.goto(`${base}/about`);
+    signedIn = false;
+    await other.evaluate(() => localStorage.setItem("gokul-admin-session-revision", crypto.randomUUID()));
+    await page.waitForURL("**/admin/login");
+    await queue.waitFor({state: "hidden"});
+    await context.close();
+    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
+} finally {
+    await browser.close();
+}

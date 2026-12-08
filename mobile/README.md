@@ -1,4 +1,4 @@
-# Gokul Android DEV apps
+# Gokul mobile DEV apps
 
 `app-staff` and `app-rider` are separately installable Android apps. `core` owns the shared read-only DEV connectivity screen. The apps have separate package IDs and use `https://api-dev.gokulsweets.in`. The existing customer PWA, staff web and Java backend build independently.
 
@@ -33,3 +33,15 @@ gh secret set ANDROID_DEV_KEYSTORE_PASSWORD --env android-dev-signing
 Download `gokul-dev-android` and install the two APKs. Confirm an upgrade by downloading a later signed artifact and running `adb install -r` for each app without uninstalling it. Android may require a one-time uninstall of any earlier debug-signed DEV APK that used the same package ID. Uninstall clears local app data.
 
 GET-17 adds staff login, GET-28 adds rider identity, and GET-40 handles production signing and private distribution. The DEV scaffold only makes a public, read-only request.
+
+## Gokul Staff and Rider on iPhone
+
+The SwiftUI DEV apps in `mobile/ios/` have the same connectivity check and separate DEV bundle IDs as the Android builds. They require iOS 16 or later. Native sign-in, staff orders, rider assignments, background location, and push notifications are future feature work across both platforms.
+
+1. On a Mac with Xcode, run `brew install xcodegen`, then `cd mobile/ios && xcodegen generate && open GokulDev.xcodeproj`.
+2. Select **GokulStaff** or **GokulRider** and an iPhone simulator. Press **Run**. Verify both apps display distinct names and can coexist.
+3. To test on a physical iPhone, add your Apple Account in Xcode, select a Signing Team in **Signing & Capabilities**, connect your iPhone, turn on Developer Mode if prompted, select the phone, and press **Run** for each scheme. If the DEV bundle IDs are already registered to a different team, use your own unique suffix for local device testing.
+4. In each app, tap **Check connection**. Test once on Wi-Fi or cellular and again in Airplane Mode with Wi-Fi off. Then reconnect and retry. Also check portrait, landscape, larger text, and VoiceOver.
+5. For installation without a Mac connection, sign and upload each build to its own App Store Connect app record using your Apple Developer Program team, then invite testers through TestFlight. The two targets include distinct AppIcon assets. GitHub's **Verify iOS apps** workflow checks their unsigned simulator builds and packaged icons. Before inviting testers, archive each scheme using the device destination and validate it in Xcode Organizer with your Apple team.
+
+See [Apple's guide to running on a simulator or device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) and [TestFlight](https://developer.apple.com/testflight/).

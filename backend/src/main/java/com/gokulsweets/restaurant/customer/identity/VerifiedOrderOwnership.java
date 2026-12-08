@@ -136,6 +136,52 @@ WHERE s.environment=? AND s.token_digest=? AND s.revoked_at IS NULL AND s.expire
                         VerifiedOrderOwnership.class, "requireCheckoutReplay(Long,String)");
         try {
             if (settings.getProperty("gokul.checkout.guest-enabled", Boolean.class, true)) return;
+            requireVerifiedOwner(orderId, token);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    VerifiedOrderOwnership.class,
+                    "requireCheckoutReplay(Long,String)");
+        }
+    }
+
+    /**
+     * Requires the original account for delivery recovery even when guest checkout is enabled.
+     *
+     * @param orderId order already matched by the browser's delivery keys
+     * @param token current checkout identity token
+     */
+    public void requireDeliveryRecovery(Long orderId, String token) {
+        final long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class, "requireDeliveryRecovery(Long,String)");
+        try {
+            if (!settings.getProperty("gokul.checkout.guest-enabled", Boolean.class, true)
+                    || Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS (SELECT 1 FROM verified_order_ownership WHERE"
+                                            + " order_id=?)",
+                                    Boolean.class,
+                                    orderId))) {
+                requireVerifiedOwner(orderId, token);
+            }
+        } finally {
+            MethodTiming.finish(
+                    started, VerifiedOrderOwnership.class, "requireDeliveryRecovery(Long,String)");
+        }
+    }
+
+    /**
+     * Checks the active identity against the owner of an existing order.
+     *
+     * @param orderId order whose verified ownership is required
+     * @param token current checkout identity token
+     */
+    private void requireVerifiedOwner(Long orderId, String token) {
+        final long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class, "requireVerifiedOwner(Long,String)");
+        try {
             if (token == null || !token.matches("[0-9a-f]{64}")) throw signInRequired();
             String environment =
                     settings.getProperty("gokul.environment-isolation.environment", "");
@@ -156,9 +202,7 @@ WHERE own.order_id=? AND own.environment=? AND s.token_digest=?
             if (!owned) throw signInRequired();
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
-                    VerifiedOrderOwnership.class,
-                    "requireCheckoutReplay(Long,String)");
+                    started, VerifiedOrderOwnership.class, "requireVerifiedOwner(Long,String)");
         }
     }
 

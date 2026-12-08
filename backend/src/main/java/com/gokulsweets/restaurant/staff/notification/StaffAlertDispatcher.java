@@ -84,6 +84,16 @@ WHERE e.environment = ? AND s.revoked_at IS NULL AND s.paused_at IS NULL AND v.r
                                             + " ON CONFLICT DO NOTHING",
                                     alerts.scope());
                         if (email.configured()) {
+                            jdbc.update(
+                                    """
+INSERT INTO staff_alert_deliveries(event_id,staff_id,channel)
+SELECT e.id,u.id,'EMAIL' FROM staff_order_alerts e JOIN staff_users u ON u.id=e.target_staff_id
+WHERE e.environment=? AND e.kind IN ('ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER','ACCEPTANCE_TIMEOUT')
+ AND e.created_at>clock_timestamp()-interval '15 minutes' AND
+"""
+                                            + StaffOrderAlerts.ELIGIBLE
+                                            + " ON CONFLICT DO NOTHING",
+                                    alerts.scope());
                             var recipients =
                                     jdbc.query(
                                             """
@@ -133,12 +143,15 @@ WHERE e.environment = ? AND e.kind IN ('PREPARATION_OVERDUE','READY_OVERDUE')
                 if (task.channel().equals("PUSH")) {
                     if (!canSendPush(task)) continue;
                 } else if (email.recipient(task.staffId()) == null
-                        || task.event().scheduledAt() == null
-                        || alerts.now()
-                                .isBefore(
-                                        task.event()
-                                                .scheduledAt()
-                                                .plusMinutes(alerts.escalationMinutes()))) {
+                        || (!task.event().kind().startsWith("ACCEPTANCE_")
+                                && (task.event().scheduledAt() == null
+                                        || alerts.now()
+                                                .isBefore(
+                                                        task.event()
+                                                                .scheduledAt()
+                                                                .plusMinutes(
+                                                                        alerts
+                                                                                .escalationMinutes()))))) {
                     finish(task, "SKIPPED", null);
                     continue;
                 }

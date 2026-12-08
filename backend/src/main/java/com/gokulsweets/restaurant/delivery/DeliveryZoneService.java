@@ -208,7 +208,9 @@ RETURNING id
 SELECT z.branch_id, b.name, z.opens_at, z.closes_at FROM delivery_zones z
 JOIN branches b ON b.id = z.branch_id
 WHERE z.locality_key = ? AND z.postal_code = ? AND z.active
-  AND NOT z.rider_paused AND b.active
+  AND NOT z.rider_paused AND b.active AND b.operational
+  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
   AND EXISTS (SELECT 1 FROM delivery_zone_products zp JOIN branch_products bp
       ON bp.product_id = zp.product_id AND bp.branch_id = z.branch_id
       JOIN products p ON p.id = zp.product_id

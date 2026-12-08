@@ -244,6 +244,10 @@ public class OrderValidationService {
              * Existing reservation must still belong
              * to an active branch.
              */
+            if (branchRepository.isOrderAcceptancePaused(branch.getId())) {
+                throw new IllegalStateException(
+                        "This branch has paused new orders. Please try another branch.");
+            }
             if (!branch.isActive()) {
                 log.warn(
                         "Pending order update rejected because branch is inactive: orderId={},"
@@ -401,6 +405,10 @@ public class OrderValidationService {
                                         return new IllegalArgumentException(
                                                 "Selected branch does not exist.");
                                     });
+            if (branchRepository.isOrderAcceptancePaused(branch.getId())) {
+                throw new IllegalStateException(
+                        "This branch has paused new orders. Please try another branch.");
+            }
             if (!branch.isActive()) {
                 log.warn(
                         "Order validation failed because branch is inactive: branchId={}",

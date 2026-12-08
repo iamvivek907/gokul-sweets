@@ -1,0 +1,47 @@
+name: Verify iOS apps
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/mobile-ios.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/mobile-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-dev:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: Build and validate both unsigned simulator apps
+        run: |
+          set -euo pipefail
+          for scheme in GokulStaff GokulRider; do
+            xcodebuild -project GokulDev.xcodeproj -scheme "$scheme" \
+              -configuration Debug -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+            app="DerivedData/Build/Products/Debug-iphonesimulator/$scheme.app"
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist" | grep -Fx AppIcon
+            test -s "$app/Assets.car"
+            icon="${scheme#Gokul}/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+            sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon" | tee "$RUNNER_TEMP/$scheme-app-icon.txt"
+            grep -q 'pixelWidth: 1024' "$RUNNER_TEMP/$scheme-app-icon.txt"
+            grep -q 'pixelHeight: 1024' "$RUNNER_TEMP/$scheme-app-icon.txt"
+            grep -q 'hasAlpha: no' "$RUNNER_TEMP/$scheme-app-icon.txt"
+          done

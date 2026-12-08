@@ -55,6 +55,9 @@ public class PaymentStatusService {
 
     private final com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts staffAlerts;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gokulsweets.restaurant.order.acceptance.OrderAcceptance orderAcceptance;
+
     // =========================================================
     // MARK PAID
     // =========================================================
@@ -249,6 +252,7 @@ public class PaymentStatusService {
             paymentRepository.flush();
             if (pickupCodes != null) pickupCodes.issueForPaidPayment(paymentId);
             loyalty.reconcile(payment.getOrder().getId());
+            if (orderAcceptance != null) orderAcceptance.enroll(paymentId);
             notifications.paymentChanged(paymentId);
             staffAlerts.paymentConfirmed(paymentId);
             log.info(

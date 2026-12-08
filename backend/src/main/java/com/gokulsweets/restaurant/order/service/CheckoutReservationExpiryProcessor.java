@@ -1,5 +1,6 @@
 package com.gokulsweets.restaurant.order.service;
 
+import com.gokulsweets.restaurant.delivery.DeliveryOrderCreationService;
 import com.gokulsweets.restaurant.delivery.DeliveryRiderHoldService;
 import com.gokulsweets.restaurant.inventory.service.OrderInventoryReservationService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
@@ -17,8 +18,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.UUID;
 
 /** Backend checkout reservation expiry processor contract and implementation. */
 @Service
@@ -69,43 +73,92 @@ public class CheckoutReservationExpiryProcessor {
             if (expiresAt.isAfter(now)) {
                 return false;
             }
-            /*
-             * Once payment creation has started, the payment
-             * lifecycle owns the final outcome. Neither pickup nor
-             * product inventory may be released independently here.
-             */
-            if (paymentRepository.existsByOrderId(order.getId())) {
-                log.debug(
-                        "Skipping checkout reservation expiry because payment exists: orderId={},"
-                                + " orderNumber={}",
-                        order.getId(),
-                        order.getOrderNumber());
-                return false;
-            }
-            if (order.getFulfillmentType() == FulfillmentType.DELIVERY) {
-                if (!deliveryRiderHolds.release(order.getDeliveryHoldKey()))
-                    throw new IllegalStateException(
-                            "Delivery rider reservation is missing during expiry.");
-            } else {
-                releasePickupCapacity(order.getPickupType(), order.getPickupSlot().getId());
-            }
-            orderInventoryReservationService.releasePendingOrderHolds(
-                    order.getOrderNumber(), "Checkout reservation expired.");
-            order.setOrderStatus(OrderStatus.CANCELLED);
-            orderRepository.saveAndFlush(order);
-            log.info(
-                    "Checkout reservation expired: orderId={}, orderNumber={}, fulfillmentType={},"
-                            + " reservationExpiresAt={}",
-                    order.getId(),
-                    order.getOrderNumber(),
-                    order.getFulfillmentType(),
-                    expiresAt);
-            return true;
+            return releaseUnpaidReservation(order, "Checkout reservation expired.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     CheckoutReservationExpiryProcessor.class,
                     "expireReservation(String)");
+        }
+    }
+
+    /**
+     * Releases a delivery hold after the creating browser discards a stale checkout result. The
+     * release key is bound to one order and works after sign-out. Payment creation and release use
+     * the same order lock so an existing payment remains under payment ownership.
+     *
+     * @param orderNumber order reference returned by checkout
+     * @param releaseKey the random key originally supplied by that checkout attempt
+     * @return whether this call released the matching reservation
+     */
+    @Transactional
+    public boolean abandonDeliveryReservation(String orderNumber, UUID releaseKey) {
+        final long started =
+                MethodTiming.start(
+                        CheckoutReservationExpiryProcessor.class,
+                        "abandonDeliveryReservation(String,UUID)");
+        try {
+            if (releaseKey == null || releaseKey.version() != 4 || releaseKey.variant() != 2)
+                return false;
+            var order = orderRepository.findForUpdate(orderNumber).orElse(null);
+            if (order == null
+                    || order.getFulfillmentType() != FulfillmentType.DELIVERY
+                    || order.getDeliveryReleaseKeyHash() == null) return false;
+            String candidate = DeliveryOrderCreationService.digest(releaseKey.toString());
+            if (MessageDigest.isEqual(
+                    order.getDeliveryReleaseKeyHash().getBytes(StandardCharsets.US_ASCII),
+                    candidate.getBytes(StandardCharsets.US_ASCII))) {
+                return releaseUnpaidReservation(order, "Delivery checkout was abandoned.");
+            }
+            return false;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CheckoutReservationExpiryProcessor.class,
+                    "abandonDeliveryReservation(String,UUID)");
+        }
+    }
+
+    /**
+     * Cancels and releases capacity and inventory for a locked order without a payment attempt.
+     *
+     * @param order pending checkout under the caller's order lock
+     * @param reason the stock release reason written to the audit trail
+     * @return whether the reservation was released
+     */
+    private boolean releaseUnpaidReservation(Order order, String reason) {
+        final long started =
+                MethodTiming.start(
+                        CheckoutReservationExpiryProcessor.class,
+                        "releaseUnpaidReservation(Order,String)");
+        try {
+            if (order.getOrderStatus() != OrderStatus.PENDING_PAYMENT
+                    || paymentRepository.existsByOrderId(order.getId())) return false;
+            if (order.getFulfillmentType() == FulfillmentType.DELIVERY) {
+                if (!deliveryRiderHolds.release(order.getDeliveryHoldKey()))
+                    throw new IllegalStateException(
+                            "Delivery rider reservation is missing during release.");
+            } else {
+                releasePickupCapacity(order.getPickupType(), order.getPickupSlot().getId());
+            }
+            orderInventoryReservationService.releasePendingOrderHolds(
+                    order.getOrderNumber(), reason);
+            order.setOrderStatus(OrderStatus.CANCELLED);
+            // Keep the digest so recovery can distinguish a closed order from an in-flight request.
+            orderRepository.saveAndFlush(order);
+            log.info(
+                    "Checkout reservation released: orderId={}, orderNumber={}, fulfillmentType={},"
+                            + " reservationExpiresAt={}",
+                    order.getId(),
+                    order.getOrderNumber(),
+                    order.getFulfillmentType(),
+                    order.getReservationExpiresAt());
+            return true;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CheckoutReservationExpiryProcessor.class,
+                    "releaseUnpaidReservation(Order,String)");
         }
     }
 

@@ -3,27 +3,39 @@ import {T} from "@/lib/language";
 
 
 import Link from "next/link";
-import {useCallback, useRef, useState, type FormEvent} from "react";
+import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {useRouter} from "next/navigation";
+import {flushSync} from "react-dom";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
+import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {verifiedCheckoutContact} from "@/lib/checkoutIdentity";
 import AppShell from "@/components/layout/AppShell";
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
 import {useCart} from "@/hooks/useCart";
-import {apiClient} from "@/services/apiClient";
+import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {apiClient, ApiError} from "@/services/apiClient";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
+import {getStoredBranchSnapshot, parseStoredBranch} from "@/lib/branchStorage";
 import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
-import {createDeliveryOrder, previewDeliveryPrice, type DeliveryAcceptedQuote,
+import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, recoverDeliveryOrder, retireDeliveryOrder, type CreatedDeliveryOrder, type DeliveryAcceptedQuote,
     type DeliveryCartCheck, type DeliveryOrderDraft} from "@/services/deliveryCheckoutApi";
+import {clearDeliveryCheckoutAttempt, deliveryAccountScope, deliveryDraftDigest, readDeliveryCheckoutAttempt,
+    saveDeliveryCheckoutAttempt, type DeliveryCheckoutAttempt} from "@/lib/deliveryCheckoutAttempt";
 import styles from "./page.module.css";
 
+type SavedAddress = {id: number; label: string; addressLine: string; locality: string; postalCode: string};
+type DeliverySession = CustomerSession & {addresses?: SavedAddress[]};
 type LocationState = "idle" | "locating" | "received" | "unavailable";
 type Coverage = {configuredAreas: {branchId: number; branchName: string}[]; orderable: boolean; notice: string};
+type CapacityCheckRequest = Omit<DeliveryCartCheck, "latitude" | "longitude"> & {
+    latitude: number | null;
+    longitude: number | null;
+};
 type Quote = {provisionalWindows: {id: number; serviceDate: string; startsAt: string; endsAt: string}[];
-    orderable: boolean; notice: string};
+    orderable: boolean; notice: string; unavailableProductIds?: number[]};
 
 export default function DeliveryCheckPage() {
     const {features, error, retry} = useStorefrontConfiguration();
@@ -41,36 +53,336 @@ export default function DeliveryCheckPage() {
     const [addressLine, setAddressLine] = useState("");
     const [guestAllowed, setGuestAllowed] = useState(false);
     const [identity, setIdentity] = useState<CustomerSession | null>(null);
+    const [identityRevision, setIdentityRevision] = useState(0);
+    const [identityChecked, setIdentityChecked] = useState(false);
+    const [recheckingAccount, setRecheckingAccount] = useState(false);
     const [customerName, setCustomerName] = useState("");
     const [customerPhone, setCustomerPhone] = useState("");
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
     const [checkoutPending, setCheckoutPending] = useState(false);
+    const checkoutBusy = useRef(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
-    const idempotencyKey = useRef<string | null>(null);
+    const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
+    const [recovery, setRecovery] = useState<DeliveryCheckoutAttempt | null>(null);
+    const [verificationAttemptKey, setVerificationAttemptKey] = useState<string | null>(null);
+    const recoveryNeedsIdentity = recovery != null && recovery.idempotencyKey === verificationAttemptKey;
+    const [recoveryMessage, setRecoveryMessage] = useState("");
+    const observedPhone = useRef<string | undefined | null>(null);
+    const [currentAddressOwner, setCurrentAddressOwner] = useState<string | undefined>();
+    const scopeRevision = useRef(0);
+    const identityGeneration = useRef(0);
     const revision = useRef(0);
+    const leftPage = useRef(false);
+    const pageSuspensionCount = useRef(0);
+    const recheckOnForeground = useRef(false);
     const router = useRouter();
     const cart = useCart();
+    const {branch} = useSelectedBranch();
+    const [addressBook, setAddressBook] = useState<{owner: string; addresses: SavedAddress[]} | null>(null);
+    const savedAddresses = addressBook && addressBook.owner === currentAddressOwner && !recheckingAccount
+        ? addressBook.addresses : [];
+    const [savedAddressError, setSavedAddressError] = useState("");
+    const [addressRetry, setAddressRetry] = useState(0);
+    const activeCartKey = JSON.stringify([branch?.id, cart.branchId, createCartFingerprint(cart.items), !!cart.meals?.length]);
+    const cartContext = useRef(activeCartKey);
+    const lastCapacityCheck = useRef<{request: CapacityCheckRequest; fingerprint: string} | null>(null);
+    const areaRequest = useRef<AbortController | null>(null);
+    const selectedSavedAddress = useRef(false);
 
-    const onIdentity = useCallback((session: CustomerSession) => {
-        revision.current++;
-        setAccepted(null); setCheckoutMessage(""); idempotencyKey.current = null;
-        setIdentity(session);
-        const contact = verifiedCheckoutContact(session);
-        if (contact) {setCustomerName(contact.name); setCustomerPhone(contact.phone);}
+    const forgetAreaRequest = useCallback(() => {
+        areaRequest.current?.abort();
+        areaRequest.current = null;
+        lastCapacityCheck.current = null;
+        setPending(false);
     }, []);
-    function invalidateArea() {
+
+    const invalidateArea = useCallback(() => {
+        forgetAreaRequest();
         revision.current++;
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
-        setCheckoutMessage(""); idempotencyKey.current = null;
-    }
+        setCheckoutMessage(""); checkoutAttempt.current = null;
+    }, [forgetAreaRequest]);
+
+    const clearCustomerAddress = useCallback(() => {
+        selectedSavedAddress.current = false;
+        invalidateArea();
+        setAddressLine(""); setLocality(""); setPostalCode(""); setPin("");
+        setDevicePoint(null); setLocationState("idle");
+        setMessage("");
+    }, [invalidateArea]);
+
+    const observeCustomerPhone = useCallback((phone: string | undefined) => {
+        const previous = observedPhone.current;
+        if (phone === previous) return;
+        observedPhone.current = phone;
+        setCurrentAddressOwner(phone);
+        setAddressBook(null);
+        setSavedAddressError("");
+        // The first observation establishes a scope for an already-running anonymous area check.
+        if (previous === null) return;
+        if (previous || selectedSavedAddress.current) clearCustomerAddress();
+        else forgetAreaRequest();
+        setVerificationAttemptKey(null);
+        setRecoveryMessage("");
+        revision.current++;
+        setAccepted(null);
+        setCheckoutMessage("");
+        checkoutAttempt.current = null;
+    }, [clearCustomerAddress, forgetAreaRequest]);
+
+    useEffect(() => {
+        let mounted = true;
+        leftPage.current = false;
+        queueMicrotask(() => {if (mounted) setRecovery(readDeliveryCheckoutAttempt());});
+        return () => {
+            mounted = false;
+            leftPage.current = true;
+            areaRequest.current?.abort();
+            areaRequest.current = null;
+            lastCapacityCheck.current = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!features?.deliveryCheckout) return;
+        function invalidateAccount(reason: "identity" | "history" | "foreground") {
+            setAddressBook(null);
+            setSavedAddressError("");
+            setIdentity(null);
+            setIdentityChecked(false);
+            setRecheckingAccount(reason !== "identity" || !!observedPhone.current || recheckOnForeground.current);
+            identityGeneration.current++;
+            setGuestAllowed(false);
+            setCustomerName("");
+            setCustomerPhone("");
+            setAccepted(null);
+            revision.current++;
+            checkoutAttempt.current = null;
+            // Sign-in, logout, and profile edits share this event. Only the server can confirm
+            // which account can reopen a previously submitted reservation.
+            scopeRevision.current++;
+            if (reason === "history" || (reason === "identity" && selectedSavedAddress.current)) clearCustomerAddress();
+            else if (reason === "identity") forgetAreaRequest();
+        }
+        function recheckAccount(reason: "identity" | "history") {
+            if (leftPage.current) return;
+            invalidateAccount(reason);
+            setIdentityRevision(value => value + 1);
+        }
+        function onVisibilityChange() {
+            if (leftPage.current) return;
+            if (document.visibilityState === "hidden") {
+                if (recheckOnForeground.current) return;
+                recheckOnForeground.current = true;
+                // A pending identity check can still become authenticated while hidden.
+                if (observedPhone.current !== undefined) {
+                    pageSuspensionCount.current++;
+                    flushSync(() => invalidateAccount("foreground"));
+                }
+            } else if (recheckOnForeground.current) {
+                recheckOnForeground.current = false;
+                setIdentityRevision(value => value + 1);
+            }
+        }
+        function hidePage(event: PageTransitionEvent) {
+            if (!event.persisted) return;
+            leftPage.current = true;
+            recheckOnForeground.current = false;
+            pageSuspensionCount.current++;
+            // Clear private inputs before the browser can save a snapshot for Back or Forward.
+            flushSync(() => invalidateAccount("history"));
+        }
+        function restorePage(event: PageTransitionEvent) {
+            if (!event.persisted) return;
+            leftPage.current = false;
+            recheckOnForeground.current = false;
+            recheckAccount("history");
+        }
+        const unsubscribe = subscribeCustomerIdentityChanges(() => recheckAccount("identity"), {revalidateOnResume: false});
+        document.addEventListener("visibilitychange", onVisibilityChange);
+        window.addEventListener("pagehide", hidePage);
+        window.addEventListener("pageshow", restorePage);
+        return () => {
+            unsubscribe();
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            window.removeEventListener("pagehide", hidePage);
+            window.removeEventListener("pageshow", restorePage);
+        };
+    }, [features?.deliveryCheckout, clearCustomerAddress, forgetAreaRequest]);
+
+    useEffect(() => {
+        if (cartContext.current === activeCartKey) return;
+        cartContext.current = activeCartKey;
+        areaRequest.current?.abort();
+        areaRequest.current = null;
+        lastCapacityCheck.current = null;
+        revision.current++;
+        checkoutAttempt.current = null;
+        queueMicrotask(() => {
+            setPending(false);
+            setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
+            setMessage("Your branch or cart changed. Check delivery availability again.");
+        });
+    }, [activeCartKey]);
+
+    const onIdentity = useCallback(async (session: CustomerSession) => {
+        if (leftPage.current || recheckOnForeground.current || document.visibilityState === "hidden") return;
+        const phone = session.authenticated ? session.phone : undefined;
+        const ownerChanged = observedPhone.current !== null && phone !== observedPhone.current;
+        observeCustomerPhone(phone);
+        setIdentity(session);
+        if (ownerChanged) {
+            identityGeneration.current++;
+            setIdentityChecked(false);
+            setIdentityRevision(value => value + 1);
+        }
+        const contact = verifiedCheckoutContact(session);
+        if (contact) {setCustomerName(contact.name); setCustomerPhone(contact.phone);}
+        const request = ++scopeRevision.current;
+        try {
+            const scope = await deliveryAccountScope(phone);
+            if (!leftPage.current && request === scopeRevision.current) {
+                setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
+            }
+        } catch { /* the checkout request still verifies the current identity */ }
+    }, [observeCustomerPhone]);
+
+    useEffect(() => {
+        if (!features?.deliveryCheckout || leftPage.current) return;
+        if (document.visibilityState === "hidden") {
+            recheckOnForeground.current = true;
+            return;
+        }
+        const controller = new AbortController();
+        const scopeAtStart = scopeRevision.current;
+        const generationAtStart = identityGeneration.current;
+        void apiClient<DeliverySession>("/api/customer/identity/me?includeAddresses=true", {
+            credentials: "include", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+        }).then(async session => {
+            const phone = session.authenticated ? session.phone : undefined;
+            const scope = await deliveryAccountScope(phone);
+            if (controller.signal.aborted || generationAtStart !== identityGeneration.current || recheckOnForeground.current) return;
+            if (scopeAtStart === scopeRevision.current) {
+                observeCustomerPhone(phone);
+                setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
+            }
+            if (!phone || phone !== observedPhone.current) {
+                setAddressBook(null);
+                return;
+            }
+            setAddressBook({owner: phone, addresses: session.addresses ?? []});
+            setSavedAddressError("");
+        }).catch(() => {
+            if (controller.signal.aborted || generationAtStart !== identityGeneration.current || recheckOnForeground.current) return;
+            setAddressBook(null);
+            if (scopeAtStart === scopeRevision.current && observedPhone.current) {
+                clearCustomerAddress();
+                setSavedAddressError("Saved addresses are unavailable. You can enter your address manually.");
+            }
+        }).finally(() => {
+            if (!controller.signal.aborted && generationAtStart === identityGeneration.current && !recheckOnForeground.current) {
+                setIdentityChecked(true);
+                setRecheckingAccount(false);
+            }
+        });
+        return () => controller.abort();
+    }, [features?.deliveryCheckout, identityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress]);
 
     function invalidatePrice() {
         revision.current++;
-        setAccepted(null); setCheckoutMessage(""); idempotencyKey.current = null;
+        setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
+    }
+
+    function chooseSavedAddress(id: number) {
+        if (addressBook?.owner !== observedPhone.current || recheckOnForeground.current) return;
+        const address = savedAddresses.find(item => item.id === id);
+        if (!address) return;
+        invalidateArea();
+        selectedSavedAddress.current = true;
+        setLocality(address.locality);
+        setPostalCode(address.postalCode);
+        setAddressLine(address.addressLine);
+        setPin("");
+        setDevicePoint(null);
+        setLocationState("idle");
+        setMessage("Saved address selected. Confirm the pin and check availability.");
+    }
+
+    function startAreaRequest() {
+        areaRequest.current?.abort();
+        const controller = new AbortController();
+        areaRequest.current = controller;
+        setPending(true);
+        return controller;
+    }
+
+    function finishAreaRequest(controller: AbortController) {
+        if (areaRequest.current !== controller) return;
+        areaRequest.current = null;
+        setPending(false);
+    }
+
+    function matchesCurrentCart(request: CapacityCheckRequest, fingerprint: string) {
+        const currentCart = parseCart(getCartSnapshot());
+        const currentBranch = parseStoredBranch(getStoredBranchSnapshot())?.id;
+        return (!currentBranch || request.branchId === currentBranch) && request.branchId === currentCart.branchId &&
+            !currentCart.meals?.length && fingerprint === createCartFingerprint(currentCart.items);
+    }
+
+    async function loadCapacityQuote(request: CapacityCheckRequest, fingerprint: string, failureMessage: string) {
+        if (!matchesCurrentCart(request, fingerprint)) return;
+        const controller = startAreaRequest();
+        // Save the submitted request before awaiting it so a release can restart even an in-flight
+        // check. Location stays in page memory and is discarded on checkout identity changes.
+        lastCapacityCheck.current = {request, fingerprint};
+        try {
+            const result = await apiClient<Quote>("/api/storefront/delivery/quote", {
+                method: "POST", credentials: "omit", body: JSON.stringify(request),
+                signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+            });
+            if (controller.signal.aborted || !matchesCurrentCart(request, fingerprint)) return;
+            setQuote(result);
+            const {latitude, longitude} = request;
+            if (features?.deliveryCheckout && latitude != null && longitude != null && result.provisionalWindows.length > 0) {
+                setChecked({request: {...request, latitude, longitude}, fingerprint});
+            }
+            setMessage(result.notice);
+        } catch {
+            if (!controller.signal.aborted) setMessage(failureMessage);
+        } finally {
+            finishAreaRequest(controller);
+        }
+    }
+
+    async function refreshAfterClosedReservation(notice: string) {
+        const previous = lastCapacityCheck.current;
+        // A coverage-only request has no rider-capacity result to refresh after release.
+        if (!previous && areaRequest.current) {
+            invalidatePrice();
+            setCheckoutMessage(`${notice} Checking your area.`);
+            return;
+        }
+        invalidateArea();
+        setMessage("");
+        if (!previous || !features?.deliveryCapacity || !matchesCurrentCart(previous.request, previous.fingerprint)) {
+            setCheckoutMessage(`${notice} Check your area to continue.`);
+            return;
+        }
+        setCheckoutMessage(`${notice} Review the delivery price to continue.`);
+        await loadCapacityQuote(previous.request, previous.fingerprint,
+            "Could not refresh delivery availability. Check your area again.");
     }
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (branch?.operational === false) {
+            setMessage("This branch is closed. Choose an open branch before checking delivery.");
+            return;
+        }
+        if (cart.branchId && branch?.id && cart.branchId !== branch.id) {
+            setMessage("Your cart belongs to another branch. Review the cart before checking delivery.");
+            return;
+        }
         if(cart.meals?.length){setMessage("App-exclusive meals currently support pickup only. Keep your meal and choose pickup from the menu.");return;}
         const area = locality.trim();
         if (area.length < 2 || area.length > 120) {
@@ -95,44 +407,51 @@ export default function DeliveryCheckPage() {
                 setMessage("A valid map pin is needed to check a reviewed delivery boundary. Pickup remains available."); return;
             }
         }
-        setPending(true); setMessage(""); invalidateArea();
-        const requestRevision = revision.current;
+        invalidateArea();
+        setMessage("");
+        setDevicePoint(null);
+        const failure = "We could not check your area right now. Pickup is still available; try again later.";
+        if (features.deliveryCapacity && cart.branchId && cart.items.length && serviceDate) {
+            const request = {branchId: cart.branchId, locality: area, postalCode, serviceDate,
+                latitude: features.deliveryAddressBoundaries ? point?.latitude ?? null : null,
+                longitude: features.deliveryAddressBoundaries ? point?.longitude ?? null : null,
+                items: cart.items.map(item => ({productId: item.product.id,
+                    quantity: item.product.saleMode === "WEIGHT" ? null : item.quantity,
+                    weightGrams: item.product.saleMode === "WEIGHT" ? item.weightGrams : null}))};
+            await loadCapacityQuote(request, createCartFingerprint(cart.items), failure);
+            return;
+        }
+        const controller = startAreaRequest();
         try {
-            if (features.deliveryCapacity && cart.branchId && cart.items.length && serviceDate) {
-                const request = {branchId: cart.branchId, locality: area,
-                        postalCode, serviceDate, latitude: features.deliveryAddressBoundaries ? point?.latitude : null,
-                        longitude: features.deliveryAddressBoundaries ? point?.longitude : null,
-                        items: cart.items.map(item => ({productId: item.product.id,
-                            quantity: item.product.saleMode === "WEIGHT" ? null : item.quantity,
-                            weightGrams: item.product.saleMode === "WEIGHT" ? item.weightGrams : null}))};
-                const result = await apiClient<Quote>("/api/storefront/delivery/quote", {
-                    method: "POST", body: JSON.stringify(request),
-                    signal: AbortSignal.timeout(8000)
-                });
-                if (revision.current !== requestRevision) return;
-                setQuote(result);
-                if (features.deliveryCheckout && point && result.provisionalWindows.length > 0) {
-                    setChecked({request: {...request, latitude: point.latitude, longitude: point.longitude},
-                        fingerprint: createCartFingerprint(cart.items)});
-                }
-                setMessage(result.notice);
-            } else {
-                const result = await apiClient<Coverage>(`/api/storefront/delivery/coverage?locality=${encodeURIComponent(area)}&postalCode=${encodeURIComponent(postalCode)}`,
-                    {signal: AbortSignal.timeout(8000)});
-                if (revision.current !== requestRevision) return;
-                setMessage(result.configuredAreas.length
-                    ? "This area has a configured branch. Add items and choose an IST date to preview rider windows. Delivery is not confirmed."
-                    : result.notice);
-            }
-        } catch {if (revision.current === requestRevision)
-            setMessage("We could not check your area right now. Pickup is still available; try again later.");}
-        finally {setPending(false); setDevicePoint(null);}
+            const result = await apiClient<Coverage>(`/api/storefront/delivery/coverage?locality=${encodeURIComponent(area)}&postalCode=${encodeURIComponent(postalCode)}`,
+                {credentials: "omit", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
+            if (controller.signal.aborted) return;
+            setMessage(result.configuredAreas.length
+                ? "This area has a configured branch. Add items and choose an IST date to preview rider windows. Delivery is not confirmed."
+                : result.notice);
+        } catch {
+            if (!controller.signal.aborted) setMessage(failure);
+        } finally {
+            finishAreaRequest(controller);
+        }
+    }
+
+    function startCheckoutAction() {
+        checkoutBusy.current = true;
+        setCheckoutPending(true);
+    }
+
+    function finishCheckoutAction() {
+        checkoutBusy.current = false;
+        setCheckoutPending(false);
     }
 
     async function reviewPrice(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault(); setCheckoutMessage(""); setAccepted(null);
+        event.preventDefault();
+        if (checkoutBusy.current) return;
+        setCheckoutMessage(""); setAccepted(null);
         if (!features?.deliveryCheckout || !checked || !selectedWindowId ||
-            checked.request.branchId !== cart.branchId || checked.fingerprint !== createCartFingerprint(cart.items)) {
+            checked.request.branchId !== cart.branchId || (branch && checked.request.branchId !== branch.id) || checked.fingerprint !== createCartFingerprint(cart.items)) {
             setCheckoutMessage("Your cart or delivery check changed. Check your area again."); return;
         }
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before continuing. Your cart is saved.");return;}
@@ -144,41 +463,151 @@ export default function DeliveryCheckPage() {
         const draft: DeliveryOrderDraft = {quote: checked.request, windowId: selectedWindowId,
             addressLine: addressLine.trim(), customerName: customerName.trim(), customerPhone: phone};
         const requestRevision = revision.current;
-        setCheckoutPending(true);
+        startCheckoutAction();
         try {
             const price = await previewDeliveryPrice(draft);
             if (revision.current !== requestRevision ||
+                checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
-            idempotencyKey.current = null;
+            checkoutAttempt.current = null;
         } catch (error) {
             if (revision.current === requestRevision)
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not prepare a delivery price. Try again.");
-        } finally {setCheckoutPending(false);}
+        } finally {finishCheckoutAction();}
+    }
+
+    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt) {
+        const pending = order.orderStatus === "PENDING_PAYMENT";
+        const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
+        const paymentNeedsFollowUp = order.paymentStatus != null && order.paymentStatus !== "FAILED" && order.paymentStatus !== "EXPIRED";
+        const closed = order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired);
+        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+        checkoutAttempt.current = null;
+        setRecovery(null);
+        if (closed && !paymentNeedsFollowUp) {
+            void refreshAfterClosedReservation("That delivery reservation is closed.");
+            return;
+        }
+        addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
+        if (!pending) {
+            router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
+            return;
+        }
+        savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
+            branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
+            totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
+            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint});
+        router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
+    }
+
+    async function resolvePreviousReservation(action: "recover" | "retire") {
+        if (!recovery || checkoutBusy.current || !identityChecked) return;
+        const attempt = recovery;
+        const accountGeneration = identityGeneration.current;
+        const identityAtStart = observedPhone.current;
+        startCheckoutAction();
+        setRecoveryMessage("");
+        function current() {
+            return !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
+        }
+        try {
+            if (action === "retire") {
+                await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey, attempt.proof);
+                clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
+                setRecovery(saved => saved?.idempotencyKey === attempt.idempotencyKey ? null : saved);
+                if (!current()) return;
+                setVerificationAttemptKey(null);
+                await refreshAfterClosedReservation("Previous delivery attempt released.");
+                return;
+            }
+            const order = await recoverDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
+            if (!current()) return;
+            setVerificationAttemptKey(null);
+            if (order) openReservation(order, attempt);
+            else setRecoveryMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
+        } catch (error) {
+            if (!current()) return;
+            if (error instanceof ApiError && error.status === 410) {
+                clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                checkoutAttempt.current = null;
+                setRecovery(null);
+                setVerificationAttemptKey(null);
+                await refreshAfterClosedReservation("That delivery reservation is closed.");
+            } else if (error instanceof ApiError && [401, 403].includes(error.status)) {
+                setVerificationAttemptKey(attempt.idempotencyKey);
+                setRecoveryMessage("Verify the original phone number to recover your delivery reservation.");
+            } else {
+                setRecoveryMessage(action === "retire" && error instanceof ApiError && error.status === 409
+                    ? "The previous reservation could not be released. Check its order and payment before starting another."
+                    : "Could not check the previous delivery reservation. Please try again.");
+            }
+        } finally {finishCheckoutAction();}
     }
 
     async function placeOrder() {
-        if (!features?.deliveryCheckout || !accepted || checkoutPending) return;
+        if (!features?.deliveryCheckout || !accepted || checkoutBusy.current) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
-        if (accepted.draft.quote.branchId !== cart.branchId ||
-            accepted.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items) ||
-            (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !idempotencyKey.current)) {
+        const submitted = accepted;
+        const branchAtSubmission = parseStoredBranch(getStoredBranchSnapshot())?.id;
+        const cartAtSubmission = parseCart(getCartSnapshot());
+        if (submitted.draft.quote.branchId !== cartAtSubmission.branchId ||
+            (branchAtSubmission && submitted.draft.quote.branchId !== branchAtSubmission) ||
+            submitted.fingerprint !== createCartFingerprint(cartAtSubmission.items) ||
+            (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !checkoutAttempt.current)) {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
         }
-        setCheckoutPending(true); setCheckoutMessage("");
-        if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID();
+        const requestRevision = revision.current;
+        const pageSuspensionCountAtSubmission = pageSuspensionCount.current;
+        function stillCurrent() {
+            const liveCart = parseCart(getCartSnapshot());
+            return !leftPage.current && revision.current === requestRevision
+                && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
+                && liveCart.branchId === submitted.draft.quote.branchId
+                && createCartFingerprint(liveCart.items) === submitted.fingerprint;
+        }
+        startCheckoutAction(); setCheckoutMessage("");
         try {
-            const order = await createDeliveryOrder({...accepted.draft,
-                acceptedQuoteToken: accepted.quote.token}, idempotencyKey.current);
-            addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
-            savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
-                branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
-                totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-                createdAt: order.createdAt, cartFingerprint: accepted.fingerprint});
-            router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
+            const [draftDigest, accountScope] = await Promise.all([
+                deliveryDraftDigest(submitted.draft), deliveryAccountScope(identity?.authenticated ? identity.phone : undefined)
+            ]);
+            if (!stillCurrent()) return;
+            const saved = readDeliveryCheckoutAttempt(accountScope)
+                ?? (checkoutAttempt.current?.accountScope === accountScope ? checkoutAttempt.current : null)
+                ?? (recovery?.accountScope === accountScope ? recovery : null);
+            if (saved && saved.draftDigest !== draftDigest) {
+                setRecovery(saved);
+                setCheckoutMessage("Check or release the previous delivery reservation before changing these details.");
+                return;
+            }
+            const issued = submitted.quote.attempt;
+            if (!saved && !issued) {
+                setAccepted(null);
+                setCheckoutMessage("Review the delivery price again to start a new reservation.");
+                return;
+            }
+            const attempt = saved ?? {...issued!, accountScope,
+                cartFingerprint: submitted.fingerprint, draftDigest};
+            setRecovery(attempt);
+            checkoutAttempt.current = attempt;
+            saveDeliveryCheckoutAttempt(attempt);
+            const order = await createDeliveryOrder({...submitted.draft,
+                acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey, attemptProof: attempt.proof},
+                attempt.idempotencyKey);
+            if (!stillCurrent()) {
+                if ((leftPage.current || pageSuspensionCount.current !== pageSuspensionCountAtSubmission) &&
+                    readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
+                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
+                return;
+            }
+            openReservation(order, attempt);
         } catch (error) {
-            setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
-        } finally {setCheckoutPending(false);}
+            if (stillCurrent()) {
+                setRecovery(checkoutAttempt.current);
+                setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
+            }
+        } finally {finishCheckoutAction();}
     }
 
     function useLocation() {
@@ -186,27 +615,53 @@ export default function DeliveryCheckPage() {
             setLocationState("unavailable");
             return;
         }
+        const locationRevision = revision.current;
         setLocationState("locating");
         navigator.geolocation.getCurrentPosition(
             position => {
-                // Keep coordinates only in this page's memory until the next explicit
-                // boundary check; never persist them in a cart, URL or analytics.
+                if (revision.current !== locationRevision) {
+                    setLocationState(state => state === "locating" ? "idle" : state);
+                    return;
+                }
+                // Coordinates stay in this page's memory for the boundary check and any availability refresh.
                 if (features?.deliveryAddressBoundaries) setDevicePoint({
                     latitude: position.coords.latitude, longitude: position.coords.longitude});
                 invalidateArea();
                 setLocationState("received");
             },
-            () => setLocationState("unavailable"),
+            () => setLocationState(state => state !== "locating" ? state
+                : revision.current === locationRevision ? "unavailable" : "idle"),
             {enableHighAccuracy: false, timeout: 8000, maximumAge: 0}
         );
     }
 
+    const showCheckout = !!(!recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
+
     return <AppShell showSocialPopup={false}>
-        <main className={styles.page}>
+        <div className={styles.page}>
             <div className={styles.frame}>
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
                 <p className={styles.eyebrow}>Gokul Sweets / Delivery</p>
                 <h1>Your favourites, <em>closer to you.</em></h1>
+                {features?.deliveryCheckout && recovery && (
+                    <section className={styles.card} aria-label="Previous delivery reservation">
+                        <div className={styles.actions}>
+                            <button type="button" className={styles.action} disabled={checkoutPending || !identityChecked}
+                                onClick={() => void resolvePreviousReservation("recover")}>
+                                <T text="Check previous delivery reservation" />
+                            </button>
+                            <button type="button" className={styles.outline} disabled={checkoutPending || !identityChecked}
+                                onClick={() => void resolvePreviousReservation("retire")}>
+                                <T text="Release previous delivery reservation" />
+                            </button>
+                        </div>
+                        {recoveryMessage && <p role="alert" className={styles.result}>{recoveryMessage}</p>}
+                        {recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision}
+                            mode="checkout" onSessionChange={onIdentity} />}
+                    </section>
+                )}
+                {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
+
                 <p className={styles.intro}>Tell us your area to prepare a delivery check. Pickup is still available at your selected branch.</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
                     <p>{error ?? "Checking storefront settings..."}</p>
@@ -215,11 +670,20 @@ export default function DeliveryCheckPage() {
                     <h2>Delivery checks are coming soon</h2>
                     <p>You can browse the menu and order for pickup today.</p>
                     <Link href="/menu">Explore the menu &rarr;</Link>
-                </div> : <div className={styles.grid}>
+                </div> : recheckingAccount ? <p role="status" className={styles.result}>Checking your customer session...</p>
+                    : <div className={styles.grid}>
                     <section className={styles.card} aria-labelledby="manual-location">
                         <span className={styles.step}>01 / YOUR AREA</span>
                         <h2 id="manual-location">Enter your locality</h2>
                         <p>Location access is optional. You can enter your area even if you decline it.</p>
+                        {savedAddresses.length > 0 && <>
+                            <label htmlFor="delivery-saved-address">Use a saved address</label>
+                            <select id="delivery-saved-address" value="" onChange={event => chooseSavedAddress(Number(event.target.value))}>
+                                <option value="">Choose an address</option>
+                                {savedAddresses.map(address => <option value={address.id} key={address.id}>{address.label} · {address.locality}</option>)}
+                            </select>
+                        </>}
+                        {savedAddressError && <p role="status">{savedAddressError} <button type="button" className={styles.outline} onClick={() => setAddressRetry(value => value + 1)}>Retry saved addresses</button></p>}
                         <form onSubmit={submit}>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
                             <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality}
@@ -236,14 +700,20 @@ export default function DeliveryCheckPage() {
                                 <p className={styles.hint}>Checking {cart.items.length} item(s) from your current branch. A result does not reserve a rider.</p></>}
                             <label htmlFor="delivery-pin">{features.deliveryAddressBoundaries ? "Map pin coordinates (latitude, longitude)" : "Map pin or landmark (optional)"}</label>
                             <input id="delivery-pin" name="pin" value={pin} maxLength={160}
-                                   onChange={event => {setPin(event.target.value); invalidateArea();}}
+                                   onChange={event => {setPin(event.target.value); setDevicePoint(null); setLocationState("idle"); invalidateArea();}}
                                    placeholder={features.deliveryAddressBoundaries ? "e.g. 26.85, 80.94" : "Paste a map link or enter a landmark"} />
                             <p className={styles.hint}>{features.deliveryAddressBoundaries
-                                ? "Your pin is sent once to check a reviewed boundary, without saving it. You may use device location instead."
+                                ? "We use your pin to check delivery boundaries and may reuse it to refresh availability during this visit. We keep it in this page’s memory until you change accounts or leave. You may use device location instead."
                                 : "The optional map pin or landmark stays on this page. When available, locality and PIN go to the server for a provisional check."}</p>
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
+                        {!!quote?.unavailableProductIds?.length && <div className={styles.notice}>
+                            <strong><T text="Unavailable for delivery"/></strong>
+                            <ul>{cart.items.filter(item => quote.unavailableProductIds?.includes(item.product.id))
+                                .map(item => <li key={item.product.id}>{item.product.name}</li>)}</ul>
+                            <Link href="/cart"><T text="Review cart"/></Link>
+                        </div>}
                         {quote && quote.provisionalWindows.length > 0 && <div className={styles.result}>
                             <strong>Configured rider windows (IST)</strong>
                             <ul>{quote.provisionalWindows.map(window => <li key={window.id}>
@@ -255,24 +725,25 @@ export default function DeliveryCheckPage() {
                     <aside className={styles.card} aria-labelledby="device-location">
                         <span className={styles.step}>02 / OPTIONAL</span>
                         <h2 id="device-location">Use my location</h2>
-                        <p>Your browser asks only when you choose this option. Your coordinates are sent for a one-time boundary check and stay in this page&apos;s memory.</p>
+                        <p>Your browser asks only when you choose this option. We may reuse your location to refresh delivery availability during this visit.</p>
                         <button type="button" className={styles.outline} disabled={locationState === "locating"} onClick={useLocation}>
                             {locationState === "locating" ? "Finding location..." : "Use my location"}
                         </button>
                         {locationState === "received" && <p role="status" className={styles.result}>{features.deliveryAddressBoundaries
-                            ? "Location ready in this page for one boundary check. Enter your locality and PIN above, then check your area."
-                            : "Location received for this one-time check. Enter your locality above while delivery zones are being prepared."}</p>}
+                            ? "Location ready. Enter your locality and PIN above, then check your area."
+                            : "Location received. Enter your locality above while delivery zones are being prepared."}</p>}
                         {locationState === "unavailable" && <p role="status" className={styles.result}>Location is unavailable or permission was declined. Enter your locality above instead.</p>}
                         <div className={styles.notice}><strong>{features.deliveryCheckout ? "Availability is checked at confirmation." : "Delivery is not confirmed yet."}</strong>
                             <p>{features.deliveryCheckout ? "Review the live price and window before placing an order. Pickup ordering remains available."
                                 : "We'll confirm supported areas and a fulfilment branch when delivery opens. Pickup ordering is unaffected."}</p></div>
                     </aside>
-                    {features.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0 &&
+                    {showCheckout && quote &&
                         <section className={`${styles.card} ${styles.checkout}`} aria-labelledby="delivery-checkout">
                             <span className={styles.step}>03 / DELIVERY CHECKOUT</span>
                             <h2 id="delivery-checkout">Choose a window, then review the price.</h2>
                             <p>Rider windows remain provisional until your order is created. All times are IST.</p>
-                            <CustomerIdentityPanel mode="checkout" onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />
+                            {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
+                                onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
                             <form onSubmit={reviewPrice}>
                                 <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>
@@ -319,6 +790,6 @@ export default function DeliveryCheckPage() {
                         </section>}
                 </div>}
             </div>
-        </main>
+        </div>
     </AppShell>;
 }

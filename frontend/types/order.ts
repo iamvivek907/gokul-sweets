@@ -118,7 +118,10 @@ export interface OrderResponse {
 }
 
 
+export type BranchAcceptanceStatus = "PENDING" | "ACCEPTED" | "DECLINED" | "TIMED_OUT" | "CANCELLED";
+
 export interface CustomerOrderResponse {
+    branchAcceptanceStatus?: BranchAcceptanceStatus | null;
     branchId?: number;
     pickupSlotId?: number | null;
     loyaltyDiscount?: number;
@@ -171,6 +174,7 @@ export interface CustomerOrderResponse {
  * the customer opens one order.
  */
 export interface CustomerOrderSummaryResponse {
+    branchAcceptanceStatus?: BranchAcceptanceStatus | null;
     reviewRating?: number | null;
     orderNumber: string;
     customerOrderNumber?: number | null;

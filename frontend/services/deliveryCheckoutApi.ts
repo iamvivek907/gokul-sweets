@@ -1,5 +1,7 @@
 import {apiClient} from "@/services/apiClient";
-import type {CreateOrderItemRequest} from "@/types/order";
+import type {CreateOrderItemRequest, OrderStatus} from "@/types/order";
+
+import type {PaymentStatus} from "@/types/payment";
 
 export interface DeliveryCartCheck {
     branchId: number;
@@ -18,6 +20,8 @@ export interface DeliveryOrderDraft {
     customerPhone: string;
     addressLine: string;
     acceptedQuoteToken?: string;
+    reservationReleaseKey?: string;
+    attemptProof?: string;
 }
 
 export interface DeliveryAcceptedQuote {
@@ -37,6 +41,7 @@ export interface DeliveryAcceptedQuote {
     currency: string;
     expiresAt: string;
     token: string;
+    attempt?: {idempotencyKey: string; releaseKey: string; proof: string};
 }
 
 export interface CreatedDeliveryOrder {
@@ -44,9 +49,11 @@ export interface CreatedDeliveryOrder {
     orderNumber: string;
     branchId: number;
     windowId: number;
-    orderStatus: "PENDING_PAYMENT";
+    orderStatus: OrderStatus;
     totalAmount: number;
     reservationExpiresAt: string;
+    reservationExpired?: boolean;
+    paymentStatus?: PaymentStatus | null;
     createdAt: string;
 }
 
@@ -60,5 +67,26 @@ export function createDeliveryOrder(request: DeliveryOrderDraft, idempotencyKey:
     return apiClient<CreatedDeliveryOrder>("/api/storefront/delivery/orders", {
         method: "POST", headers: {"Idempotency-Key": idempotencyKey},
         body: JSON.stringify(request), credentials: "include"
+    });
+}
+
+export function abandonDeliveryOrder(orderNumber: string, reservationReleaseKey: string): Promise<void> {
+    return apiClient<void>(`/api/storefront/delivery/orders/${encodeURIComponent(orderNumber)}/abandon`, {
+        method: "POST", body: JSON.stringify({reservationReleaseKey}), credentials: "omit",
+        keepalive: true, signal: AbortSignal.timeout(5000)
+    });
+}
+
+export function recoverDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string): Promise<CreatedDeliveryOrder | undefined> {
+    return apiClient<CreatedDeliveryOrder | undefined>("/api/storefront/delivery/orders/recover", {
+        method: "POST", headers: {"Idempotency-Key": idempotencyKey},
+        body: JSON.stringify({reservationReleaseKey}), credentials: "include", signal: AbortSignal.timeout(8000)
+    });
+}
+
+export function retireDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string, attemptProof: string): Promise<void> {
+    return apiClient<void>("/api/storefront/delivery/orders/retire", {
+        method: "POST", headers: {"Idempotency-Key": idempotencyKey},
+        body: JSON.stringify({reservationReleaseKey, attemptProof}), credentials: "include", signal: AbortSignal.timeout(8000)
     });
 }

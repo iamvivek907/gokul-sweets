@@ -31,6 +31,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -187,7 +188,8 @@ public class CustomerIdentityController {
     }
 
     /**
-     * Handles {@code GET /api/customer/identity/me} for customer identity.
+     * Reads the current identity. Checkout can request saved addresses in the same verified
+     * response so it does not have to combine data from different sessions.
      *
      * @param request the request supplied to this method
      * @return the {@code ResponseEntity<Map<String, Object>>} result
@@ -214,18 +216,15 @@ public class CustomerIdentityController {
                     subjects.profile(environment, subject.get())
                             .orElseThrow(
                                     () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
-            return ResponseEntity.ok()
-                    .cacheControl(CacheControl.noStore())
-                    .body(
-                            profile.name() == null
-                                    ? Map.of("authenticated", true, "phone", profile.phone())
-                                    : Map.of(
-                                            "authenticated",
-                                            true,
-                                            "phone",
-                                            profile.phone(),
-                                            "name",
-                                            profile.name()));
+            Map<String, Object> identity = new HashMap<>();
+            identity.put("authenticated", true);
+            identity.put("phone", profile.phone());
+            if (profile.name() != null) identity.put("name", profile.name());
+            if (features.isCustomerAccountHub()
+                    && Boolean.parseBoolean(request.getParameter("includeAddresses"))) {
+                identity.put("addresses", accountHub.addresses(environment.name(), subject.get()));
+            }
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(identity);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

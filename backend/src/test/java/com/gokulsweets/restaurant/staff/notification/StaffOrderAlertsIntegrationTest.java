@@ -183,6 +183,39 @@ VALUES (?, ?, ?, 'Test', '9876543210', 'NORMAL', 'CONFIRMED', CURRENT_TIMESTAMP)
     }
 
     @Test
+    void preparationReminderIsGeneratedOnlyAfterBranchAcceptance() {
+        jdbc.update(
+                """
+INSERT INTO paid_order_acceptance
+    (order_id,branch_id,opened_at,deadline,next_action_at,duty_lead_id,backup_id,manager_id)
+VALUES (?,?,now(),now()+interval '3 minutes',now()+interval '1 minute',?,?,?)
+""",
+                order,
+                branch,
+                staff,
+                staff,
+                staff);
+        doReturn(LocalDateTime.of(2026, 10, 1, 17, 5)).when(alerts).now();
+
+        alerts.generateReminders();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT kind FROM staff_order_alerts WHERE order_id=? AND kind LIKE"
+                                        + " 'PREPARATION_%'",
+                                String.class, order))
+                .isEmpty();
+
+        jdbc.update("UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE order_id=?", order);
+        alerts.generateReminders();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT kind FROM staff_order_alerts WHERE order_id=? AND kind LIKE"
+                                        + " 'PREPARATION_%'",
+                                String.class, order))
+                .containsExactly("PREPARATION_DUE");
+    }
+
+    @Test
     void occasionRequestsUseScopedDeduplicatedStaffInboxAndPushTargets() throws Exception {
         jdbc.update(
                 "INSERT INTO role_permissions(role_id,permission_id) SELECT ?,id FROM permissions"

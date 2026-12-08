@@ -58,6 +58,7 @@ import java.util.List;
  * @param rebateDiscountAmount the rebate discount amount
  * @param branchId the branch id
  * @param pickupSlotId the pickup slot id
+ * @param branchAcceptanceStatus branch decision for enrolled paid orders, or null for legacy orders
  */
 public record CustomerOrderResponse(
         String orderNumber,
@@ -103,4 +104,5 @@ public record CustomerOrderResponse(
         String loyaltyRewardCode,
         BigDecimal rebateDiscountAmount,
         Long branchId,
-        Long pickupSlotId) {}
+        Long pickupSlotId,
+        String branchAcceptanceStatus) {}
