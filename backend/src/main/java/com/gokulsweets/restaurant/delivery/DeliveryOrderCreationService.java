@@ -97,7 +97,7 @@ public class DeliveryOrderCreationService {
                 if (existing.getFulfillmentType() != FulfillmentType.DELIVERY)
                     throw new IllegalStateException(
                             "This idempotency key belongs to a pickup order.");
-                ownership.requireCheckoutReplay(existing.getId(), identityToken);
+                ownership.requireDeliveryRecovery(existing.getId(), identityToken);
                 return response(existing);
             }
             var prepared = preparation.prepare(request.quote(), request.windowId());

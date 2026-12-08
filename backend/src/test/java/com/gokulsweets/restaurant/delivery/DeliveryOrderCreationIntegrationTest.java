@@ -223,6 +223,13 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         assertThat(retry.reservationExpired()).isFalse();
         assertThat(service.recover(attemptKey, releaseKey, null)).contains(first);
         assertThat(service.recover(attemptKey, UUID.randomUUID(), null)).isEmpty();
+        doThrow(new org.springframework.security.access.AccessDeniedException("Different account"))
+                .when(ownership)
+                .requireDeliveryRecovery(first.id(), "other-session");
+        assertThatThrownBy(() -> service.recover(attemptKey, releaseKey, "other-session"))
+                .hasMessageContaining("Different account");
+        assertThatThrownBy(() -> service.create(request, idempotencyKey, "other-session"))
+                .hasMessageContaining("Different account");
         assertThat(service.recover(UUID.randomUUID(), releaseKey, null)).isEmpty();
         assertThat(first.totalAmount()).isEqualByComparingTo(new BigDecimal("100.00"));
         assertThat(first.id()).isPositive();
