@@ -54,6 +54,12 @@ try {
     let testReloadRecovery = false;
     let recoveryLookups = 0;
     let retireCalls = 0;
+    let heldAreaQuote;
+    function delayNextAreaQuote() {
+        let finish;
+        heldAreaQuote = new Promise(resolve => {finish = resolve;});
+        return finish;
+    }
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
@@ -116,6 +122,12 @@ try {
             json = decision();
         } else if (path === "/api/storefront/delivery/quote") {
             quotes++;
+            if (heldAreaQuote) {
+                const gate = heldAreaQuote;
+                heldAreaQuote = undefined;
+                await gate;
+                return route.fulfill({headers, json: {provisionalWindows: [], orderable: false, notice: "Stale area response"}});
+            }
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
             assert.equal(request.postDataJSON().latitude, 26.85);
@@ -236,7 +248,7 @@ try {
     ]);
     customerSignedIn = false;
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
-    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "");
+    await page.waitForFunction(() => document.querySelector("#delivery-pin")?.value === "");
     const finished = page.waitForResponse(response => new URL(response.url()).pathname === "/api/storefront/delivery/orders"
         && response.request().method() === "POST");
     const abandonedResponse = page.waitForResponse(response => new URL(response.url()).pathname
@@ -245,10 +257,11 @@ try {
     releaseReservation();
     await (await finished).finished();
     assert.equal((await abandonedResponse).status(), 204);
-    await review.waitFor();
+    assert.equal(await review.count(), 0);
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
     assert.equal(reservationCount, 0);
     assert.equal(abandoned, 1);
-    assert.equal(await review.isDisabled(), true);
     assert.match(page.url(), /\/delivery\/check/);
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
     assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /STALE-DELIVERY-ORDER/);
@@ -256,20 +269,29 @@ try {
     customerSignedIn = true;
     testExpiredRetry = true;
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
-    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-pin").fill("26.85,80.94");
     allWindowsHeld = true;
     const checkArea = page.getByRole("button", {name: "Check area"});
     const noWindows = page.getByText("No delivery windows are currently available.", {exact: true});
     await checkArea.click();
     await noWindows.waitFor();
+    const finishReleasedAreaQuote = delayNextAreaQuote();
+    const startedAreaCheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote" && request.method() === "POST");
+    await checkArea.click();
+    await startedAreaCheck;
     const quotesBeforeRelease = quotes;
     const releasePrevious = page.getByRole("button", {name: "Release previous delivery reservation"});
     await releasePrevious.click();
     await page.getByText("Previous delivery attempt released. Review the delivery price to continue.", {exact: true}).waitFor();
     await review.and(page.locator("button:enabled")).waitFor();
+    finishReleasedAreaQuote();
     assert.equal(retireCalls, 1);
     assert.equal(quotes, quotesBeforeRelease + 1);
     await noWindows.waitFor({state: "hidden"});
+    assert.equal(await page.getByText("Stale area response", {exact: true}).count(), 0);
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
     await page.locator('input[name="delivery-window"]').check();
     await review.click();
     const reserve = page.getByRole("button", {name: "Confirm delivery and continue to payment"});
@@ -283,7 +305,7 @@ try {
     await address.fill("House 20 Main Road");
     await review.click();
     await reserve.click();
-    await page.getByText("That delivery reservation is closed. Review the delivery price to reserve again.").waitFor();
+    await page.getByText("That delivery reservation is closed. Review the delivery price to continue.").waitFor();
     await review.and(page.locator("button:enabled")).waitFor();
     assert.match(page.url(), /\/delivery\/check/);
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
@@ -305,6 +327,11 @@ try {
     const previousReservation = page.getByRole("region", {name: "Previous delivery reservation"});
     await previousReservation.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
 
+    const finishOldAccountQuote = delayNextAreaQuote();
+    const oldAccountQuoteStarted = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote" && request.method() === "POST");
+    await checkArea.click();
+    await oldAccountQuoteStarted;
+    const quotesBeforeSwitch = quotes;
     const otherAccount = page.waitForResponse(response =>
         new URL(response.url()).pathname === "/api/customer/identity/me"
         && response.request().method() === "GET");
@@ -312,7 +339,20 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await (await otherAccount).finished();
     await recover.waitFor({state: "hidden"});
+    await checkArea.and(page.locator("button:enabled")).waitFor();
+    finishOldAccountQuote();
+    assert.equal(quotes, quotesBeforeSwitch);
+    assert.equal(await review.count(), 0);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
+    assert.equal(await page.getByText("Stale area response", {exact: true}).count(), 0);
+    const persisted = await page.evaluate(() => [JSON.stringify(localStorage), JSON.stringify(sessionStorage)]);
+    for (const storage of persisted) assert.doesNotMatch(storage, /26\.85|80\.94|House 20 Main Road/);
     allWindowsHeld = false;
+    await page.locator("#delivery-locality").fill("Other account area");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-pin").fill("26.85,80.94");
     await checkArea.click();
     await review.and(page.locator("button:enabled")).waitFor();
     await page.waitForFunction(() => document.querySelector("#delivery-phone")?.value.includes("9000000001"));
