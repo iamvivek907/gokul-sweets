@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// Read-only acceptance queue for the branch assigned to a DEV staff credential.
+@MainActor
 struct StaffQueueView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var credential = ""
     @State private var queue: StaffQueue?
-    @State private var status = "Enter a credential issued from the staff portal."
+    private static let credentialPrompt = "Enter a credential issued from the staff portal."
+    @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
 
     var body: some View {
@@ -13,7 +15,10 @@ struct StaffQueueView: View {
             if scenePhase == .active {
                 List {
                     Section("Device access") {
-                        SecureField("Staff device credential", text: $credential)
+                        SecureField(
+                            "Staff device credential",
+                            text: Binding(get: { credential }, set: updateCredential)
+                        )
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         Button("Load branch queue", action: loadQueue)
@@ -47,33 +52,44 @@ struct StaffQueueView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
-                request?.cancel()
-                request = nil
+                resetQueue()
                 credential = ""
-                queue = nil
-                status = "Enter a credential issued from the staff portal."
             }
         }
     }
 
+    private func updateCredential(_ value: String) {
+        guard value != credential else { return }
+        resetQueue()
+        credential = value
+    }
+
+    private func resetQueue() {
+        request?.cancel()
+        request = nil
+        queue = nil
+        status = Self.credentialPrompt
+    }
+
     private func loadQueue() {
-        let token = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        resetQueue()
+        let enteredCredential = credential
+        let token = enteredCredential.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
             status = "Enter a valid staff device credential."
             return
         }
-        queue = nil
         status = "Checking your assigned branch…"
         request = Task {
             do {
                 let result = try await StaffQueue.load(token: token)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, credential == enteredCredential else { return }
                 queue = result
                 status = result.orders.isEmpty
                     ? "No paid orders in the queue for branch \(result.branchId)."
                     : "\(result.orders.count) orders"
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, credential == enteredCredential else { return }
                 status = (error as? StaffQueue.Unavailable)?.message
                     ?? "Could not refresh the queue. Check your connection and retry."
             }

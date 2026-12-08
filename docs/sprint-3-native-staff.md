@@ -12,6 +12,6 @@ The first GET-17 slice connects the Android and iOS Staff DEV apps to the existi
 
 ## Verification
 
-Compare the same DEV branch on the staff web desk and each native client. Use two seeded branches to confirm that the native client can see only its assigned branch. Revoke the device and verify that another queue read is denied. Confirm an empty queue, no network, and a disabled DEV rollout setting each receive an explicit message.
+Compare the same DEV branch on the staff web desk and each native client. Use two seeded branches to confirm that the native client can see only its assigned branch. Revoke the device and verify that another queue read is denied. Confirm an empty queue, no network, and a disabled DEV rollout setting each receive an explicit message. With a slow queue response, change or clear the credential and verify the old branch never reappears. Background the app during a load, return, and verify a fresh load can start immediately.
 
 Real device rehearsal, mobile decisions and recovery of uncertain actions are pending. The remaining Sprint 3 scope covers native alert delivery and health (GET-18), the counter runbook and rehearsal (GET-19), checkout and payment recovery (GET-22), client update safety (GET-26), and rider identity and shift management (GET-28).

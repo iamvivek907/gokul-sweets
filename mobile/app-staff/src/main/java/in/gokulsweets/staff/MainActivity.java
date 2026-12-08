@@ -2,7 +2,9 @@ package in.gokulsweets.staff;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -36,12 +38,14 @@ public final class MainActivity extends Activity {
     private static final DateTimeFormatter BUSINESS_TIME =
             DateTimeFormatter.ofPattern("d MMM, h:mm a 'IST'", Locale.ENGLISH)
                     .withZone(ZoneId.of("Asia/Kolkata"));
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static final String CREDENTIAL_PROMPT = "Enter a credential issued from the staff portal.";
+    // A new read must be able to start while a cancelled connection unwinds.
+    private final ExecutorService worker = Executors.newCachedThreadPool();
     private EditText credential;
     private Button refresh;
     private TextView status;
     private LinearLayout rows;
-    private int requestVersion;
+    private QueueRequest activeRequest;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -82,32 +86,45 @@ public final class MainActivity extends Activity {
         content.addView(refresh);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText("Enter a credential issued from the staff portal.");
+        status.setText(CREDENTIAL_PROMPT);
         content.addView(status);
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         content.addView(rows);
+
+        credential.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable text) {
+                resetQueue();
+            }
+        });
 
         scroll.addView(content);
         setContentView(scroll);
     }
 
     private void loadQueue() {
+        resetQueue();
         String token = credential.getText().toString().trim();
         if (!token.matches("[A-Za-z0-9_-]{43}")) {
             status.setText("Enter a valid staff device credential.");
             return;
         }
-        int version = ++requestVersion;
-        rows.removeAllViews();
+        QueueRequest request = new QueueRequest();
+        activeRequest = request;
         refresh.setEnabled(false);
-        credential.setEnabled(false);
         status.setText("Checking your assigned branch…");
-        worker.execute(() -> {
+        request.setTask(worker.submit(() -> {
             JSONObject result = null;
             String failure = "Could not refresh the queue. Check your connection and retry.";
             try {
-                result = fetchQueue(token);
+                result = fetchQueue(token, request);
             } catch (QueueUnavailable error) {
                 failure = error.getMessage();
             } catch (IOException | JSONException ignored) {
@@ -116,28 +133,30 @@ public final class MainActivity extends Activity {
             JSONObject queue = result;
             String message = failure;
             runOnUiThread(() -> {
-                if (version != requestVersion || isDestroyed()) return;
+                if (request != activeRequest || isDestroyed()) return;
+                activeRequest = null;
                 refresh.setEnabled(true);
-                credential.setEnabled(true);
                 if (queue == null) {
                     status.setText(message);
                     return;
                 }
                 showQueue(queue);
             });
-        });
+        }));
     }
 
-    private JSONObject fetchQueue(String token) throws IOException, JSONException {
+    private JSONObject fetchQueue(String token, QueueRequest request) throws IOException, JSONException {
         URL endpoint = new URL(BuildConfig.API_ORIGIN + "/api/mobile/v1/staff/order-acceptance");
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
+            request.attach(connection);
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(5_000);
             connection.setReadTimeout(5_000);
             connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("Accept", "application/json");
+            request.checkActive();
             int code = connection.getResponseCode();
             if (code == 401 || code == 403) {
                 throw new QueueUnavailable("Your device session has expired or lost access. Get a new credential.");
@@ -148,13 +167,14 @@ public final class MainActivity extends Activity {
                 ByteArrayOutputStream body = new ByteArrayOutputStream();
                 byte[] buffer = new byte[4096];
                 for (int count; (count = stream.read(buffer)) != -1;) {
+                    request.checkActive();
                     if (body.size() + count > 128 * 1024) throw new IOException("Queue too large");
                     body.write(buffer, 0, count);
                 }
                 return new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8));
             }
         } finally {
-            connection.disconnect();
+            request.release(connection);
         }
     }
 
@@ -183,20 +203,30 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void resetQueue() {
+        cancelRequest();
+        refresh.setEnabled(true);
+        rows.removeAllViews();
+        status.setText(CREDENTIAL_PROMPT);
+    }
+
+    private void cancelRequest() {
+        QueueRequest request = activeRequest;
+        activeRequest = null;
+        if (request != null) request.cancel();
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
         if (credential == null) return;
-        requestVersion++;
+        resetQueue();
         credential.setText("");
-        credential.setEnabled(true);
-        refresh.setEnabled(true);
-        rows.removeAllViews();
-        status.setText("Enter a credential issued from the staff portal.");
     }
 
     @Override
     protected void onDestroy() {
+        cancelRequest();
         worker.shutdownNow();
         super.onDestroy();
     }
