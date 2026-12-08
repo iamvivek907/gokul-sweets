@@ -43,6 +43,7 @@ class OrderCorrectionIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderCorrectionService corrections;
     @Autowired OrderAcceptance acceptance;
+    @Autowired com.gokulsweets.restaurant.order.service.OrderQueryService customerOrders;
     @Autowired BranchRepository branches;
     @Autowired com.gokulsweets.restaurant.order.repository.OrderRepository orders;
     @Autowired com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts staffAlerts;
@@ -893,7 +894,19 @@ class OrderCorrectionIntegrationTest {
     @Test
     void duplicateEnrollmentAndDecisionRetryPreserveOneRecordedStaffDecision() {
         assertThat(acceptance.allowsPreparation(order)).isTrue();
+        assertThat(
+                        customerOrders
+                                .getCustomerOrderHistory(List.of(reference))
+                                .getFirst()
+                                .branchAcceptanceStatus())
+                .isNull();
         enrollAcceptance();
+        assertThat(
+                        customerOrders
+                                .getCustomerOrderHistory(List.of(reference))
+                                .getFirst()
+                                .branchAcceptanceStatus())
+                .isEqualTo("PENDING");
         assertThat(acceptance.allowsPreparation(order)).isFalse();
         assertThat(acceptance.queue(target)).isEmpty();
         assertThat(acceptance.queue(source))
@@ -906,6 +919,12 @@ class OrderCorrectionIntegrationTest {
         UUID key = UUID.randomUUID();
         var command = new OrderAcceptance.Command("ACCEPT", "");
         assertThat(acceptance.decide(reference, key, command).state()).isEqualTo("ACCEPTED");
+        assertThat(
+                        customerOrders
+                                .getCustomerOrderHistory(List.of(reference))
+                                .getFirst()
+                                .branchAcceptanceStatus())
+                .isEqualTo("ACCEPTED");
         assertThat(acceptance.decide(reference, key, command).handler())
                 .isEqualTo("Correction manager");
         assertThatThrownBy(
@@ -1037,6 +1056,12 @@ WHERE id=?
         assertThat(branches.isOrderAcceptancePaused(source)).isTrue();
         assertThat(branches.isOrderAcceptancePaused(target)).isFalse();
         assertThat(
+                        customerOrders
+                                .getCustomerOrderHistory(List.of(reference))
+                                .getFirst()
+                                .branchAcceptanceStatus())
+                .isEqualTo("TIMED_OUT");
+        assertThat(
                         acceptance
                                 .decide(
                                         reference,
@@ -1096,15 +1121,56 @@ WHERE id=?
         doThrow(new AccessDeniedException("Branch not assigned"))
                 .when(staff)
                 .requireBranchAccess(target);
+        UUID pauseToken = acceptance.settings(source).pauseToken();
+        assertThat(pauseToken).isNotNull();
         assertThat(acceptance.settings(source))
-                .isEqualTo(new OrderAcceptance.Settings(false, null, true, List.of()));
+                .isEqualTo(new OrderAcceptance.Settings(false, null, true, List.of(), pauseToken));
         assertThatThrownBy(() -> acceptance.settings(target))
                 .isInstanceOf(AccessDeniedException.class);
-        assertThatThrownBy(() -> acceptance.resume(target))
+        assertThatThrownBy(() -> acceptance.resume(target, pauseToken))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> acceptance.configure(source, null))
                 .isInstanceOf(AccessDeniedException.class);
-        acceptance.resume(source);
+        acceptance.resume(source, pauseToken);
+        assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
+    }
+
+    @Test
+    void anotherTimeoutInvalidatesAnAlreadyReviewedPause() {
+        enrollAcceptance();
+        var nextOrder = reference + "-NEXT";
+        jdbc.update(
+                """
+INSERT INTO orders(order_number,branch_id,pickup_slot_id,customer_name,customer_phone,
+    pickup_type,order_status,subtotal,total_amount,reservation_expires_at)
+SELECT ?,branch_id,pickup_slot_id,customer_name,customer_phone,pickup_type,order_status,subtotal,total_amount,reservation_expires_at
+FROM orders WHERE id=?
+""",
+                nextOrder,
+                order);
+        jdbc.update(
+                """
+INSERT INTO paid_order_acceptance(order_id,branch_id,opened_at,deadline,next_action_at,
+    duty_lead_id,backup_id,manager_id)
+SELECT o.id,a.branch_id,clock_timestamp()-interval '4 minutes',clock_timestamp()-interval '1 second',
+    clock_timestamp()-interval '1 second',a.duty_lead_id,a.backup_id,a.manager_id
+FROM orders o JOIN paid_order_acceptance a ON a.order_id=? WHERE o.order_number=?
+""",
+                order,
+                nextOrder);
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET deadline=clock_timestamp()-interval '1 second'"
+                        + " WHERE order_id=?",
+                order);
+        acceptance.advance(reference);
+        UUID oldPause = acceptance.settings(source).pauseToken();
+        acceptance.advance(nextOrder);
+        UUID newPause = acceptance.settings(source).pauseToken();
+        assertThat(newPause).isNotNull().isNotEqualTo(oldPause);
+        assertThatThrownBy(() -> acceptance.resume(source, oldPause))
+                .hasMessageContaining("409 CONFLICT");
+        assertThat(branches.isOrderAcceptancePaused(source)).isTrue();
+        acceptance.resume(source, newPause);
         assertThat(branches.isOrderAcceptancePaused(source)).isFalse();
     }
 

@@ -8,7 +8,7 @@ try{for(const [width,themed] of [[390,true],[1280,true],[390,false]]){
  let releaseReadiness,sessionStarted;
  const readinessGate=new Promise(resolve=>releaseReadiness=resolve);
  const sessionRequested=new Promise(resolve=>sessionStarted=resolve);
- let order={orderNumber:'REFRESH-1',customerOrderNumber:1,branchId:1,branchName:branch.name,orderStatus:'PREPARING',fulfillmentType:'PICKUP',totalAmount:120,createdAt:new Date().toISOString()},reads=0,authenticated=true,fail=false,hold=false,release;
+ let order={orderNumber:'REFRESH-1',customerOrderNumber:1,branchId:1,branchName:branch.name,orderStatus:'CONFIRMED',branchAcceptanceStatus:'PENDING',fulfillmentType:'PICKUP',totalAmount:120,createdAt:new Date().toISOString()},reads=0,authenticated=true,fail=false,hold=false,release;
  await context.addInitScript(branch=>{localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));localStorage.setItem('gokul-social-follow-popup-seen','true');window.__ordersVisible=true;window.__ordersOnline=true;Object.defineProperty(document,'visibilityState',{get:()=>window.__ordersVisible?'visible':'hidden',configurable:true});Object.defineProperty(navigator,'onLine',{get:()=>window.__ordersOnline,configurable:true});},branch);
  await context.route('**/api/**',async route=>{const url=new URL(route.request().url()),path=url.pathname;let json=[];
   if(path==='/api/storefront/features')json={futuristicStorefrontV2:themed,checkoutExperienceV2:themed,simplifiedCheckout:themed,acceptedCheckoutQuote:themed};
@@ -29,6 +29,7 @@ try{for(const [width,themed] of [[390,true],[1280,true],[390,false]]){
  }
  await page.locator('.profile-order-card').first().waitFor();await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
  const filtered=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/api/customer/identity/orders/page'&&url.searchParams.get('status')==='ACTIVE';});await page.getByRole('button',{name:'Active',exact:true}).click();await (await filtered).finished();await page.locator('.profile-order-card').first().waitFor();await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
+ await page.getByText('Waiting for the branch',{exact:true}).waitFor();
  hold=true;let count=reads;await page.clock.fastForward(15001);for(let n=0;n<100&&!release;n++)await new Promise(resolve=>setTimeout(resolve,10));assert.ok(release);assert.equal(reads,count+1);assert.equal(await page.locator('.profile-order-card').count(),1,'pending refresh retains cards');
  hold=false;order={...order,orderStatus:'READY_FOR_PICKUP'};release();await page.getByText('Ready for Pickup',{exact:true}).waitFor();
  count=reads;await page.evaluate(()=>{window.__ordersVisible=false;document.dispatchEvent(new Event('visibilitychange'));});await page.clock.fastForward(60000);assert.equal(reads,count,'hidden history does not poll');

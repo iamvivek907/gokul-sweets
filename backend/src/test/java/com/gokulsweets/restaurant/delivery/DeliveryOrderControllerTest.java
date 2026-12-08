@@ -58,7 +58,8 @@ class DeliveryOrderControllerTest {
                         OrderStatus.PENDING_PAYMENT,
                         BigDecimal.ONE,
                         LocalDateTime.of(2026, 9, 27, 20, 0),
-                        LocalDateTime.of(2026, 9, 27, 19, 45));
+                        LocalDateTime.of(2026, 9, 27, 19, 45),
+                        false);
         when(identity.token(servletRequest)).thenReturn("trusted-token");
         when(service.create(null, "key", "trusted-token")).thenReturn(created);
         var response = controller.create("key", null, servletRequest);

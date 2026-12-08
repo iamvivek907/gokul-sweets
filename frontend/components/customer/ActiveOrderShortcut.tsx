@@ -15,7 +15,7 @@ function OrderActions({order}:{order:CustomerOrderSummaryResponse}){
  const [branch,setBranch]=useState<Branch|null>(null);
  useEffect(()=>{let current=true;void checkOperationalBranch(order.branchId).then(value=>{if(current)setBranch(value);}).catch(()=>{});return()=>{current=false;};},[order.branchId]);
  const href=`/orders/${encodeURIComponent(order.orderNumber)}`;
- const code=order.fulfillmentType==='PICKUP'&&['CONFIRMED','PREPARING','READY_FOR_PICKUP'].includes(order.orderStatus);
+ const code=order.branchAcceptanceStatus!=='PENDING'&&order.branchAcceptanceStatus!=='TIMED_OUT'&&order.fulfillmentType==='PICKUP'&&['CONFIRMED','PREPARING','READY_FOR_PICKUP'].includes(order.orderStatus);
  return <div className="active-order-actions"><Link className="active-order-primary" href={href}><T text={order.orderStatus==='PENDING_PAYMENT'?'Continue payment':'View order'}/></Link>{code&&<Link href={`${href}#pickup-code`}><T text="View pickup code"/></Link>}{branch?.id===order.branchId&&<>{branch.phone&&<a href={`tel:${branch.phone.replace(/[^+\d]/g,'')}`}><T text="Call"/></a>}{branch.address&&<a target="_blank" rel="noopener noreferrer" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([branch.name,branch.address,branch.city,branch.pincode].filter(Boolean).join(', '))}`}><T text="Directions"/></a>}</>}</div>;
 }
 export default function ActiveOrderShortcut(){
@@ -73,7 +73,7 @@ function OrderReminder(){
     {groups.map(group=><section key={group.date} aria-label={reminderDay(group.date,locale)}><h3>{reminderDay(group.date,locale)}</h3>{group.orders.map(value=><article key={value.orderNumber}>
      <button type="button" aria-expanded={expanded===value.orderNumber} onClick={()=>setExpanded(expanded===value.orderNumber?null:value.orderNumber)}>
       <span><strong>{value.branchName}</strong><small><T text={value.fulfillmentType==='DELIVERY'?'Delivery':'Pickup'}/> · #{value.customerOrderNumber??value.orderNumber.slice(-6)} · {reminderTime(value,locale)}</small></span>
-      <span><T text={getOrderStatusPresentation(value.orderStatus,value.fulfillmentType).label}/></span>
+      <span><T text={getOrderStatusPresentation(value.orderStatus,value.fulfillmentType,value.branchAcceptanceStatus).label}/></span>
      </button>
      {expanded===value.orderNumber&&<OrderActions order={value}/>}
     </article>)}</section>)}

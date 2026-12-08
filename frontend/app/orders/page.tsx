@@ -457,7 +457,7 @@ function LegacyOrdersPage() {
 
                         <div className="mt-3 grid gap-4 md:grid-cols-2">
                             {monthOrders.map(order => {
-                                const status = getOrderStatusPresentation(order.orderStatus, order.fulfillmentType);
+                                const status = getOrderStatusPresentation(order.orderStatus, order.fulfillmentType, order.branchAcceptanceStatus);
 
                                 if (compact) return <article className="mobile-order-card" data-order-tone={status.tone} key={order.orderNumber}>
                                     <div className="mobile-order-card-heading"><strong><span className="mobile-order-card-icon"><CustomerIcon kind="receipt"/></span>{order.branchName}</strong><Link href="/menu">View menu</Link></div>

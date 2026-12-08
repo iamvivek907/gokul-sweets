@@ -29,7 +29,7 @@ try{
    else if(path==='/api/storefront/customer-identity')json={enabled:true,guestCheckoutEnabled:false};
    else if(path==='/api/customer/identity/me')json={authenticated:true,name:'Customer',phone:'+919876543210'};
    else if(path==='/api/customer/identity/orders/page' && url.searchParams.get('status')==='COMPLETED'){assert.equal(url.searchParams.get('limit'),'1');json={orders:[],nextBefore:null};}
-   else if(path==='/api/customer/identity/orders/page'){activeReads++;assert.equal(url.searchParams.get('limit'),'20');assert.equal(url.searchParams.get('status'),'ACTIVE_QUEUE');json={orders:[{orderNumber:'PRIVATE-ORDER',customerOrderNumber:10,orderStatus:'PREPARING',branchId:2,branchName:orderBranch.name,fulfillmentType:'PICKUP',pickupDate:date,pickupStartTime:'18:00:00',pickupEndTime:'19:00:00',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),totalAmount:40},{orderNumber:'LATE-ORDER',customerOrderNumber:12,orderStatus:'CONFIRMED',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:later,pickupStartTime:'19:00:00',pickupEndTime:'19:30:00'},{orderNumber:'EARLY-ORDER',customerOrderNumber:11,orderStatus:'CONFIRMED',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:date,pickupStartTime:'14:00:00',pickupEndTime:'14:30:00'}],nextBefore:null};}
+   else if(path==='/api/customer/identity/orders/page'){activeReads++;assert.equal(url.searchParams.get('limit'),'20');assert.equal(url.searchParams.get('status'),'ACTIVE_QUEUE');json={orders:[{orderNumber:'PRIVATE-ORDER',customerOrderNumber:10,orderStatus:'PREPARING',branchId:2,branchName:orderBranch.name,fulfillmentType:'PICKUP',pickupDate:date,pickupStartTime:'18:00:00',pickupEndTime:'19:00:00',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),totalAmount:40},{orderNumber:'LATE-ORDER',customerOrderNumber:12,orderStatus:'CONFIRMED',branchAcceptanceStatus:'TIMED_OUT',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:later,pickupStartTime:'19:00:00',pickupEndTime:'19:30:00'},{orderNumber:'EARLY-ORDER',customerOrderNumber:11,orderStatus:'CONFIRMED',branchAcceptanceStatus:'PENDING',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:date,pickupStartTime:'14:00:00',pickupEndTime:'14:30:00'}],nextBefore:null};}
    else if(path==='/api/orders/mobile-preview')json={quote:{token:'signed',subtotal:'40',taxAmount:'0',priorityCharge:'0',convenienceFee:'0',totalAmount:'40',currency:'INR',items:[],expiresAt:new Date(Date.now()+600000).toISOString()},offers:[],paymentFee:0,paymentFeeTax:0};
    else if(path.endsWith('/availability')){
     const payload=req.postDataJSON();checks.push(payload);
@@ -71,6 +71,11 @@ try{
   assert.equal(await page.evaluate(({x,y})=>!!document.elementFromPoint(x,y)?.closest('.active-order-edge'),{x:triggerBox.x+10,y:triggerBox.y+10}),false,'the backdrop must block interaction with the visible reminder');
   assert.equal(await sheet.locator('article').count(),3);assert.equal(await sheet.locator('.active-order-list>section').count(),2);
   const cards=await sheet.locator('article').allTextContents();assert.match(cards[0],/Menu branch.*2:00/s);assert.match(cards[1],/Order branch.*6:00/s);
+  await sheet.getByText('Waiting for the branch',{exact:true}).waitFor();
+  await sheet.getByText('Branch response timed out',{exact:true}).waitFor();
+  const waiting=sheet.locator('article').filter({hasText:'Waiting for the branch'});
+  await waiting.getByRole('button').click();
+  assert.equal(await waiting.getByRole('link',{name:'View pickup code',exact:true}).count(),0);
   await sheet.locator('article').nth(1).getByRole('button').click();await sheet.getByRole('link',{name:'Call',exact:true}).waitFor();assert.equal(await sheet.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:9999999999');
   assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-selected-branch')),branchBefore);assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-cart')),cartBefore);
   await sheet.getByRole('button',{name:'Close',exact:true}).tap();await sheet.waitFor({state:'hidden'});await tab.waitFor();

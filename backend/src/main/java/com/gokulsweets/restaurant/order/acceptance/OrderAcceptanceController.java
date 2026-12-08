@@ -79,17 +79,19 @@ public class OrderAcceptanceController {
     }
 
     /**
-     * Explicitly resumes paused checkout for a staffed branch.
+     * Explicitly resumes the checkout pause reviewed by the assigned staff member.
      *
      * @param branchId branch administered by the current staff member
+     * @param pauseToken current pause token from branch settings
      */
     @PostMapping("/branches/{branchId}/resume")
-    public void resume(@PathVariable long branchId) {
-        final long started = MethodTiming.start(OrderAcceptanceController.class, "resume(long)");
+    public void resume(@PathVariable long branchId, @RequestParam UUID pauseToken) {
+        final long started =
+                MethodTiming.start(OrderAcceptanceController.class, "resume(long,UUID)");
         try {
-            acceptance.resume(branchId);
+            acceptance.resume(branchId, pauseToken);
         } finally {
-            MethodTiming.finish(started, OrderAcceptanceController.class, "resume(long)");
+            MethodTiming.finish(started, OrderAcceptanceController.class, "resume(long,UUID)");
         }
     }
 

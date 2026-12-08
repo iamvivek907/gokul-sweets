@@ -285,7 +285,19 @@ export default function DeliveryCheckPage() {
                 await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
+            const pending = order.orderStatus === "PENDING_PAYMENT";
+            const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
+            if (order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired)) {
+                checkoutAttempt.current = null;
+                setAccepted(null);
+                setCheckoutMessage("That delivery reservation is closed. Review the delivery price to reserve again.");
+                return;
+            }
             addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
+            if (!pending) {
+                router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
+                return;
+            }
             savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
                 branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
                 totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,

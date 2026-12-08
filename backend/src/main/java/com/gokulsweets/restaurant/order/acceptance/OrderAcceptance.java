@@ -61,7 +61,11 @@ public class OrderAcceptance {
 
     /** Branch pause and, for configuration administrators, policy and roster choices. */
     public record Settings(
-            boolean available, Policy policy, boolean paused, List<RosterMember> roster) {}
+            boolean available,
+            Policy policy,
+            boolean paused,
+            List<RosterMember> roster,
+            UUID pauseToken) {}
 
     /**
      * Loads the branch pause for assigned managers and the full policy for configuration
@@ -80,7 +84,7 @@ public class OrderAcceptance {
             var stored =
                     jdbc.query(
                             """
-SELECT enabled,deadline_seconds,duty_lead_id,backup_id,manager_id,paused_at
+SELECT enabled,deadline_seconds,duty_lead_id,backup_id,manager_id,paused_at,pause_token
 FROM branch_order_acceptance_settings WHERE branch_id=?
 """,
                             (rs, row) ->
@@ -93,11 +97,13 @@ FROM branch_order_acceptance_settings WHERE branch_id=?
                                                     rs.getLong(4),
                                                     rs.getLong(5)),
                                             rs.getTimestamp(6) != null,
-                                            List.of()),
+                                            List.of(),
+                                            rs.getObject(7, UUID.class)),
                             branchId);
             boolean paused = !stored.isEmpty() && stored.getFirst().paused();
+            UUID pauseToken = paused ? stored.getFirst().pauseToken() : null;
             if (manager || (!enabled && !paused))
-                return new Settings(false, null, paused, List.of());
+                return new Settings(false, null, paused, List.of(), pauseToken);
             var roster =
                     jdbc.query(
                             """
@@ -114,7 +120,11 @@ ORDER BY u.full_name,u.id
                                             rs.getLong(1), rs.getString(2), rs.getBoolean(3)),
                             branchId);
             return new Settings(
-                    enabled, stored.isEmpty() ? null : stored.getFirst().policy(), paused, roster);
+                    enabled,
+                    stored.isEmpty() ? null : stored.getFirst().policy(),
+                    paused,
+                    roster,
+                    pauseToken);
         } finally {
             MethodTiming.finish(started, OrderAcceptance.class, "settings(long)");
         }
@@ -498,7 +508,8 @@ WHERE order_id=? AND state='PENDING' AND deadline<=clock_timestamp()
                     == 1) {
                 jdbc.update(
                         "UPDATE branch_order_acceptance_settings SET"
-                            + " paused_at=COALESCE(paused_at,clock_timestamp()) WHERE branch_id=?",
+                                + " paused_at=COALESCE(paused_at,clock_timestamp()),"
+                                + " pause_token=gen_random_uuid() WHERE branch_id=?",
                         branchId);
                 jdbc.update(
                         """
@@ -553,20 +564,34 @@ FROM orders o WHERE o.id=a.order_id AND o.order_number=?
      * Resumes checkout after a branch manager reviews the timeout and staffing.
      *
      * @param branchId branch with a pending pause
+     * @param pauseToken identifies the timeout state reviewed by the manager
      */
     @Transactional
-    public void resume(long branchId) {
-        final long started = MethodTiming.start(OrderAcceptance.class, "resume(long)");
+    public void resume(long branchId, UUID pauseToken) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "resume(long,UUID)");
         try {
             authorization.requireBranchAccess(branchId);
             if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName())) {
                 authorization.requirePermission(PermissionName.BRANCH_MANAGE);
             }
-            jdbc.update(
-                    "UPDATE branch_order_acceptance_settings SET paused_at=NULL WHERE branch_id=?",
-                    branchId);
+            if (pauseToken == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose the current checkout pause.");
+            }
+            if (jdbc.update(
+                            """
+UPDATE branch_order_acceptance_settings SET paused_at=NULL,pause_token=NULL
+WHERE branch_id=? AND paused_at IS NOT NULL AND pause_token=?
+""",
+                            branchId,
+                            pauseToken)
+                    != 1) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Checkout pause changed. Review the branch status again.");
+            }
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "resume(long)");
+            MethodTiming.finish(started, OrderAcceptance.class, "resume(long,UUID)");
         }
     }
 

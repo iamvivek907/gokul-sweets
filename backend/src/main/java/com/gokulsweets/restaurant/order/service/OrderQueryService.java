@@ -199,17 +199,33 @@ WHERE id IN (%s)
                                     },
                                     deliveryWindowIds.toArray());
             Map<Long, Integer> ratings = new java.util.HashMap<>();
+            Map<Long, String> acceptanceStates = new java.util.HashMap<>();
             if (!orders.isEmpty()) {
                 jdbc.query(
-                        "SELECT order_id,overall_rating FROM reviews WHERE order_id IN ("
-                                + String.join(",", Collections.nCopies(orders.size(), "?"))
-                                + ")",
+                        """
+SELECT o.id,r.overall_rating,a.state
+FROM orders o LEFT JOIN reviews r ON r.order_id=o.id
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
+WHERE o.id IN (%s)
+"""
+                                .formatted(
+                                        String.join(",", Collections.nCopies(orders.size(), "?"))),
                         (org.springframework.jdbc.core.RowCallbackHandler)
-                                rs -> ratings.put(rs.getLong(1), rs.getInt(2)),
+                                rs -> {
+                                    long id = rs.getLong(1);
+                                    ratings.put(id, rs.getObject(2, Integer.class));
+                                    acceptanceStates.put(id, rs.getString(3));
+                                },
                         orders.stream().map(Order::getId).toArray());
             }
             return orders.stream()
-                    .map(order -> toSummaryResponse(order, windows, ratings))
+                    .map(
+                            order ->
+                                    toSummaryResponse(
+                                            order,
+                                            windows,
+                                            ratings.get(order.getId()),
+                                            acceptanceStates.get(order.getId())))
                     .toList();
         } finally {
             MethodTiming.finish(
@@ -220,18 +236,23 @@ WHERE id IN (%s)
     }
 
     /**
-     * Tos summary response.
+     * Builds a compact customer order projection from the batched history data.
      *
      * @param order the order
-     * @param windows the windows
-     * @return the to summary response result
+     * @param windows the delivery windows on this page
+     * @param rating the customer's submitted rating, if present
+     * @param acceptanceState the branch decision, if the order was enrolled
+     * @return a summary with the authoritative branch decision
      */
     private CustomerOrderSummaryResponse toSummaryResponse(
-            Order order, Map<Long, DeliveryWindow> windows, Map<Long, Integer> ratings) {
+            Order order,
+            Map<Long, DeliveryWindow> windows,
+            Integer rating,
+            String acceptanceState) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         OrderQueryService.class,
-                        "toSummaryResponse(Order,Map<Long,DeliveryWindow>,Map<Long,Integer>)");
+                        "toSummaryResponse(Order,Map<Long,DeliveryWindow>,Integer,String)");
         try {
             var window =
                     order.getFulfillmentType() == FulfillmentType.DELIVERY
@@ -259,12 +280,13 @@ WHERE id IN (%s)
                     window == null ? null : window.date(),
                     window == null ? null : window.start(),
                     window == null ? null : window.end(),
-                    ratings.get(order.getId()));
+                    rating,
+                    acceptanceState);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     OrderQueryService.class,
-                    "toSummaryResponse(Order,Map<Long,DeliveryWindow>,Map<Long,Integer>)");
+                    "toSummaryResponse(Order,Map<Long,DeliveryWindow>,Integer,String)");
         }
     }
 

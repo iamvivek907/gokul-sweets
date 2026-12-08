@@ -333,7 +333,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @param order the order supplied to this method
      * @return the {@code Created} result
      */
-    private static Created response(Order order) {
+    private Created response(Order order) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryOrderCreationService.class, "response(Order)");
         try {
@@ -345,7 +345,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     order.getOrderStatus(),
                     order.getTotalAmount(),
                     order.getReservationExpiresAt(),
-                    order.getCreatedAt());
+                    order.getCreatedAt(),
+                    order.getReservationExpiresAt() != null
+                            && !order.getReservationExpiresAt()
+                                    .isAfter(LocalDateTime.now(inventoryClock)));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -413,6 +416,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @param totalAmount the total amount
      * @param reservationExpiresAt the reservation expires at
      * @param createdAt the created at
+     * @param reservationExpired whether the checkout deadline has passed on the server
      */
     public record Created(
             Long id,
@@ -422,5 +426,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             OrderStatus orderStatus,
             java.math.BigDecimal totalAmount,
             LocalDateTime reservationExpiresAt,
-            LocalDateTime createdAt) {}
+            LocalDateTime createdAt,
+            boolean reservationExpired) {}
 }

@@ -2,7 +2,7 @@
 
 ## Rollout
 
-The backend applies Flyway migrations V165–V167 before the corresponding features can run. The existing order and payment statuses remain authoritative for existing clients. An optional `branchAcceptanceStatus` on customer order details distinguishes captured payment from acknowledgement by the branch.
+The backend applies Flyway migrations V165–V168 before the corresponding features can run. The existing order and payment statuses remain authoritative for existing clients. An optional `branchAcceptanceStatus` on customer order details and summaries distinguishes captured payment from acknowledgement by the branch.
 
 | Environment variable | Default | Enable when |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ An accepted pickup can move to another branch before preparation. The staff memb
 | `POST /api/admin/order-acceptance/{number}/decision` | Branch access, CSRF and preparation or cancellation permission depending on the command. Send a UUID in `Idempotency-Key`. Reuse it for the same command after an ambiguous result. |
 | `GET /api/admin/order-acceptance/branches/{id}` | Assigned managers see the checkout pause. Staff with branch-management permission can also see the enrollment policy and roster. |
 | `PUT /api/admin/order-acceptance/branches/{id}` | Requires branch access and branch-management permission to update future enrollment settings. |
-| `POST /api/admin/order-acceptance/branches/{id}/resume` | Assigned manager or staff with branch-management permission and branch access. Clears the checkout pause after staffing is confirmed. |
+| `POST /api/admin/order-acceptance/branches/{id}/resume` | Assigned manager or staff with branch-management permission and branch access. Send the current `pauseToken` from branch settings after confirming staffing. A newer timeout changes the token and returns a conflict for an older resume request. |
 | `POST /api/storefront/delivery/orders/{number}/abandon` | Releases only an unpaid reservation matched by the random release key supplied when the order was created. A payment attempt takes precedence. The request works after sign-out and returns an empty response. |
 | `POST /api/admin/auth/device-sessions?branchId=…` | Existing authenticated and CSRF-verified web session with branch and order view access. Issues an opaque credential for that account and branch. Use the approved handoff for device provisioning. |
 | `DELETE /api/admin/auth/device-sessions/{id}` | Revokes a device owned by the current web account. |
@@ -40,7 +40,7 @@ An accepted pickup can move to another branch before preparation. The staff memb
 
 The staff native login and secure device handoff are delivered by GET-17. Rider identity has a separate lifecycle under GET-28. The browser uses the existing staff cookie and CSRF contract and publishes an invalidation signal across tabs. The published signal contains no account details.
 
-Delivery check retains the selected branch, verifies the address and map pin through existing zone rules, names unavailable cart products, and invalidates the quote when the address area, pin, date, branch or cart changes. The final confirmation still validates the price, stock and rider capacity before reserving anything. Changing the selected branch preserves the cart and prompts the customer to review it. If a successful reservation response arrives after checkout has changed or the customer has signed out, the browser requests immediate release of that order’s rider capacity and stock. The scheduled expiry still releases the reservation if the browser never receives the order reference or the release request cannot reach the server.
+Delivery check retains the selected branch, verifies the address and map pin through existing zone rules, names unavailable cart products, and invalidates the quote when the address area, pin, date, branch or cart changes. The final confirmation still validates the price, stock and rider capacity before reserving anything. Changing the selected branch preserves the cart and prompts the customer to review it. If a successful reservation response arrives after checkout has changed or the customer has signed out, the browser requests immediate release of that order’s rider capacity and stock. If a retry returns an expired or cancelled reservation, the browser returns to price review. The scheduled expiry still releases the reservation if the browser never receives the order reference or the release request cannot reach the server.
 
 ## DEV acceptance checks
 

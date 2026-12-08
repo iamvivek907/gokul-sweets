@@ -31,6 +31,7 @@ import java.time.LocalTime;
  * @param deliveryStartTime the delivery start time
  * @param deliveryEndTime the delivery end time
  * @param reviewRating the customer's submitted overall rating
+ * @param branchAcceptanceStatus current paid-order acceptance, or null for an unenrolled order
  */
 public record CustomerOrderSummaryResponse(
         String orderNumber,
@@ -51,4 +52,5 @@ public record CustomerOrderSummaryResponse(
         LocalDate deliveryDate,
         LocalTime deliveryStartTime,
         LocalTime deliveryEndTime,
-        Integer reviewRating) {}
+        Integer reviewRating,
+        String branchAcceptanceStatus) {}

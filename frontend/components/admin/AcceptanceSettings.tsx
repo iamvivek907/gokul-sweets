@@ -5,7 +5,7 @@ import {adminFetch} from "@/services/adminApi";
 import {T} from "@/lib/language";
 
 type Policy = {enabled: boolean; deadlineSeconds: number; dutyLeadId: number; backupId: number; managerId: number};
-type Settings = {available: boolean; policy: Policy | null; paused: boolean; roster: {
+type Settings = {available: boolean; policy: Policy | null; paused: boolean; pauseToken?: string | null; roster: {
     id: number; name: string; manager: boolean
 }[]};
 const empty: Policy = {enabled: false, deadlineSeconds: 180, dutyLeadId: 0, backupId: 0, managerId: 0};
@@ -58,6 +58,8 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
     async function save(event: FormEvent<HTMLFormElement>, action: "configure" | "resume") {
         event.preventDefault();
         if (busy) return;
+        const pauseToken = settings?.pauseToken;
+        if (action === "resume" && !pauseToken) return;
         if (action === "configure" && new Set([draft.dutyLeadId, draft.backupId, draft.managerId]).size !== 3) {
             setNotice("Choose three different staff members.");
             return;
@@ -65,12 +67,18 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
         setBusy(true);
         setNotice("");
         try {
-            const response = await adminFetch(action === "resume" ? `${path}/resume` : path, authorization, {
+            const response = await adminFetch(action === "resume" ? `${path}/resume?pauseToken=${encodeURIComponent(pauseToken!)}` : path, authorization, {
                 method: action === "resume" ? "POST" : "PUT",
                 headers: {"Content-Type": "application/json"},
                 body: action === "configure" ? JSON.stringify(draft) : undefined,
                 signal: AbortSignal.timeout(12000)
             });
+            if (action === "resume" && response.status === 409) {
+                setSettings(previous => previous ? {...previous, pauseToken: null} : previous);
+                setNotice("The checkout pause changed. Review the latest branch status before resuming.");
+                setRevision(value => value + 1);
+                return;
+            }
             if (!response.ok) throw new Error("Acceptance settings could not be saved.");
             setNotice(action === "resume" ? "Branch checkout resumed." : "Acceptance settings saved.");
             setRevision(value => value + 1);
@@ -86,7 +94,7 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
         <summary className="min-h-11 cursor-pointer font-semibold"><T text="Branch acceptance settings"/></summary>
         {settings.paused && <form onSubmit={event => void save(event, "resume")} className="mb-4">
             <p><T text="Checkout is paused after a missed order. Confirm the branch is staffed before resuming."/></p>
-            <button disabled={busy} className="mt-2 min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white"><T text="Resume checkout"/></button>
+            <button disabled={busy || !settings.pauseToken} className="mt-2 min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white"><T text="Resume checkout"/></button>
         </form>}
         {settings.available && <form onSubmit={event => void save(event, "configure")} className="grid gap-3">
             <label className="flex min-h-11 items-center gap-2">

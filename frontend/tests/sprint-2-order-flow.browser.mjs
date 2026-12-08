@@ -39,6 +39,13 @@ try {
     let abandoned = 0;
     let releaseKey;
     let paused = true;
+    let resumeAttempts = 0;
+    const oldPause = "1a6e785d-a021-499e-b372-43c4418b0dfe";
+    const newPause = "d63891cc-a434-439c-8283-11bc2446e02a";
+    let pauseToken = oldPause;
+    let replayAttemptKey;
+    let replayReleaseKey;
+    let testExpiredRetry = false;
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
@@ -74,10 +81,16 @@ try {
         } else if (path === "/api/admin/order-acceptance") {
             json = url.searchParams.get("branchId") === "1" ? [decision()] : [];
         } else if (path === "/api/admin/order-acceptance/branches/1") {
-            json = {available: false, paused, policy: null, roster: []};
+            json = {available: false, paused, pauseToken: paused ? pauseToken : null, policy: null, roster: []};
         } else if (path === "/api/admin/order-acceptance/branches/1/resume") {
             assert.equal(request.method(), "POST");
             assert.equal(request.headers()["x-staff-csrf"], "test-csrf");
+            if (++resumeAttempts === 1) {
+                assert.equal(url.searchParams.get("pauseToken"), oldPause);
+                pauseToken = newPause;
+                return route.fulfill({status: 409, headers, json: {}});
+            }
+            assert.equal(url.searchParams.get("pauseToken"), newPause);
             paused = false;
             return route.fulfill({status: 204, headers});
         } else if (path.endsWith("/GOKUL-PAID-TEST/decision")) {
@@ -108,6 +121,19 @@ try {
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
+        } else if (path === "/api/storefront/delivery/orders" && testExpiredRetry) {
+            const checkoutKey = request.headers()["idempotency-key"];
+            const checkoutReleaseKey = request.postDataJSON().reservationReleaseKey;
+            if (!replayAttemptKey) {
+                replayAttemptKey = checkoutKey;
+                replayReleaseKey = checkoutReleaseKey;
+                return route.abort("failed");
+            }
+            assert.equal(checkoutKey, replayAttemptKey);
+            assert.equal(checkoutReleaseKey, replayReleaseKey);
+            json = {id: 903, orderNumber: "EXPIRED-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "CANCELLED", totalAmount: 330, reservationExpired: true,
+                reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
         } else if (path === "/api/storefront/delivery/orders") {
             reservationCount++;
             releaseKey = request.postDataJSON().reservationReleaseKey;
@@ -197,8 +223,27 @@ try {
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
     assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /STALE-DELIVERY-ORDER/);
 
+    customerSignedIn = true;
+    testExpiredRetry = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    await review.click();
+    const reserve = page.getByRole("button", {name: "Confirm delivery and continue to payment"});
+    await reserve.click();
+    await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
+    await reserve.click();
+    await page.getByText("That delivery reservation is closed. Review the delivery price to reserve again.").waitFor();
+    assert.equal(await review.isEnabled(), true);
+    assert.match(page.url(), /\/delivery\/check/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
+    assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /EXPIRED-DELIVERY-ORDER/);
+
     await page.goto(`${base}/admin/order-desk?branch=1`);
-    await page.getByRole("button", {name: "Resume checkout", exact: true}).click();
+    const resume = page.getByRole("button", {name: "Resume checkout", exact: true});
+    await resume.click();
+    await page.getByText("The checkout pause changed. Review the latest branch status before resuming.").waitFor();
+    assert.equal(paused, true);
+    await resume.click();
     await page.getByText("Branch checkout resumed.", {exact: true}).waitFor();
     assert.equal(await page.getByRole("button", {name: "Save settings", exact: true}).count(), 0);
     assert.equal(paused, false);

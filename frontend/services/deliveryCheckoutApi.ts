@@ -1,5 +1,5 @@
 import {apiClient} from "@/services/apiClient";
-import type {CreateOrderItemRequest} from "@/types/order";
+import type {CreateOrderItemRequest, OrderStatus} from "@/types/order";
 
 export interface DeliveryCartCheck {
     branchId: number;
@@ -45,9 +45,10 @@ export interface CreatedDeliveryOrder {
     orderNumber: string;
     branchId: number;
     windowId: number;
-    orderStatus: "PENDING_PAYMENT";
+    orderStatus: OrderStatus;
     totalAmount: number;
     reservationExpiresAt: string;
+    reservationExpired?: boolean;
     createdAt: string;
 }
 

@@ -40,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -207,6 +208,7 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var retry = service.create(request, idempotencyKey, null);
 
         assertThat(retry.orderNumber()).isEqualTo(first.orderNumber());
+        assertThat(retry.reservationExpired()).isFalse();
         assertThat(first.totalAmount()).isEqualByComparingTo(new BigDecimal("100.00"));
         assertThat(first.id()).isPositive();
         assertThat(first.branchId()).isEqualTo(branchId);
@@ -323,6 +325,13 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
         expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
         assertThat(saved.getOrderStatus())
+                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CANCELLED);
+        saved.setReservationExpiresAt(LocalDateTime.now(ist).minusMinutes(1));
+        orders.saveAndFlush(saved);
+        var expiredRetry = service.create(request, idempotencyKey, null);
+        assertThat(expiredRetry.orderNumber()).isEqualTo(first.orderNumber());
+        assertThat(expiredRetry.reservationExpired()).isTrue();
+        assertThat(expiredRetry.orderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CANCELLED);
         assertThat(saved.getDeliveryReleaseKeyHash()).isNull();
         assertThat(

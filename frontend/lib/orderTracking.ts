@@ -1,4 +1,5 @@
 import type {
+    BranchAcceptanceStatus,
     CustomerOrderSummaryResponse,
     OrderStatus
 } from "@/types/order";
@@ -51,9 +52,15 @@ const ISSUE_STATUSES:
 
 export function getOrderStatusPresentation(
     status: OrderStatus,
-    fulfillmentType: "PICKUP" | "DELIVERY" = "PICKUP"
+    fulfillmentType: "PICKUP" | "DELIVERY" = "PICKUP",
+    branchAcceptanceStatus?: BranchAcceptanceStatus | null
 ): OrderStatusPresentation {
-
+    if (status === "CONFIRMED" && branchAcceptanceStatus === "PENDING") {
+        return {label: "Waiting for the branch", message: "Payment received. The branch is reviewing your order.", tone: "amber"};
+    }
+    if (status === "CONFIRMED" && branchAcceptanceStatus === "TIMED_OUT") {
+        return {label: "Branch response timed out", message: "We’re reviewing your payment and preparing the cancellation. Check this page for an update.", tone: "amber"};
+    }
     if (fulfillmentType === "DELIVERY") {
         if (status === "PENDING_PAYMENT") return {label: "Awaiting Payment", message: "Your delivery window is held while checkout is completed.", tone: "amber"};
         if (status === "READY_FOR_DELIVERY") return {label: "Ready for Delivery", message: "Your order is prepared and waiting for a rider handoff at the branch.", tone: "green"};

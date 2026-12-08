@@ -338,19 +338,17 @@ export default function OrderDetailPage() {
 
     const status =
         useMemo(
-            () =>
-                order
-                    ? order.orderStatus === "CONFIRMED" && order.paymentStatus !== "PAID"
-                        ? {label: "Payment verification pending", message: "We cannot confirm payment yet. Check again shortly or contact the branch if you were charged.", tone: "amber" as const}
-                        : order.orderStatus === "CONFIRMED" && order.branchAcceptanceStatus === "TIMED_OUT"
-                            ? {label: "Branch response timed out", message: "We’re reviewing your payment and preparing the cancellation. Check this page for an update.", tone: "amber" as const}
-                        : order.orderStatus === "CONFIRMED" && order.branchAcceptanceStatus === "PENDING"
-                            ? {label: "Waiting for the branch", message: "Payment received. The branch is reviewing your order.", tone: "amber" as const}
-                        : order.orderStatus === "CONFIRMED" && order.paymentStatus === "PAID"
-                            ? {...getOrderStatusPresentation(order.orderStatus, order.fulfillmentType), tone: "green" as const}
-                            : getOrderStatusPresentation(order.orderStatus, order.fulfillmentType)
-                    : null,
-            [order]
+            () => {
+                if (!order) return null;
+                if (order.orderStatus === "CONFIRMED" && order.paymentStatus !== "PAID") {
+                    return {label: "Payment verification pending", message: "We cannot confirm payment yet. Check again shortly or contact the branch if you were charged.", tone: "amber" as const};
+                }
+                const presentation = getOrderStatusPresentation(order.orderStatus, order.fulfillmentType, order.branchAcceptanceStatus);
+                return order.orderStatus === "CONFIRMED" && !awaitingBranch
+                    ? {...presentation, tone: "green" as const}
+                    : presentation;
+            },
+            [order, awaitingBranch]
         );
 
     if (!currentOrder) {
