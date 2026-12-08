@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
         content.setPadding(padding, padding, padding, padding);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
-                var safe = insets.getInsets(
+                android.graphics.Insets safe = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             }
