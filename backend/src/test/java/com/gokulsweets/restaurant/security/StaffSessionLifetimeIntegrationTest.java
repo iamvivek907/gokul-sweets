@@ -2,6 +2,8 @@ package com.gokulsweets.restaurant.security;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.gokulsweets.restaurant.order.acceptance.OrderAcceptance.Decision;
+import com.gokulsweets.restaurant.order.acceptance.StaffDeviceOrderQueueController;
 import com.gokulsweets.restaurant.staff.*;
 
 import org.junit.jupiter.api.*;
@@ -29,6 +31,7 @@ import java.util.*;
 class StaffSessionLifetimeIntegrationTest {
     @Autowired StaffSessionService sessions;
     @Autowired StaffDeviceSessions devices;
+    @Autowired StaffDeviceOrderQueueController deviceQueue;
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     StaffAuthorizationService deviceAuthorization;
@@ -236,5 +239,58 @@ class StaffSessionLifetimeIntegrationTest {
                 phone.device().id());
         assertThatThrownBy(() -> devices.renew(bearer))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void nativeQueueReadsOnlyTheDeviceBranchAndStopsAfterRevocation() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        var browserSession = sessions.issue(owner);
+        String ownOrder = "NATIVE-" + UUID.randomUUID();
+        String otherOrder = "NATIVE-" + UUID.randomUUID();
+        long branch = queueFixture(owner.getId(), ownOrder);
+        queueFixture(owner.getId(), otherOrder);
+        var phone = devices.issue(branch, browserSession.token());
+        String bearer = "Bearer " + phone.token();
+
+        var response = deviceQueue.queue(bearer);
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(response.getBody().branchId()).isEqualTo(branch);
+        assertThat(response.getBody().orders())
+                .extracting(Decision::orderNumber)
+                .containsExactly(ownOrder);
+        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        devices.revoke(phone.device().id());
+        assertThatThrownBy(() -> deviceQueue.queue(bearer))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    private long queueFixture(long staffId, String orderNumber) {
+        return jdbc.queryForObject(
+                """
+WITH branch AS (
+    INSERT INTO branches(code,name) VALUES (?,'Native desk fixture') RETURNING id
+), slot AS (
+    INSERT INTO pickup_slots(branch_id,slot_date,start_time,end_time,capacity)
+    SELECT id,CURRENT_DATE+1,'10:00','11:00',5 FROM branch RETURNING id,branch_id
+), placed AS (
+    INSERT INTO orders(order_number,branch_id,pickup_slot_id,customer_name,customer_phone,
+                       pickup_type,order_status,reservation_expires_at)
+    SELECT ?,branch_id,id,'Test customer','9999999999','NORMAL','CONFIRMED',
+           CURRENT_TIMESTAMP+INTERVAL '20 minutes' FROM slot RETURNING id,branch_id
+)
+INSERT INTO paid_order_acceptance(order_id,branch_id,opened_at,deadline,next_action_at,
+                                  duty_lead_id,backup_id,manager_id)
+SELECT id,branch_id,clock_timestamp(),clock_timestamp()+INTERVAL '3 minutes',
+       clock_timestamp()+INTERVAL '1 minute',?,?,? FROM placed RETURNING branch_id
+""",
+                Long.class,
+                "NQ-" + UUID.randomUUID().toString().substring(0, 8),
+                orderNumber,
+                staffId,
+                staffId,
+                staffId);
     }
 }

@@ -5,10 +5,14 @@ import UIKit
 struct GokulDevApp: App {
     var body: some Scene {
         WindowGroup {
+#if GOKUL_STAFF
+            StaffQueueView()
+#else
             EnvironmentView(
                 appName: Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                     ?? "Gokul DEV"
             )
+#endif
         }
     }
 }

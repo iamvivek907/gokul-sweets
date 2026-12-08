@@ -193,7 +193,9 @@ public class SecurityConfig {
                                             .requestMatchers("/error")
                                             .permitAll()
                                             .requestMatchers(
-                                                    HttpMethod.GET, "/api/mobile/v1/staff/session")
+                                                    HttpMethod.GET,
+                                                    "/api/mobile/v1/staff/session",
+                                                    "/api/mobile/v1/staff/order-acceptance")
                                             .permitAll()
                                             .requestMatchers(
                                                     HttpMethod.POST,

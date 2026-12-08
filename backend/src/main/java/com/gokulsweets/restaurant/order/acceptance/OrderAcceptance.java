@@ -5,6 +5,7 @@ import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.correction.OrderCorrectionService;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.security.StaffDeviceSessions;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts;
 
@@ -37,6 +38,7 @@ public class OrderAcceptance {
     private final JdbcTemplate jdbc;
     private final OrderRepository orders;
     private final StaffAuthorizationService authorization;
+    private final StaffDeviceSessions devices;
     private final OrderCorrectionService corrections;
     private final StaffOrderAlerts alerts;
     private final CustomerNotificationInbox customerNotifications;
@@ -145,6 +147,14 @@ ORDER BY u.full_name,u.id
      */
     public record Decision(
             String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
+
+    /**
+     * A version-one mobile queue with its server-assigned branch.
+     *
+     * @param branchId branch bound to the device credential
+     * @param orders up to 50 acceptance decisions without customer contact details
+     */
+    public record DeviceQueue(long branchId, List<Decision> orders) {}
 
     /**
      * Staff decision within the current response window.
@@ -292,6 +302,40 @@ ON CONFLICT(order_id) DO NOTHING
         try {
             authorization.requireBranchAccess(branchId);
             authorization.requirePermission(PermissionName.ORDER_VIEW);
+            return readBranchQueue(branchId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "queue(long)");
+        }
+    }
+
+    /**
+     * Reads the queue for the branch bound to a live native staff credential. Verification checks
+     * the parent session, staff role, branch membership and ORDER_VIEW permission. The request
+     * cannot supply or override the branch.
+     *
+     * @param bearer staff device Authorization header
+     * @return assigned branch and its current queue
+     */
+    @Transactional(readOnly = true)
+    public DeviceQueue deviceQueue(String bearer) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "deviceQueue(String)");
+        try {
+            var device = devices.verify(bearer);
+            return new DeviceQueue(device.branchId(), readBranchQueue(device.branchId()));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "deviceQueue(String)");
+        }
+    }
+
+    /**
+     * Reads acceptance rows for an already authorized branch, with pending items first.
+     *
+     * @param branchId authorized branch
+     * @return current branch queue in desk order
+     */
+    private List<Decision> readBranchQueue(long branchId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "readBranchQueue(long)");
+        try {
             return jdbc.query(
                     """
                     SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
@@ -303,7 +347,7 @@ ON CONFLICT(order_id) DO NOTHING
                     (rs, row) -> decision(rs),
                     branchId);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "queue(long)");
+            MethodTiming.finish(started, OrderAcceptance.class, "readBranchQueue(long)");
         }
     }
 
