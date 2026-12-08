@@ -40,3 +40,15 @@ jobs:
           xcodebuild -project GokulDev.xcodeproj -scheme "$GOKUL_IOS_SCHEME" \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Validate the packaged iOS app icon
+        env:
+          GOKUL_IOS_SCHEME: ${{ matrix.scheme }}
+        run: |
+          app="DerivedData/Build/Products/Debug-iphonesimulator/$GOKUL_IOS_SCHEME.app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist" | grep -Fx AppIcon
+          test -s "$app/Assets.car"
+          icon="${GOKUL_IOS_SCHEME#Gokul}/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon" | tee "$RUNNER_TEMP/gokul-app-icon.txt"
+          grep -q 'pixelWidth: 1024' "$RUNNER_TEMP/gokul-app-icon.txt"
+          grep -q 'pixelHeight: 1024' "$RUNNER_TEMP/gokul-app-icon.txt"
+          grep -q 'hasAlpha: no' "$RUNNER_TEMP/gokul-app-icon.txt"

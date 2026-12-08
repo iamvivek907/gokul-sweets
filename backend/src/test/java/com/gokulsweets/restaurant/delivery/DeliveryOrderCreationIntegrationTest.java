@@ -174,6 +174,16 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var accepted = new DeliveryAcceptedQuoteService(flags, preparation, ist);
         ReflectionTestUtils.setField(
                 accepted, "signingKey", "delivery-quote-test-signing-key-at-least-32-characters");
+        var payments = mock(com.gokulsweets.restaurant.payment.repository.PaymentRepository.class);
+        var expiry =
+                new com.gokulsweets.restaurant.order.service.CheckoutReservationExpiryProcessor(
+                        orders,
+                        payments,
+                        mock(
+                                com.gokulsweets.restaurant.pickup.service
+                                        .PickupSlotReservationService.class),
+                        inventory,
+                        rider);
         var service =
                 new DeliveryOrderCreationService(
                         mock(com.gokulsweets.restaurant.loyalty.LoyaltyService.class),
@@ -188,7 +198,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                         numbers,
                         contacts,
                         ownership,
-                        ist);
+                        ist,
+                        expiry);
         var draft =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, windowId, "Customer", "9999999999", "12 Main Road", null);
@@ -254,16 +265,6 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         verify(inventory, times(1)).synchronizePendingDeliveryOrder(eq(saved), any());
         verify(preparation, times(2)).prepare(quote, windowId);
 
-        var payments = mock(com.gokulsweets.restaurant.payment.repository.PaymentRepository.class);
-        var expiry =
-                new com.gokulsweets.restaurant.order.service.CheckoutReservationExpiryProcessor(
-                        orders,
-                        payments,
-                        mock(
-                                com.gokulsweets.restaurant.pickup.service
-                                        .PickupSlotReservationService.class),
-                        inventory,
-                        rider);
         expiry.abandonDeliveryReservation(first.orderNumber(), UUID.randomUUID());
         assertThat(saved.getOrderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
@@ -291,6 +292,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                                             com.gokulsweets.restaurant.payment.enums.PaymentStatus
                                                     .PENDING);
                         });
+        assertThatThrownBy(() -> service.retire(attemptKey, releaseKey, null))
+                .hasMessageContaining("payment first");
         jdbc.update("DELETE FROM payments WHERE id=?", paymentId);
         saved.setReservationExpiresAt(deadline);
         orders.saveAndFlush(saved);
@@ -347,19 +350,26 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         assertThat(saved.getOrderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CONFIRMED);
         saved.setOrderStatus(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
-        orders.saveAndFlush(saved);
-        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
-        expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);
-        assertThat(saved.getOrderStatus())
-                .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CANCELLED);
         saved.setReservationExpiresAt(LocalDateTime.now(ist).minusMinutes(1));
         orders.saveAndFlush(saved);
+        assertThat(expiry.expireReservation(first.orderNumber())).isTrue();
+        assertThat(expiry.expireReservation(first.orderNumber())).isFalse();
+        assertThat(service.recover(attemptKey, releaseKey, null))
+                .hasValueSatisfying(
+                        recovered -> {
+                            assertThat(recovered.reservationExpired()).isTrue();
+                            assertThat(recovered.orderStatus())
+                                    .isEqualTo(
+                                            com.gokulsweets.restaurant.order.enums.OrderStatus
+                                                    .CANCELLED);
+                        });
+        service.retire(attemptKey, releaseKey, null);
         var expiredRetry = service.create(request, idempotencyKey, null);
         assertThat(expiredRetry.orderNumber()).isEqualTo(first.orderNumber());
         assertThat(expiredRetry.reservationExpired()).isTrue();
         assertThat(expiredRetry.orderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.CANCELLED);
-        assertThat(saved.getDeliveryReleaseKeyHash()).isNull();
+        assertThat(saved.getDeliveryReleaseKeyHash()).isNotNull();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT reserved_count FROM delivery_capacity_windows WHERE id=?",
@@ -367,6 +377,15 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                                 windowId))
                 .isZero();
         verify(inventory)
-                .releasePendingOrderHolds(first.orderNumber(), "Delivery checkout was abandoned.");
+                .releasePendingOrderHolds(first.orderNumber(), "Checkout reservation expired.");
+
+        UUID retiredInFlight = UUID.randomUUID();
+        service.retire(retiredInFlight, releaseKey, null);
+        service.retire(retiredInFlight, releaseKey, null);
+        assertThatThrownBy(() -> service.create(request, retiredInFlight.toString(), null))
+                .hasMessageContaining("already used");
+        assertThatThrownBy(() -> service.recover(retiredInFlight, releaseKey, null))
+                .hasMessageContaining("410 GONE");
+        assertThat(service.recover(retiredInFlight, UUID.randomUUID(), null)).isEmpty();
     }
 }

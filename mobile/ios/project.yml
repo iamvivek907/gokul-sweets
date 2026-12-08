@@ -13,21 +13,27 @@ targetTemplates:
   DevApp:
     type: application
     platform: iOS
-    sources:
-      - Shared
 targets:
   GokulStaff:
     templates:
       - DevApp
+    sources:
+      - Shared
+      - Staff/Assets.xcassets
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.staff.dev
         INFOPLIST_KEY_CFBundleDisplayName: Gokul Staff
   GokulRider:
     templates:
       - DevApp
+    sources:
+      - Shared
+      - Rider/Assets.xcassets
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.rider.dev
         INFOPLIST_KEY_CFBundleDisplayName: Gokul Rider
 schemes:

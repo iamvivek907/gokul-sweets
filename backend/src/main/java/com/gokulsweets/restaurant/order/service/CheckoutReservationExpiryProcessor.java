@@ -89,26 +89,28 @@ public class CheckoutReservationExpiryProcessor {
      *
      * @param orderNumber order reference returned by checkout
      * @param releaseKey the random key originally supplied by that checkout attempt
+     * @return whether this call released the matching reservation
      */
     @Transactional
-    public void abandonDeliveryReservation(String orderNumber, UUID releaseKey) {
+    public boolean abandonDeliveryReservation(String orderNumber, UUID releaseKey) {
         final long started =
                 MethodTiming.start(
                         CheckoutReservationExpiryProcessor.class,
                         "abandonDeliveryReservation(String,UUID)");
         try {
             if (releaseKey == null || releaseKey.version() != 4 || releaseKey.variant() != 2)
-                return;
+                return false;
             var order = orderRepository.findForUpdate(orderNumber).orElse(null);
             if (order == null
                     || order.getFulfillmentType() != FulfillmentType.DELIVERY
-                    || order.getDeliveryReleaseKeyHash() == null) return;
+                    || order.getDeliveryReleaseKeyHash() == null) return false;
             String candidate = DeliveryOrderCreationService.digest(releaseKey.toString());
             if (MessageDigest.isEqual(
                     order.getDeliveryReleaseKeyHash().getBytes(StandardCharsets.US_ASCII),
                     candidate.getBytes(StandardCharsets.US_ASCII))) {
-                releaseUnpaidReservation(order, "Delivery checkout was abandoned.");
+                return releaseUnpaidReservation(order, "Delivery checkout was abandoned.");
             }
+            return false;
         } finally {
             MethodTiming.finish(
                     started,
@@ -142,7 +144,7 @@ public class CheckoutReservationExpiryProcessor {
             orderInventoryReservationService.releasePendingOrderHolds(
                     order.getOrderNumber(), reason);
             order.setOrderStatus(OrderStatus.CANCELLED);
-            order.setDeliveryReleaseKeyHash(null);
+            // Keep the digest so recovery can distinguish a closed order from an in-flight request.
             orderRepository.saveAndFlush(order);
             log.info(
                     "Checkout reservation released: orderId={}, orderNumber={}, fulfillmentType={},"

@@ -104,6 +104,35 @@ public class DeliveryOrderController {
     }
 
     /**
+     * Closes a matching unpaid delivery attempt before the browser can replace it.
+     *
+     * @param attemptKey original checkout idempotency key
+     * @param request proof for the original checkout
+     * @param servletRequest current checkout identity context
+     * @return an empty response once the prior attempt is closed
+     */
+    @PostMapping("/api/storefront/delivery/orders/retire")
+    public ResponseEntity<Void> retire(
+            @RequestHeader("Idempotency-Key") UUID attemptKey,
+            @RequestBody AbandonRequest request,
+            HttpServletRequest servletRequest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOrderController.class,
+                        "retire(UUID,AbandonRequest,HttpServletRequest)");
+        try {
+            orders.retire(
+                    attemptKey, request.reservationReleaseKey(), identity.token(servletRequest));
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOrderController.class,
+                    "retire(UUID,AbandonRequest,HttpServletRequest)");
+        }
+    }
+
+    /**
      * Handles {@code POST /api/storefront/delivery/orders} for delivery order.
      *
      * @param idempotencyKey the idempotency key supplied to this method

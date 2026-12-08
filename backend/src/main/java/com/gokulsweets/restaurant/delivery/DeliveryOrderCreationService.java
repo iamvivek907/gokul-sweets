@@ -10,14 +10,17 @@ import com.gokulsweets.restaurant.order.entity.OrderItem;
 import com.gokulsweets.restaurant.order.enums.FulfillmentType;
 import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
+import com.gokulsweets.restaurant.order.service.CheckoutReservationExpiryProcessor;
 import com.gokulsweets.restaurant.order.service.OrderIdempotencyService;
 import com.gokulsweets.restaurant.order.service.OrderNumberGenerator;
 import com.gokulsweets.restaurant.payment.enums.PaymentStatus;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -61,6 +64,8 @@ public class DeliveryOrderCreationService {
     private final VerifiedOrderOwnership ownership;
 
     private final Clock inventoryClock;
+
+    private final CheckoutReservationExpiryProcessor reservationExpiry;
 
     /**
      * Creates delivery order creation data and returns the {@code Created} result.
@@ -195,26 +200,143 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 MethodTiming.start(DeliveryOrderCreationService.class, "recover(UUID,UUID,String)");
         try {
             if (attemptKey == null || releaseKey == null) return java.util.Optional.empty();
-            var ids =
-                    jdbc.queryForList(
-                            """
-SELECT o.id FROM order_idempotency i JOIN orders o ON o.id=i.order_id
-WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_release_key_hash=?
-""",
-                            Long.class,
-                            attemptKey.toString(),
-                            digest(releaseKey.toString()));
-            return ids.stream()
-                    .findFirst()
-                    .flatMap(orders::findById)
-                    .map(
-                            order -> {
-                                ownership.requireCheckoutReplay(order.getId(), identityToken);
-                                return response(order);
-                            });
+            var order = findRecoverableOrder(attemptKey, releaseKey, identityToken);
+            if (order.isEmpty()
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM order_idempotency WHERE"
+                                            + " idempotency_key=? AND request_hash=?)",
+                                    Boolean.class,
+                                    attemptKey.toString(),
+                                    retiredHash(releaseKey)))) {
+                throw new ResponseStatusException(
+                        HttpStatus.GONE, "The previous delivery attempt was closed.");
+            }
+            return order.flatMap(found -> orders.findById(found.id())).map(this::response);
         } finally {
             MethodTiming.finish(
                     started, DeliveryOrderCreationService.class, "recover(UUID,UUID,String)");
+        }
+    }
+
+    /**
+     * Retires a browser attempt before replacement. The idempotency key insert serializes against a
+     * create still in flight and prevents a delayed create from acquiring the key after it has been
+     * retired. A linked order is released only before payment starts.
+     *
+     * @param attemptKey original idempotency key
+     * @param releaseKey checkout proof for this order
+     * @param identityToken current checkout identity
+     */
+    @Transactional
+    public void retire(UUID attemptKey, UUID releaseKey, String identityToken) {
+        final long started =
+                MethodTiming.start(DeliveryOrderCreationService.class, "retire(UUID,UUID,String)");
+        try {
+            if (attemptKey == null
+                    || attemptKey.version() != 4
+                    || attemptKey.variant() != 2
+                    || releaseKey == null
+                    || releaseKey.version() != 4
+                    || releaseKey.variant() != 2) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "A delivery attempt is required.");
+            }
+            String retired = retiredHash(releaseKey);
+            if (jdbc.update(
+                            """
+INSERT INTO order_idempotency(idempotency_key,request_hash,created_at)
+VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT (idempotency_key) DO NOTHING
+""",
+                            attemptKey.toString(),
+                            retired)
+                    == 1) return;
+            var order = findRecoverableOrder(attemptKey, releaseKey, identityToken);
+            if (order.isEmpty()) {
+                if (Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                "SELECT EXISTS(SELECT 1 FROM order_idempotency WHERE"
+                                        + " idempotency_key=? AND request_hash=?)",
+                                Boolean.class,
+                                attemptKey.toString(),
+                                retired))) return;
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Could not resolve the previous delivery attempt.");
+            }
+            var existing = order.get();
+            if (reservationExpiry.abandonDeliveryReservation(existing.number(), releaseKey)) return;
+            // The order lock acquired by the release check remains held until this transaction
+            // ends.
+            var current =
+                    jdbc.queryForObject(
+                            """
+SELECT o.order_status IN ('CANCELLED','PAYMENT_FAILED') AND NOT EXISTS (
+  SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status NOT IN ('FAILED','EXPIRED'))
+FROM orders o WHERE o.id=?
+""",
+                            Boolean.class,
+                            existing.id());
+            if (!Boolean.TRUE.equals(current)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Open the previous order to check its payment first.");
+            }
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOrderCreationService.class, "retire(UUID,UUID,String)");
+        }
+    }
+
+    /** A delivery attempt's persisted reference, without preloading the mutable order entity. */
+    private record ReservationReference(long id, String number) {}
+
+    /**
+     * Reads a matched delivery attempt under the existing order's ownership.
+     *
+     * @param attemptKey original idempotency key
+     * @param releaseKey checkout proof for this order
+     * @param identityToken current checkout identity
+     * @return the matching delivery order if it has committed
+     */
+    private java.util.Optional<ReservationReference> findRecoverableOrder(
+            UUID attemptKey, UUID releaseKey, String identityToken) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOrderCreationService.class,
+                        "findRecoverableOrder(UUID,UUID,String)");
+        try {
+            var matches =
+                    jdbc.query(
+                            """
+SELECT o.id,o.order_number FROM order_idempotency i JOIN orders o ON o.id=i.order_id
+WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_release_key_hash=?
+""",
+                            (rs, row) -> new ReservationReference(rs.getLong(1), rs.getString(2)),
+                            attemptKey.toString(),
+                            digest(releaseKey.toString()));
+            var order = matches.stream().findFirst();
+            order.ifPresent(found -> ownership.requireDeliveryRecovery(found.id(), identityToken));
+            return order;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOrderCreationService.class,
+                    "findRecoverableOrder(UUID,UUID,String)");
+        }
+    }
+
+    /**
+     * Returns a key-closure marker that cannot match a hexadecimal order request hash.
+     *
+     * @param releaseKey checkout proof bound to the marker
+     * @return the value stored in the idempotency record
+     */
+    private static String retiredHash(UUID releaseKey) {
+        final long started =
+                MethodTiming.start(DeliveryOrderCreationService.class, "retiredHash(UUID)");
+        try {
+            return "!" + digest(releaseKey.toString()).substring(1);
+        } finally {
+            MethodTiming.finish(started, DeliveryOrderCreationService.class, "retiredHash(UUID)");
         }
     }
 

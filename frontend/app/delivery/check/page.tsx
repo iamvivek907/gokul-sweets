@@ -19,7 +19,7 @@ import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
-import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, recoverDeliveryOrder, type CreatedDeliveryOrder, type DeliveryAcceptedQuote,
+import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, recoverDeliveryOrder, retireDeliveryOrder, type CreatedDeliveryOrder, type DeliveryAcceptedQuote,
     type DeliveryCartCheck, type DeliveryOrderDraft} from "@/services/deliveryCheckoutApi";
 import {clearDeliveryCheckoutAttempt, deliveryDraftDigest, readDeliveryCheckoutAttempt,
     saveDeliveryCheckoutAttempt, type DeliveryCheckoutAttempt} from "@/lib/deliveryCheckoutAttempt";
@@ -55,6 +55,7 @@ export default function DeliveryCheckPage() {
     const [checkoutMessage, setCheckoutMessage] = useState("");
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
     const [recovery, setRecovery] = useState<DeliveryCheckoutAttempt | null>(null);
+    const [recoveryNeedsIdentity, setRecoveryNeedsIdentity] = useState(false);
     const revision = useRef(0);
     const leftPage = useRef(false);
     const router = useRouter();
@@ -106,8 +107,9 @@ export default function DeliveryCheckPage() {
             setAccepted(null);
             revision.current++;
             checkoutAttempt.current = null;
-            clearDeliveryCheckoutAttempt();
-            setRecovery(null);
+            // Sign-in, logout, and profile edits share this event. Only the server can confirm
+            // which account can reopen a previously submitted reservation.
+            setRecovery(readDeliveryCheckoutAttempt());
             if (selectedSavedAddress.current) {
                 selectedSavedAddress.current = false;
                 setAddressLine(""); setLocality(""); setPostalCode(""); setPin("");
@@ -288,24 +290,49 @@ export default function DeliveryCheckPage() {
         router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
     }
 
-    async function resumeReservation() {
+    async function resolvePreviousReservation(action: "recover" | "retire") {
         if (!recovery || checkoutPending) return;
         const attempt = recovery;
         const requestRevision = revision.current;
         setCheckoutPending(true);
         setCheckoutMessage("");
+        function current() {
+            return !leftPage.current && requestRevision === revision.current;
+        }
         try {
+            if (action === "retire") {
+                await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
+                clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
+                setRecovery(saved => saved?.idempotencyKey === attempt.idempotencyKey ? null : saved);
+                if (!current()) return;
+                setRecoveryNeedsIdentity(false);
+                setAccepted(null);
+                setCheckoutMessage("Previous delivery attempt released. Review the delivery price to continue.");
+                return;
+            }
             const order = await recoverDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
-            const liveCart = parseCart(getCartSnapshot());
-            if (leftPage.current || requestRevision !== revision.current || liveCart.branchId !== attempt.branchId
-                || createCartFingerprint(liveCart.items) !== attempt.cartFingerprint) return;
+            if (!current()) return;
+            setRecoveryNeedsIdentity(false);
             if (order) openReservation(order, attempt);
             else setCheckoutMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
         } catch (error) {
-            if (requestRevision === revision.current)
-                setCheckoutMessage(error instanceof ApiError && [401, 403].includes(error.status)
-                    ? "Verify the original phone number to recover your delivery reservation."
+            if (!current()) return;
+            if (error instanceof ApiError && error.status === 410) {
+                clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                checkoutAttempt.current = null;
+                setRecovery(null);
+                setRecoveryNeedsIdentity(false);
+                setAccepted(null);
+                setCheckoutMessage("That delivery reservation is closed. Review the delivery price to reserve again.");
+            } else if (error instanceof ApiError && [401, 403].includes(error.status)) {
+                setRecoveryNeedsIdentity(true);
+                setCheckoutMessage("Verify the original phone number to recover your delivery reservation.");
+            } else {
+                setCheckoutMessage(action === "retire" && error instanceof ApiError && error.status === 409
+                    ? "The previous reservation could not be released. Check its order and payment before starting another."
                     : "Could not check the previous delivery reservation. Please try again.");
+            }
         } finally {setCheckoutPending(false);}
     }
 
@@ -333,8 +360,13 @@ export default function DeliveryCheckPage() {
         try {
             const draftDigest = await deliveryDraftDigest(submitted.draft);
             if (!stillCurrent()) return;
-            const saved = checkoutAttempt.current ?? readDeliveryCheckoutAttempt();
-            const attempt = saved?.draftDigest === draftDigest ? saved : {
+            const saved = checkoutAttempt.current ?? readDeliveryCheckoutAttempt() ?? recovery;
+            if (saved && saved.draftDigest !== draftDigest) {
+                setRecovery(saved);
+                setCheckoutMessage("Check or release the previous delivery reservation before changing these details.");
+                return;
+            }
+            const attempt = saved ?? {
                 idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID(),
                 branchId: submitted.draft.quote.branchId, cartFingerprint: submitted.fingerprint, draftDigest
             };
@@ -345,14 +377,15 @@ export default function DeliveryCheckPage() {
                 attempt.idempotencyKey);
             if (!stillCurrent()) {
                 if (leftPage.current && readDeliveryCheckoutAttempt()?.idempotencyKey === attempt.idempotencyKey) return;
-                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).then(
-                    () => clearDeliveryCheckoutAttempt(attempt.idempotencyKey), () => undefined);
+                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
             openReservation(order, attempt);
         } catch (error) {
-            if (stillCurrent())
+            if (stillCurrent()) {
+                setRecovery(checkoutAttempt.current);
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
+            }
         } finally {setCheckoutPending(false);}
     }
 
@@ -388,12 +421,21 @@ export default function DeliveryCheckPage() {
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
                 <p className={styles.eyebrow}>Gokul Sweets / Delivery</p>
                 <h1>Your favourites, <em>closer to you.</em></h1>
-                {features?.deliveryCheckout && recovery && recovery.branchId === cart.branchId
-                    && (!branch || branch.id === recovery.branchId)
-                    && recovery.cartFingerprint === createCartFingerprint(cart.items) && (
-                    <button type="button" className={styles.action} disabled={checkoutPending} onClick={() => void resumeReservation()}>
-                        <T text="Check previous delivery reservation" />
-                    </button>
+                {features?.deliveryCheckout && recovery && (
+                    <section className={styles.card} aria-label="Previous delivery reservation">
+                        <div className={styles.actions}>
+                            <button type="button" className={styles.action} disabled={checkoutPending}
+                                onClick={() => void resolvePreviousReservation("recover")}>
+                                <T text="Check previous delivery reservation" />
+                            </button>
+                            <button type="button" className={styles.outline} disabled={checkoutPending}
+                                onClick={() => void resolvePreviousReservation("retire")}>
+                                <T text="Release previous delivery reservation" />
+                            </button>
+                        </div>
+                        {recoveryNeedsIdentity && !quote && <CustomerIdentityPanel key={identityRevision}
+                            mode="checkout" onSessionChange={onIdentity} />}
+                    </section>
                 )}
                 {!quote && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
 

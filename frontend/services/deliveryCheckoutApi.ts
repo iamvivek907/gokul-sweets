@@ -81,3 +81,10 @@ export function recoverDeliveryOrder(idempotencyKey: string, reservationReleaseK
         body: JSON.stringify({reservationReleaseKey}), credentials: "include", signal: AbortSignal.timeout(8000)
     });
 }
+
+export function retireDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string): Promise<void> {
+    return apiClient<void>("/api/storefront/delivery/orders/retire", {
+        method: "POST", headers: {"Idempotency-Key": idempotencyKey},
+        body: JSON.stringify({reservationReleaseKey}), credentials: "include", signal: AbortSignal.timeout(8000)
+    });
+}

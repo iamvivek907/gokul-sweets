@@ -38,6 +38,7 @@ try {
     let reservationCount = 0;
     let abandoned = 0;
     let releaseKey;
+    let staleAttemptKey;
     let paused = true;
     let resumeAttempts = 0;
     const oldPause = "1a6e785d-a021-499e-b372-43c4418b0dfe";
@@ -49,6 +50,7 @@ try {
     let testExpiredRetry = false;
     let testReloadRecovery = false;
     let recoveryLookups = 0;
+    let retireCalls = 0;
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
@@ -124,10 +126,16 @@ try {
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
+        } else if (path === "/api/storefront/delivery/orders/retire") {
+            assert.equal(request.headers()["idempotency-key"], staleAttemptKey);
+            assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
+            retireCalls++;
+            return route.fulfill({status: 204, headers});
         } else if (path === "/api/storefront/delivery/orders/recover") {
             assert.equal(request.headers()["idempotency-key"], replayAttemptKey);
             assert.equal(request.postDataJSON().reservationReleaseKey, replayReleaseKey);
-            if (++recoveryLookups === 1) return route.fulfill({status: 204, headers});
+            if (++recoveryLookups === 1) return route.fulfill({status: 403, headers, json: {}});
+            if (recoveryLookups === 2) return route.fulfill({status: 204, headers});
             json = {id: 904, orderNumber: "RECOVERED-DELIVERY-ORDER", branchId: 1, windowId: 5,
                 orderStatus: "PENDING_PAYMENT", totalAmount: 330, reservationExpired: true, paymentStatus: "PENDING",
                 reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
@@ -150,6 +158,7 @@ try {
                 reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
         } else if (path === "/api/storefront/delivery/orders") {
             reservationCount++;
+            staleAttemptKey = request.headers()["idempotency-key"];
             releaseKey = request.postDataJSON().reservationReleaseKey;
             assert.match(releaseKey, /^[0-9a-f-]{36}$/);
             assert.notEqual(releaseKey, request.headers()["idempotency-key"]);
@@ -241,10 +250,21 @@ try {
     testExpiredRetry = true;
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    const releasePrevious = page.getByRole("button", {name: "Release previous delivery reservation"});
+    await releasePrevious.click();
+    await page.getByText("Previous delivery attempt released. Review the delivery price to continue.", {exact: true}).waitFor();
+    assert.equal(retireCalls, 1);
     await review.click();
     const reserve = page.getByRole("button", {name: "Confirm delivery and continue to payment"});
     await reserve.click();
     await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
+    const address = page.getByLabel("Full delivery address");
+    await address.fill("House 21 Main Road");
+    await review.click();
+    await reserve.click();
+    await page.getByText("Check or release the previous delivery reservation before changing these details.", {exact: true}).waitFor();
+    await address.fill("House 20 Main Road");
+    await review.click();
     await reserve.click();
     await page.getByText("That delivery reservation is closed. Review the delivery price to reserve again.").waitFor();
     assert.equal(await review.isEnabled(), true);
@@ -261,10 +281,13 @@ try {
     await page.reload();
     const recover = page.getByRole("button", {name: "Check previous delivery reservation"});
     await recover.click();
+    await page.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await recover.click();
     await page.getByText("We could not find the reservation yet.", {exact: false}).waitFor();
     await recover.click();
     await page.waitForURL("**/checkout/payment/RECOVERED-DELIVERY-ORDER");
-    assert.equal(recoveryLookups, 2);
+    assert.equal(recoveryLookups, 3);
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const resume = page.getByRole("button", {name: "Resume checkout", exact: true});
