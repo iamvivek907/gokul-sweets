@@ -107,7 +107,7 @@ public class DeliveryOrderCreationService {
                     throw new IllegalStateException(
                             "This idempotency key belongs to a pickup order.");
                 ownership.requireDeliveryRecovery(existing.getId(), identityToken);
-                return response(existing);
+                return response(existing.getId());
             }
             if (attemptDeadline <= Instant.now(inventoryClock).getEpochSecond())
                 throw new ResponseStatusException(
@@ -188,7 +188,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             loyalty.reserve(saved, null);
             inventory.synchronizePendingDeliveryOrder(saved, prepared.validated());
             idempotency.linkOrder(idempotencyKey, saved);
-            return response(saved);
+            return response(saved.getId());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -206,7 +206,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @param identityToken current verified checkout identity, when required
      * @return the existing reservation or an empty result while no match is committed
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public java.util.Optional<Created> recover(
             UUID attemptKey, UUID releaseKey, String identityToken) {
         final long started =
@@ -225,7 +225,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 throw new ResponseStatusException(
                         HttpStatus.GONE, "The previous delivery attempt was closed.");
             }
-            return order.flatMap(found -> orders.findById(found.id())).map(this::response);
+            return order.map(found -> response(found.id()));
         } finally {
             MethodTiming.finish(
                     started, DeliveryOrderCreationService.class, "recover(UUID,UUID,String)");
@@ -526,39 +526,44 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
     }
 
     /**
-     * Returns response information for delivery order creation.
+     * Reads the authoritative checkout disposition under the same order lock that guards payment
+     * creation. The post-lock read sees a payment that committed while recovery waited.
      *
-     * @param order the order supplied to this method
-     * @return the {@code Created} result
+     * @param orderId the order already created or matched to the current checkout
+     * @return the current reservation and payment state
      */
-    private Created response(Order order) {
-        final long __gokulMethodStartedNanos =
-                MethodTiming.start(DeliveryOrderCreationService.class, "response(Order)");
+    private Created response(long orderId) {
+        final long started =
+                MethodTiming.start(DeliveryOrderCreationService.class, "response(long)");
         try {
-            var statuses =
-                    jdbc.queryForList(
-                            "SELECT payment_status FROM payments WHERE order_id=? ORDER BY"
-                                    + " created_at DESC,id DESC LIMIT 1",
-                            String.class,
-                            order.getId());
-            return new Created(
-                    order.getId(),
-                    order.getOrderNumber(),
-                    order.getBranch().getId(),
-                    order.getDeliveryWindowId(),
-                    order.getOrderStatus(),
-                    order.getTotalAmount(),
-                    order.getReservationExpiresAt(),
-                    order.getCreatedAt(),
-                    order.getReservationExpiresAt() != null
-                            && !order.getReservationExpiresAt()
-                                    .isAfter(LocalDateTime.now(inventoryClock)),
-                    statuses.isEmpty() ? null : PaymentStatus.valueOf(statuses.getFirst()));
+            jdbc.queryForObject("SELECT id FROM orders WHERE id=? FOR UPDATE", Long.class, orderId);
+            return jdbc.queryForObject(
+                    """
+SELECT o.id,o.order_number,o.branch_id,o.delivery_window_id,o.order_status,o.total_amount,
+       o.reservation_expires_at,o.created_at,
+       (SELECT p.payment_status FROM payments p WHERE p.order_id=o.id
+        ORDER BY p.created_at DESC,p.id DESC LIMIT 1)
+FROM orders o WHERE o.id=?
+""",
+                    (rs, row) -> {
+                        var deadline = rs.getObject(7, LocalDateTime.class);
+                        var payment = rs.getString(9);
+                        return new Created(
+                                rs.getLong(1),
+                                rs.getString(2),
+                                rs.getLong(3),
+                                rs.getLong(4),
+                                OrderStatus.valueOf(rs.getString(5)),
+                                rs.getBigDecimal(6),
+                                deadline,
+                                rs.getObject(8, LocalDateTime.class),
+                                deadline != null
+                                        && !deadline.isAfter(LocalDateTime.now(inventoryClock)),
+                                payment == null ? null : PaymentStatus.valueOf(payment));
+                    },
+                    orderId);
         } finally {
-            MethodTiming.finish(
-                    __gokulMethodStartedNanos,
-                    DeliveryOrderCreationService.class,
-                    "response(Order)");
+            MethodTiming.finish(started, DeliveryOrderCreationService.class, "response(long)");
         }
     }
 

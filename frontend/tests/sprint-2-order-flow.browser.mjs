@@ -136,6 +136,7 @@ try {
             assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
             assert.equal(request.postDataJSON().attemptProof, "server-issued-test-proof");
             retireCalls++;
+            allWindowsHeld = false;
             return route.fulfill({status: 204, headers});
         } else if (path === "/api/storefront/delivery/orders/recover") {
             assert.equal(request.headers()["idempotency-key"], replayAttemptKey);
@@ -256,10 +257,20 @@ try {
     testExpiredRetry = true;
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await page.waitForFunction(() => document.querySelector("#delivery-name")?.value === "Test Customer");
+    allWindowsHeld = true;
+    const checkArea = page.getByRole("button", {name: "Check area"});
+    const noWindows = page.getByText("No delivery windows are currently available.", {exact: true});
+    await checkArea.click();
+    await noWindows.waitFor();
+    const quotesBeforeRelease = quotes;
     const releasePrevious = page.getByRole("button", {name: "Release previous delivery reservation"});
     await releasePrevious.click();
     await page.getByText("Previous delivery attempt released. Review the delivery price to continue.", {exact: true}).waitFor();
+    await review.and(page.locator("button:enabled")).waitFor();
     assert.equal(retireCalls, 1);
+    assert.equal(quotes, quotesBeforeRelease + 1);
+    await noWindows.waitFor({state: "hidden"});
+    await page.locator('input[name="delivery-window"]').check();
     await review.click();
     const reserve = page.getByRole("button", {name: "Confirm delivery and continue to payment"});
     await reserve.click();
@@ -273,13 +284,14 @@ try {
     await review.click();
     await reserve.click();
     await page.getByText("That delivery reservation is closed. Review the delivery price to reserve again.").waitFor();
-    assert.equal(await review.isEnabled(), true);
+    await review.and(page.locator("button:enabled")).waitFor();
     assert.match(page.url(), /\/delivery\/check/);
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
     assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /EXPIRED-DELIVERY-ORDER/);
 
     testReloadRecovery = true;
     const expiredKey = replayAttemptKey;
+    await page.locator('input[name="delivery-window"]').check();
     await review.click();
     await reserve.click();
     await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
@@ -293,8 +305,6 @@ try {
     const previousReservation = page.getByRole("region", {name: "Previous delivery reservation"});
     await previousReservation.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
 
-    await page.reload();
-    await recover.and(page.locator("button:enabled")).waitFor();
     const otherAccount = page.waitForResponse(response =>
         new URL(response.url()).pathname === "/api/customer/identity/me"
         && response.request().method() === "GET");
@@ -302,8 +312,14 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await (await otherAccount).finished();
     await recover.waitFor({state: "hidden"});
+    allWindowsHeld = false;
+    await checkArea.click();
+    await review.and(page.locator("button:enabled")).waitFor();
+    await page.waitForFunction(() => document.querySelector("#delivery-phone")?.value.includes("9000000001"));
     customerPhone = "+919876543210";
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await recover.and(page.locator("button:enabled")).waitFor();
+    await page.reload();
     await recover.and(page.locator("button:enabled")).waitFor();
     await recover.click();
     await previousReservation.getByText("We could not find the reservation yet.", {exact: false}).waitFor();

@@ -284,8 +284,11 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         verify(inventory, never()).releasePendingOrderHolds(any(), any());
 
         var deadline = saved.getReservationExpiresAt();
-        saved.setReservationExpiresAt(LocalDateTime.now(ist).minusMinutes(1));
-        orders.saveAndFlush(saved);
+        jdbc.update(
+                "UPDATE orders SET reservation_expires_at=? WHERE id=?",
+                LocalDateTime.now(ist).minusMinutes(1),
+                saved.getId());
+        assertThat(saved.getReservationExpiresAt()).isEqualTo(deadline);
         Long paymentId =
                 jdbc.queryForObject(
                         "INSERT INTO payments(order_id,provider,amount,payment_status) VALUES"
@@ -305,8 +308,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                         () -> service.retire(attemptKey, releaseKey, offer.attempt().proof(), null))
                 .hasMessageContaining("payment first");
         jdbc.update("DELETE FROM payments WHERE id=?", paymentId);
-        saved.setReservationExpiresAt(deadline);
-        orders.saveAndFlush(saved);
+        jdbc.update(
+                "UPDATE orders SET reservation_expires_at=? WHERE id=?", deadline, saved.getId());
 
         // The paid-order transition uses the selected IST rider window rather than a pickup slot.
         saved.setOrderStatus(OrderStatus.CONFIRMED);
