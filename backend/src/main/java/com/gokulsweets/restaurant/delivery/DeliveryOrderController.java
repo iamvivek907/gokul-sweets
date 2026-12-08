@@ -104,6 +104,14 @@ public class DeliveryOrderController {
     }
 
     /**
+     * Proof used to retire a delivery price that may still be creating an order.
+     *
+     * @param reservationReleaseKey release key issued with the original quote
+     * @param attemptProof signed proof for both checkout keys
+     */
+    public record RetireRequest(UUID reservationReleaseKey, String attemptProof) {}
+
+    /**
      * Closes a matching unpaid delivery attempt before the browser can replace it.
      *
      * @param attemptKey original checkout idempotency key
@@ -114,21 +122,24 @@ public class DeliveryOrderController {
     @PostMapping("/api/storefront/delivery/orders/retire")
     public ResponseEntity<Void> retire(
             @RequestHeader("Idempotency-Key") UUID attemptKey,
-            @RequestBody AbandonRequest request,
+            @RequestBody RetireRequest request,
             HttpServletRequest servletRequest) {
         final long started =
                 MethodTiming.start(
                         DeliveryOrderController.class,
-                        "retire(UUID,AbandonRequest,HttpServletRequest)");
+                        "retire(UUID,RetireRequest,HttpServletRequest)");
         try {
             orders.retire(
-                    attemptKey, request.reservationReleaseKey(), identity.token(servletRequest));
+                    attemptKey,
+                    request.reservationReleaseKey(),
+                    request.attemptProof(),
+                    identity.token(servletRequest));
             return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
         } finally {
             MethodTiming.finish(
                     started,
                     DeliveryOrderController.class,
-                    "retire(UUID,AbandonRequest,HttpServletRequest)");
+                    "retire(UUID,RetireRequest,HttpServletRequest)");
         }
     }
 

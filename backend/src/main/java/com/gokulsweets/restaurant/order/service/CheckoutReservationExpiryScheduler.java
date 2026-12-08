@@ -27,8 +27,33 @@ public class CheckoutReservationExpiryScheduler {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Kolkata");
 
     private final OrderRepository orderRepository;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private final CheckoutReservationExpiryProcessor checkoutReservationExpiryProcessor;
+
+    /** Removes retired delivery keys after their signed create deadline has safely passed. */
+    @Scheduled(fixedDelayString = "${checkout.retired-delivery-cleanup-ms:60000}")
+    public void pruneRetiredDeliveryKeys() {
+        final long started =
+                MethodTiming.start(
+                        CheckoutReservationExpiryScheduler.class, "pruneRetiredDeliveryKeys()");
+        try {
+            if (dedicatedImportWorker) return;
+            jdbc.update(
+                    """
+DELETE FROM order_idempotency WHERE id IN (
+  SELECT id FROM order_idempotency
+  WHERE order_id IS NULL AND request_hash LIKE '!%' AND created_at < CURRENT_TIMESTAMP - interval '1 hour'
+  ORDER BY created_at,id LIMIT 1000 FOR UPDATE SKIP LOCKED
+)
+""");
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CheckoutReservationExpiryScheduler.class,
+                    "pruneRetiredDeliveryKeys()");
+        }
+    }
 
     /**
      * Performs the expire pending checkout reservations operation for checkout reservation expiry

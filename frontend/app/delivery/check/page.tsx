@@ -21,7 +21,7 @@ import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
 import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, recoverDeliveryOrder, retireDeliveryOrder, type CreatedDeliveryOrder, type DeliveryAcceptedQuote,
     type DeliveryCartCheck, type DeliveryOrderDraft} from "@/services/deliveryCheckoutApi";
-import {clearDeliveryCheckoutAttempt, deliveryDraftDigest, readDeliveryCheckoutAttempt,
+import {clearDeliveryCheckoutAttempt, deliveryAccountScope, deliveryDraftDigest, readDeliveryCheckoutAttempt,
     saveDeliveryCheckoutAttempt, type DeliveryCheckoutAttempt} from "@/lib/deliveryCheckoutAttempt";
 import styles from "./page.module.css";
 
@@ -48,6 +48,7 @@ export default function DeliveryCheckPage() {
     const [guestAllowed, setGuestAllowed] = useState(false);
     const [identity, setIdentity] = useState<CustomerSession | null>(null);
     const [identityRevision, setIdentityRevision] = useState(0);
+    const [identityChecked, setIdentityChecked] = useState(false);
     const [customerName, setCustomerName] = useState("");
     const [customerPhone, setCustomerPhone] = useState("");
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
@@ -56,6 +57,10 @@ export default function DeliveryCheckPage() {
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
     const [recovery, setRecovery] = useState<DeliveryCheckoutAttempt | null>(null);
     const [recoveryNeedsIdentity, setRecoveryNeedsIdentity] = useState(false);
+    const [recoveryMessage, setRecoveryMessage] = useState("");
+    const observedPhone = useRef<string | undefined>(undefined);
+    const scopeRevision = useRef(0);
+    const identityGeneration = useRef(0);
     const revision = useRef(0);
     const leftPage = useRef(false);
     const router = useRouter();
@@ -100,7 +105,9 @@ export default function DeliveryCheckPage() {
         const unsubscribe = subscribeCustomerIdentityChanges(() => {
             setSavedAddresses([]);
             setIdentity(null);
+            setIdentityChecked(false);
             setIdentityRevision(value => value + 1);
+            identityGeneration.current++;
             setGuestAllowed(false);
             setCustomerName("");
             setCustomerPhone("");
@@ -109,7 +116,7 @@ export default function DeliveryCheckPage() {
             checkoutAttempt.current = null;
             // Sign-in, logout, and profile edits share this event. Only the server can confirm
             // which account can reopen a previously submitted reservation.
-            setRecovery(readDeliveryCheckoutAttempt());
+            scopeRevision.current++;
             if (selectedSavedAddress.current) {
                 selectedSavedAddress.current = false;
                 setAddressLine(""); setLocality(""); setPostalCode(""); setPin("");
@@ -132,14 +139,46 @@ export default function DeliveryCheckPage() {
         });
     }, [activeCartKey]);
 
-    const onIdentity = useCallback((session: CustomerSession) => {
-        revision.current++;
-        setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
+    const onIdentity = useCallback(async (session: CustomerSession) => {
+        const phone = session.authenticated ? session.phone : undefined;
+        if (phone !== observedPhone.current) {
+            observedPhone.current = phone;
+            revision.current++;
+            setAccepted(null);
+            setCheckoutMessage("");
+            checkoutAttempt.current = null;
+        }
         setIdentity(session);
         if (!session.authenticated) setSavedAddresses([]);
         const contact = verifiedCheckoutContact(session);
         if (contact) {setCustomerName(contact.name); setCustomerPhone(contact.phone);}
+        const request = ++scopeRevision.current;
+        try {
+            const scope = await deliveryAccountScope(phone);
+            if (!leftPage.current && request === scopeRevision.current) {
+                setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
+            }
+        } catch { /* the checkout request still verifies the current identity */ }
     }, []);
+
+    useEffect(() => {
+        if (!features?.deliveryCheckout) return;
+        const controller = new AbortController();
+        void apiClient<CustomerSession>("/api/customer/identity/me", {
+            credentials: "include", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+        }).then(async session => {
+            const phone = session.authenticated ? session.phone : undefined;
+            const scope = await deliveryAccountScope(phone);
+            if (!controller.signal.aborted) {
+                observedPhone.current = phone;
+                setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
+            }
+        }).catch(() => { /* the recovery action reports identity errors */ }).finally(() => {
+            if (!controller.signal.aborted) setIdentityChecked(true);
+        });
+        return () => controller.abort();
+    }, [features?.deliveryCheckout, identityRevision]);
+
     function invalidateArea() {
         revision.current++;
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
@@ -293,15 +332,16 @@ export default function DeliveryCheckPage() {
     async function resolvePreviousReservation(action: "recover" | "retire") {
         if (!recovery || checkoutPending) return;
         const attempt = recovery;
-        const requestRevision = revision.current;
+        const accountGeneration = identityGeneration.current;
+        const identityAtStart = observedPhone.current;
         setCheckoutPending(true);
-        setCheckoutMessage("");
+        setRecoveryMessage("");
         function current() {
-            return !leftPage.current && requestRevision === revision.current;
+            return !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
         }
         try {
             if (action === "retire") {
-                await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
+                await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey, attempt.proof);
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
                 if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
                 setRecovery(saved => saved?.idempotencyKey === attempt.idempotencyKey ? null : saved);
@@ -315,7 +355,7 @@ export default function DeliveryCheckPage() {
             if (!current()) return;
             setRecoveryNeedsIdentity(false);
             if (order) openReservation(order, attempt);
-            else setCheckoutMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
+            else setRecoveryMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
         } catch (error) {
             if (!current()) return;
             if (error instanceof ApiError && error.status === 410) {
@@ -327,9 +367,9 @@ export default function DeliveryCheckPage() {
                 setCheckoutMessage("That delivery reservation is closed. Review the delivery price to reserve again.");
             } else if (error instanceof ApiError && [401, 403].includes(error.status)) {
                 setRecoveryNeedsIdentity(true);
-                setCheckoutMessage("Verify the original phone number to recover your delivery reservation.");
+                setRecoveryMessage("Verify the original phone number to recover your delivery reservation.");
             } else {
-                setCheckoutMessage(action === "retire" && error instanceof ApiError && error.status === 409
+                setRecoveryMessage(action === "retire" && error instanceof ApiError && error.status === 409
                     ? "The previous reservation could not be released. Check its order and payment before starting another."
                     : "Could not check the previous delivery reservation. Please try again.");
             }
@@ -358,25 +398,34 @@ export default function DeliveryCheckPage() {
         }
         setCheckoutPending(true); setCheckoutMessage("");
         try {
-            const draftDigest = await deliveryDraftDigest(submitted.draft);
+            const [draftDigest, accountScope] = await Promise.all([
+                deliveryDraftDigest(submitted.draft), deliveryAccountScope(identity?.authenticated ? identity.phone : undefined)
+            ]);
             if (!stillCurrent()) return;
-            const saved = checkoutAttempt.current ?? readDeliveryCheckoutAttempt() ?? recovery;
+            const saved = readDeliveryCheckoutAttempt(accountScope)
+                ?? (checkoutAttempt.current?.accountScope === accountScope ? checkoutAttempt.current : null)
+                ?? (recovery?.accountScope === accountScope ? recovery : null);
             if (saved && saved.draftDigest !== draftDigest) {
                 setRecovery(saved);
                 setCheckoutMessage("Check or release the previous delivery reservation before changing these details.");
                 return;
             }
-            const attempt = saved ?? {
-                idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID(),
-                branchId: submitted.draft.quote.branchId, cartFingerprint: submitted.fingerprint, draftDigest
-            };
+            const issued = submitted.quote.attempt;
+            if (!saved && !issued) {
+                setAccepted(null);
+                setCheckoutMessage("Review the delivery price again to start a new reservation.");
+                return;
+            }
+            const attempt = saved ?? {...issued!, accountScope,
+                cartFingerprint: submitted.fingerprint, draftDigest};
+            setRecovery(attempt);
             checkoutAttempt.current = attempt;
             saveDeliveryCheckoutAttempt(attempt);
             const order = await createDeliveryOrder({...submitted.draft,
-                acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey},
+                acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey, attemptProof: attempt.proof},
                 attempt.idempotencyKey);
             if (!stillCurrent()) {
-                if (leftPage.current && readDeliveryCheckoutAttempt()?.idempotencyKey === attempt.idempotencyKey) return;
+                if (leftPage.current && readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
                 await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
@@ -424,16 +473,17 @@ export default function DeliveryCheckPage() {
                 {features?.deliveryCheckout && recovery && (
                     <section className={styles.card} aria-label="Previous delivery reservation">
                         <div className={styles.actions}>
-                            <button type="button" className={styles.action} disabled={checkoutPending}
+                            <button type="button" className={styles.action} disabled={checkoutPending || !identityChecked}
                                 onClick={() => void resolvePreviousReservation("recover")}>
                                 <T text="Check previous delivery reservation" />
                             </button>
-                            <button type="button" className={styles.outline} disabled={checkoutPending}
+                            <button type="button" className={styles.outline} disabled={checkoutPending || !identityChecked}
                                 onClick={() => void resolvePreviousReservation("retire")}>
                                 <T text="Release previous delivery reservation" />
                             </button>
                         </div>
-                        {recoveryNeedsIdentity && !quote && <CustomerIdentityPanel key={identityRevision}
+                        {recoveryMessage && <p role="alert" className={styles.result}>{recoveryMessage}</p>}
+                        {recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision}
                             mode="checkout" onSessionChange={onIdentity} />}
                     </section>
                 )}
@@ -518,7 +568,8 @@ export default function DeliveryCheckPage() {
                             <span className={styles.step}>03 / DELIVERY CHECKOUT</span>
                             <h2 id="delivery-checkout">Choose a window, then review the price.</h2>
                             <p>Rider windows remain provisional until your order is created. All times are IST.</p>
-                            <CustomerIdentityPanel key={identityRevision} mode="checkout" onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />
+                            {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
+                                onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
                             <form onSubmit={reviewPrice}>
                                 <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>

@@ -203,7 +203,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var draft =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, windowId, "Customer", "9999999999", "12 Main Road", null);
-        UUID releaseKey = UUID.randomUUID();
+        var offer = accepted.preview(draft);
+        UUID releaseKey = offer.attempt().releaseKey();
         var request =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote,
@@ -211,9 +212,10 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                         "Customer",
                         "9999999999",
                         "12 Main Road",
-                        accepted.preview(draft).token(),
-                        releaseKey);
-        UUID attemptKey = UUID.randomUUID();
+                        offer.token(),
+                        releaseKey,
+                        offer.attempt().proof());
+        UUID attemptKey = offer.attempt().idempotencyKey();
         String idempotencyKey = attemptKey.toString();
 
         var first = service.create(request, idempotencyKey, null);
@@ -299,7 +301,8 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                                             com.gokulsweets.restaurant.payment.enums.PaymentStatus
                                                     .PENDING);
                         });
-        assertThatThrownBy(() -> service.retire(attemptKey, releaseKey, null))
+        assertThatThrownBy(
+                        () -> service.retire(attemptKey, releaseKey, offer.attempt().proof(), null))
                 .hasMessageContaining("payment first");
         jdbc.update("DELETE FROM payments WHERE id=?", paymentId);
         saved.setReservationExpiresAt(deadline);
@@ -370,7 +373,7 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                                             com.gokulsweets.restaurant.order.enums.OrderStatus
                                                     .CANCELLED);
                         });
-        service.retire(attemptKey, releaseKey, null);
+        service.retire(attemptKey, releaseKey, offer.attempt().proof(), null);
         var expiredRetry = service.create(request, idempotencyKey, null);
         assertThat(expiredRetry.orderNumber()).isEqualTo(first.orderNumber());
         assertThat(expiredRetry.reservationExpired()).isTrue();
@@ -386,13 +389,40 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         verify(inventory)
                 .releasePendingOrderHolds(first.orderNumber(), "Checkout reservation expired.");
 
-        UUID retiredInFlight = UUID.randomUUID();
-        service.retire(retiredInFlight, releaseKey, null);
-        service.retire(retiredInFlight, releaseKey, null);
-        assertThatThrownBy(() -> service.create(request, retiredInFlight.toString(), null))
+        var retiredOffer = accepted.preview(draft);
+        var retired = retiredOffer.attempt();
+        UUID unrelatedKey = UUID.randomUUID();
+        assertThatThrownBy(
+                        () ->
+                                service.retire(
+                                        unrelatedKey, releaseKey, offer.attempt().proof(), null))
+                .hasMessageContaining("could not be verified");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM order_idempotency WHERE idempotency_key=?",
+                                Integer.class,
+                                unrelatedKey.toString()))
+                .isZero();
+        service.retire(retired.idempotencyKey(), retired.releaseKey(), retired.proof(), null);
+        service.retire(retired.idempotencyKey(), retired.releaseKey(), retired.proof(), null);
+        var retiredRequest =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote,
+                        windowId,
+                        "Customer",
+                        "9999999999",
+                        "12 Main Road",
+                        retiredOffer.token(),
+                        retired.releaseKey(),
+                        retired.proof());
+        assertThatThrownBy(
+                        () ->
+                                service.create(
+                                        retiredRequest, retired.idempotencyKey().toString(), null))
                 .hasMessageContaining("already used");
-        assertThatThrownBy(() -> service.recover(retiredInFlight, releaseKey, null))
+        assertThatThrownBy(
+                        () -> service.recover(retired.idempotencyKey(), retired.releaseKey(), null))
                 .hasMessageContaining("410 GONE");
-        assertThat(service.recover(retiredInFlight, UUID.randomUUID(), null)).isEmpty();
+        assertThat(service.recover(retired.idempotencyKey(), UUID.randomUUID(), null)).isEmpty();
     }
 }

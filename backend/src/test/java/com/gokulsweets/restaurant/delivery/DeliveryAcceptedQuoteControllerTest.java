@@ -14,12 +14,21 @@ class DeliveryAcceptedQuoteControllerTest {
     void previewIsHiddenUntilAllDeliveryDependenciesAreEnabled() {
         var flags = new EnhancementProperties();
         var service = mock(DeliveryAcceptedQuoteService.class);
-        var controller = new DeliveryAcceptedQuoteController(flags, service);
-        assertThat(controller.preview(null).getStatusCode().value()).isEqualTo(404);
+        var controller =
+                new DeliveryAcceptedQuoteController(
+                        flags,
+                        service,
+                        mock(
+                                com.gokulsweets.restaurant.customer.identity.VerifiedOrderOwnership
+                                        .class),
+                        mock(
+                                com.gokulsweets.restaurant.customer.identity.TrustedCheckoutIdentity
+                                        .class));
+        assertThat(controller.preview(null, null).getStatusCode().value()).isEqualTo(404);
         flags.setDeliveryAcceptedQuote(true);
-        assertThat(controller.preview(null).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.preview(null, null).getStatusCode().value()).isEqualTo(404);
         flags.setDeliveryAddressBoundaries(true);
-        assertThat(controller.preview(null).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.preview(null, null).getStatusCode().value()).isEqualTo(404);
         verifyNoInteractions(service);
         flags.setDeliveryRiderHolds(true);
         var response =
@@ -38,6 +47,6 @@ class DeliveryAcceptedQuoteControllerTest {
                         "2026-09-27T10:05:00Z",
                         "token");
         when(service.preview(null)).thenReturn(response);
-        assertThat(controller.preview(null).getBody()).isEqualTo(response);
+        assertThat(controller.preview(null, null).getBody()).isEqualTo(response);
     }
 }

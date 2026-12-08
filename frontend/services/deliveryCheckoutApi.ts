@@ -21,6 +21,7 @@ export interface DeliveryOrderDraft {
     addressLine: string;
     acceptedQuoteToken?: string;
     reservationReleaseKey?: string;
+    attemptProof?: string;
 }
 
 export interface DeliveryAcceptedQuote {
@@ -40,6 +41,7 @@ export interface DeliveryAcceptedQuote {
     currency: string;
     expiresAt: string;
     token: string;
+    attempt?: {idempotencyKey: string; releaseKey: string; proof: string};
 }
 
 export interface CreatedDeliveryOrder {
@@ -82,9 +84,9 @@ export function recoverDeliveryOrder(idempotencyKey: string, reservationReleaseK
     });
 }
 
-export function retireDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string): Promise<void> {
+export function retireDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string, attemptProof: string): Promise<void> {
     return apiClient<void>("/api/storefront/delivery/orders/retire", {
         method: "POST", headers: {"Idempotency-Key": idempotencyKey},
-        body: JSON.stringify({reservationReleaseKey}), credentials: "include", signal: AbortSignal.timeout(8000)
+        body: JSON.stringify({reservationReleaseKey, attemptProof}), credentials: "include", signal: AbortSignal.timeout(8000)
     });
 }

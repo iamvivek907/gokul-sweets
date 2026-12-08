@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -90,6 +91,14 @@ public class DeliveryOrderCreationService {
                 throw new IllegalStateException("Delivery order creation is disabled.");
             validate(request);
             ownership.requireCheckoutIdentity(request.customerPhone(), identityToken);
+            if (request.reservationReleaseKey() != null) lockAttempt(idempotencyKey);
+            long attemptDeadline =
+                    request.reservationReleaseKey() == null
+                            ? Long.MAX_VALUE
+                            : acceptedQuotes.attemptDeadline(
+                                    idempotencyKey,
+                                    request.reservationReleaseKey(),
+                                    request.attemptProof());
             String fingerprint = fingerprint(request);
             var claim = idempotency.claim(idempotencyKey, fingerprint);
             if (!claim.newRequest()) {
@@ -100,6 +109,10 @@ public class DeliveryOrderCreationService {
                 ownership.requireDeliveryRecovery(existing.getId(), identityToken);
                 return response(existing);
             }
+            if (attemptDeadline <= Instant.now(inventoryClock).getEpochSecond())
+                throw new ResponseStatusException(
+                        HttpStatus.GONE,
+                        "This delivery attempt expired. Review the current price again.");
             var prepared = preparation.prepare(request.quote(), request.windowId());
             acceptedQuotes.accept(request, prepared.price(), prepared.economics());
             String holdKey = "delivery-" + digest(idempotencyKey);
@@ -220,39 +233,44 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     }
 
     /**
-     * Retires a browser attempt before replacement. The idempotency key insert serializes against a
-     * create still in flight and prevents a delayed create from acquiring the key after it has been
-     * retired. A linked order is released only before payment starts.
+     * Retires an unpaid reservation or closes a verified attempt that has not yet created one.
      *
      * @param attemptKey original idempotency key
      * @param releaseKey checkout proof for this order
+     * @param attemptProof signed server authorization for these keys and their creation deadline
      * @param identityToken current checkout identity
      */
     @Transactional
-    public void retire(UUID attemptKey, UUID releaseKey, String identityToken) {
+    public void retire(
+            UUID attemptKey, UUID releaseKey, String attemptProof, String identityToken) {
         final long started =
-                MethodTiming.start(DeliveryOrderCreationService.class, "retire(UUID,UUID,String)");
+                MethodTiming.start(
+                        DeliveryOrderCreationService.class, "retire(UUID,UUID,String,String)");
         try {
-            if (attemptKey == null
-                    || attemptKey.version() != 4
-                    || attemptKey.variant() != 2
-                    || releaseKey == null
-                    || releaseKey.version() != 4
-                    || releaseKey.variant() != 2) {
+            if (attemptKey == null || releaseKey == null)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "A delivery attempt is required.");
-            }
-            String retired = retiredHash(releaseKey);
-            if (jdbc.update(
-                            """
+            lockAttempt(attemptKey.toString());
+            var order = findRecoverableOrder(attemptKey, releaseKey, identityToken);
+            if (order.isEmpty()) {
+                long deadline =
+                        acceptedQuotes.attemptDeadline(
+                                attemptKey.toString(), releaseKey, attemptProof);
+                // After the signed deadline, a delayed create cannot acquire a reservation.
+                if (deadline <= Instant.now(inventoryClock).getEpochSecond()) return;
+                if (!flags.deliveryCheckoutReady())
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Delivery checkout is unavailable. Try again shortly.");
+                String retired = retiredHash(releaseKey);
+                if (jdbc.update(
+                                """
 INSERT INTO order_idempotency(idempotency_key,request_hash,created_at)
 VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT (idempotency_key) DO NOTHING
 """,
-                            attemptKey.toString(),
-                            retired)
-                    == 1) return;
-            var order = findRecoverableOrder(attemptKey, releaseKey, identityToken);
-            if (order.isEmpty()) {
+                                attemptKey.toString(),
+                                retired)
+                        == 1) return;
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 "SELECT EXISTS(SELECT 1 FROM order_idempotency WHERE"
@@ -282,7 +300,25 @@ FROM orders o WHERE o.id=?
             }
         } finally {
             MethodTiming.finish(
-                    started, DeliveryOrderCreationService.class, "retire(UUID,UUID,String)");
+                    started, DeliveryOrderCreationService.class, "retire(UUID,UUID,String,String)");
+        }
+    }
+
+    /**
+     * Serializes creation and retirement until the respective transaction commits.
+     *
+     * @param key original checkout idempotency key
+     */
+    private void lockAttempt(String key) {
+        final long started =
+                MethodTiming.start(DeliveryOrderCreationService.class, "lockAttempt(String)");
+        try {
+            jdbc.queryForObject(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('delivery:' || ?,0))",
+                    Object.class,
+                    key);
+        } finally {
+            MethodTiming.finish(started, DeliveryOrderCreationService.class, "lockAttempt(String)");
         }
     }
 
@@ -536,6 +572,7 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
      * @param addressLine the address line
      * @param acceptedQuoteToken the accepted quote token
      * @param reservationReleaseKey optional checkout-scoped key for releasing an unpaid hold
+     * @param attemptProof server-issued proof for release-enabled checkout keys
      */
     public record CreateRequest(
             DeliveryCapacityService.QuoteRequest quote,
@@ -544,7 +581,8 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
             String customerPhone,
             String addressLine,
             String acceptedQuoteToken,
-            UUID reservationReleaseKey) {
+            UUID reservationReleaseKey,
+            String attemptProof) {
 
         /**
          * Builds a delivery draft without an early-release key for compatible callers.
@@ -570,6 +608,7 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
                     customerPhone,
                     addressLine,
                     acceptedQuoteToken,
+                    null,
                     null);
         }
     }

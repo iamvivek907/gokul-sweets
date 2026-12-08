@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -64,6 +65,9 @@ public class DeliveryAcceptedQuoteService {
             String taxAmount,
             String totalAmount) {}
 
+    /** Server-issued keys and proof scoped to one delivery attempt and its price deadline. */
+    public record Attempt(UUID idempotencyKey, UUID releaseKey, String proof) {}
+
     /**
      * Immutable quote data contract.
      *
@@ -83,6 +87,7 @@ public class DeliveryAcceptedQuoteService {
      * @param paymentFee the payment fee
      * @param paymentFeeTax the payment fee tax
      * @param paymentFeeRate the payment fee rate
+     * @param attempt server-issued reservation keys for this price
      */
     public record Quote(
             long windowId,
@@ -100,7 +105,8 @@ public class DeliveryAcceptedQuoteService {
             String token,
             String paymentFee,
             String paymentFeeTax,
-            String paymentFeeRate) {
+            String paymentFeeRate,
+            Attempt attempt) {
 
         /**
          * Creates a quote instance.
@@ -149,7 +155,8 @@ public class DeliveryAcceptedQuoteService {
                     token,
                     "0.00",
                     "0.00",
-                    "0.00");
+                    "0.00",
+                    null);
         }
     }
 
@@ -209,7 +216,8 @@ public class DeliveryAcceptedQuoteService {
                     token,
                     price.paymentFee().toPlainString(),
                     price.paymentFeeTax().toPlainString(),
-                    price.paymentFeeRate().toPlainString());
+                    price.paymentFeeRate().toPlainString(),
+                    issueAttempt(expiry));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -260,6 +268,66 @@ public class DeliveryAcceptedQuoteService {
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
                     "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment)");
+        }
+    }
+
+    /**
+     * Issues an independent proof for the two keys after the price has been validated.
+     *
+     * @param expiry expiry of the associated delivery quote in epoch seconds
+     * @return one server-generated checkout attempt
+     */
+    private Attempt issueAttempt(long expiry) {
+        final long started =
+                MethodTiming.start(DeliveryAcceptedQuoteService.class, "issueAttempt(long)");
+        try {
+            UUID key = UUID.randomUUID();
+            UUID release = UUID.randomUUID();
+            return new Attempt(
+                    key,
+                    release,
+                    expiry + "." + sign("delivery-attempt:" + expiry + ":" + key + ":" + release));
+        } finally {
+            MethodTiming.finish(started, DeliveryAcceptedQuoteService.class, "issueAttempt(long)");
+        }
+    }
+
+    /**
+     * Verifies that the server issued the two keys together and returns the signed deadline.
+     *
+     * @param key original idempotency key
+     * @param release original reservation release key
+     * @param proof proof returned by price preview
+     * @return the signed epoch-second deadline
+     */
+    long attemptDeadline(String key, UUID release, String proof) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class, "attemptDeadline(String,UUID,String)");
+        try {
+            if (key == null
+                    || release == null
+                    || proof == null
+                    || !proof.matches("[0-9]{10,12}\\.[A-Za-z0-9_-]{43}")) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "Review the delivery price to start a checkout.");
+            }
+            var parts = proof.split("\\.", 2);
+            String expected = sign("delivery-attempt:" + parts[0] + ":" + key + ":" + release);
+            if (!MessageDigest.isEqual(
+                    expected.getBytes(StandardCharsets.US_ASCII),
+                    parts[1].getBytes(StandardCharsets.US_ASCII))) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "The previous checkout could not be verified.");
+            }
+            return Long.parseLong(parts[0]);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "attemptDeadline(String,UUID,String)");
         }
     }
 

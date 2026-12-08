@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
 
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -31,6 +32,8 @@ try {
     }, {branch, product});
     let signedIn = true;
     let customerSignedIn = false;
+    let customerPhone = "+919876543210";
+    let allWindowsHeld = false;
     let accepted = false;
     let key;
     let decisions = 0;
@@ -75,7 +78,7 @@ try {
         else if (path === "/api/branches/2") json = alternate;
         else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
         else if (path === "/api/customer/identity/me") json = customerSignedIn
-            ? {authenticated: true, name: "Test Customer", phone: "+919876543210"} : {authenticated: false};
+            ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
         else if (path === "/api/customer/identity/account") json = {
             addresses: [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}]
         };
@@ -116,7 +119,8 @@ try {
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
             assert.equal(request.postDataJSON().latitude, 26.85);
-            json = quotes === 1
+            json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
+                : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
                 : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
@@ -125,10 +129,12 @@ try {
             json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
-                expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
+                expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote",
+                attempt: {idempotencyKey: randomUUID(), releaseKey: randomUUID(), proof: "server-issued-test-proof"}};
         } else if (path === "/api/storefront/delivery/orders/retire") {
             assert.equal(request.headers()["idempotency-key"], staleAttemptKey);
             assert.equal(request.postDataJSON().reservationReleaseKey, releaseKey);
+            assert.equal(request.postDataJSON().attemptProof, "server-issued-test-proof");
             retireCalls++;
             return route.fulfill({status: 204, headers});
         } else if (path === "/api/storefront/delivery/orders/recover") {
@@ -278,13 +284,29 @@ try {
     await reserve.click();
     await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
     assert.notEqual(replayAttemptKey, expiredKey);
-    await page.reload();
     const recover = page.getByRole("button", {name: "Check previous delivery reservation"});
+    allWindowsHeld = true;
+    await page.getByRole("button", {name: "Check area"}).click();
+    await page.getByText("No delivery windows are currently available.", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("heading", {name: "Choose a window, then review the price."}).count(), 0);
     await recover.click();
-    await page.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
+    const previousReservation = page.getByRole("region", {name: "Previous delivery reservation"});
+    await previousReservation.getByText("Verify the original phone number to recover your delivery reservation.", {exact: true}).waitFor();
+
+    await page.reload();
+    await recover.and(page.locator("button:enabled")).waitFor();
+    const otherAccount = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/customer/identity/me"
+        && response.request().method() === "GET");
+    customerPhone = "+919000000001";
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await (await otherAccount).finished();
+    await recover.waitFor({state: "hidden"});
+    customerPhone = "+919876543210";
+    await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await recover.and(page.locator("button:enabled")).waitFor();
     await recover.click();
-    await page.getByText("We could not find the reservation yet.", {exact: false}).waitFor();
+    await previousReservation.getByText("We could not find the reservation yet.", {exact: false}).waitFor();
     await recover.click();
     await page.waitForURL("**/checkout/payment/RECOVERED-DELIVERY-ORDER");
     assert.equal(recoveryLookups, 3);
