@@ -55,10 +55,17 @@ try {
     let recoveryLookups = 0;
     let retireCalls = 0;
     let heldAreaQuote;
-    function delayNextAreaQuote() {
+    function delayNextAreaQuote(staleResponse = true) {
         let finish;
-        heldAreaQuote = new Promise(resolve => {finish = resolve;});
+        const gate = new Promise(resolve => {finish = resolve;});
+        heldAreaQuote = {gate, staleResponse};
         return finish;
+    }
+    let heldIdentityResponses;
+    function delayIdentityResponses() {
+        let finish;
+        heldIdentityResponses = new Promise(resolve => {finish = resolve;});
+        return () => { heldIdentityResponses = undefined; finish(); };
     }
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
@@ -83,8 +90,11 @@ try {
         else if (path === "/api/branches/1") json = branch;
         else if (path === "/api/branches/2") json = alternate;
         else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
-        else if (path === "/api/customer/identity/me") json = customerSignedIn
-            ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
+        else if (path === "/api/customer/identity/me") {
+            await heldIdentityResponses;
+            json = customerSignedIn
+                ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
+        }
         else if (path === "/api/customer/identity/account") json = {
             addresses: [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}]
         };
@@ -123,10 +133,11 @@ try {
         } else if (path === "/api/storefront/delivery/quote") {
             quotes++;
             if (heldAreaQuote) {
-                const gate = heldAreaQuote;
+                const {gate, staleResponse} = heldAreaQuote;
                 heldAreaQuote = undefined;
                 await gate;
-                return route.fulfill({headers, json: {provisionalWindows: [], orderable: false, notice: "Stale area response"}});
+                if (staleResponse)
+                    return route.fulfill({headers, json: {provisionalWindows: [], orderable: false, notice: "Stale area response"}});
             }
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
@@ -366,6 +377,55 @@ try {
     await recover.click();
     await page.waitForURL("**/checkout/payment/RECOVERED-DELIVERY-ORDER");
     assert.equal(recoveryLookups, 3);
+
+    await page.evaluate(() => {
+        sessionStorage.setItem("gokul-delivery-checkout-attempts", JSON.stringify([{
+            idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID(), proof: "guest-attempt",
+            accountScope: "guest", cartFingerprint: "test-cart", draftDigest: "0".repeat(64)
+        }]));
+    });
+    const finishInitialIdentity = delayIdentityResponses();
+    const finishInitialQuote = delayNextAreaQuote(false);
+    await page.goto(`${base}/delivery/check?restore=1`);
+    await recover.waitFor();
+    await page.getByLabel("Use a saved address").waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        checkArea.click()
+    ]);
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"),
+        Promise.resolve().then(finishInitialIdentity)
+    ]);
+    await recover.waitFor({state: "hidden"});
+    finishInitialQuote();
+    await review.and(page.locator("button:enabled")).waitFor();
+    await page.getByLabel("Full delivery address").fill("House 20 Main Road");
+    await page.evaluate(() => sessionStorage.removeItem("gokul-delivery-checkout-attempts"));
+
+    // Simulate the lifecycle of a page restored from the browser's Back/Forward cache.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true})));
+    assert.equal(await page.locator("#delivery-pin").count(), 0);
+    assert.equal(await page.locator("#delivery-address").count(), 0);
+    const finishRestoredIdentity = delayIdentityResponses();
+    customerSignedIn = false;
+    const restoredIdentity = page.waitForRequest(r => new URL(r.url()).pathname === "/api/customer/identity/me");
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true})));
+    await restoredIdentity;
+    assert.equal(await page.locator("#delivery-pin").count(), 0);
+    assert.equal(await review.count(), 0);
+    finishRestoredIdentity();
+    await checkArea.waitFor();
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "");
+    assert.equal(await review.count(), 0);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const resume = page.getByRole("button", {name: "Resume checkout", exact: true});

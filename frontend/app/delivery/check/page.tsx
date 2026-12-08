@@ -5,6 +5,7 @@ import {T} from "@/lib/language";
 import Link from "next/link";
 import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {useRouter} from "next/navigation";
+import {flushSync} from "react-dom";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {verifiedCheckoutContact} from "@/lib/checkoutIdentity";
@@ -65,11 +66,12 @@ export default function DeliveryCheckPage() {
     const [verificationAttemptKey, setVerificationAttemptKey] = useState<string | null>(null);
     const recoveryNeedsIdentity = recovery != null && recovery.idempotencyKey === verificationAttemptKey;
     const [recoveryMessage, setRecoveryMessage] = useState("");
-    const observedPhone = useRef<string | undefined>(undefined);
+    const observedPhone = useRef<string | undefined | null>(null);
     const scopeRevision = useRef(0);
     const identityGeneration = useRef(0);
     const revision = useRef(0);
     const leftPage = useRef(false);
+    const pageHideCount = useRef(0);
     const router = useRouter();
     const cart = useCart();
     const {branch} = useSelectedBranch();
@@ -109,6 +111,8 @@ export default function DeliveryCheckPage() {
         const previous = observedPhone.current;
         if (phone === previous) return;
         observedPhone.current = phone;
+        // The first observation establishes a scope for an already-running anonymous area check.
+        if (previous === null) return;
         if (previous || selectedSavedAddress.current) clearCustomerAddress();
         else forgetAreaRequest();
         setVerificationAttemptKey(null);
@@ -137,6 +141,7 @@ export default function DeliveryCheckPage() {
         let controller: AbortController;
         function load() {
             controller?.abort();
+            if (leftPage.current) return;
             controller = new AbortController();
             const signal = controller.signal;
             void apiClient<{addresses: SavedAddress[]}>("/api/customer/identity/account", {
@@ -152,13 +157,12 @@ export default function DeliveryCheckPage() {
                     ? "" : "Saved addresses are unavailable. You can enter your address manually.");
             });
         }
-        load();
-        const unsubscribe = subscribeCustomerIdentityChanges(() => {
+        function invalidateAccount(leftDocument: boolean) {
+            controller?.abort();
             setSavedAddresses([]);
             setIdentity(null);
             setIdentityChecked(false);
-            setRecheckingAccount(!!observedPhone.current);
-            setIdentityRevision(value => value + 1);
+            setRecheckingAccount(leftDocument || !!observedPhone.current);
             identityGeneration.current++;
             setGuestAllowed(false);
             setCustomerName("");
@@ -169,11 +173,37 @@ export default function DeliveryCheckPage() {
             // Sign-in, logout, and profile edits share this event. Only the server can confirm
             // which account can reopen a previously submitted reservation.
             scopeRevision.current++;
-            if (selectedSavedAddress.current) clearCustomerAddress();
+            if (leftDocument || selectedSavedAddress.current) clearCustomerAddress();
             else forgetAreaRequest();
+        }
+        function recheckAccount(leftDocument: boolean) {
+            if (leftPage.current) return;
+            invalidateAccount(leftDocument);
+            setIdentityRevision(value => value + 1);
             load();
-        }, {revalidateOnResume: false});
-        return () => {controller?.abort(); unsubscribe();};
+        }
+        function hidePage(event: PageTransitionEvent) {
+            if (!event.persisted) return;
+            leftPage.current = true;
+            pageHideCount.current++;
+            // Clear private inputs before the browser can save a snapshot for Back or Forward.
+            flushSync(() => invalidateAccount(true));
+        }
+        function restorePage(event: PageTransitionEvent) {
+            if (!event.persisted) return;
+            leftPage.current = false;
+            recheckAccount(true);
+        }
+        load();
+        const unsubscribe = subscribeCustomerIdentityChanges(() => recheckAccount(false), {revalidateOnResume: false});
+        window.addEventListener("pagehide", hidePage);
+        window.addEventListener("pageshow", restorePage);
+        return () => {
+            controller?.abort();
+            unsubscribe();
+            window.removeEventListener("pagehide", hidePage);
+            window.removeEventListener("pageshow", restorePage);
+        };
     }, [features?.deliveryCheckout, addressOwner, addressRetry, clearCustomerAddress, forgetAreaRequest]);
 
     useEffect(() => {
@@ -192,6 +222,7 @@ export default function DeliveryCheckPage() {
     }, [activeCartKey]);
 
     const onIdentity = useCallback(async (session: CustomerSession) => {
+        if (leftPage.current) return;
         const phone = session.authenticated ? session.phone : undefined;
         observeCustomerPhone(phone);
         setIdentity(session);
@@ -208,9 +239,10 @@ export default function DeliveryCheckPage() {
     }, [observeCustomerPhone]);
 
     useEffect(() => {
-        if (!features?.deliveryCheckout) return;
+        if (!features?.deliveryCheckout || leftPage.current) return;
         const controller = new AbortController();
         const scopeAtStart = scopeRevision.current;
+        const generationAtStart = identityGeneration.current;
         void apiClient<CustomerSession>("/api/customer/identity/me", {
             credentials: "include", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
         }).then(async session => {
@@ -224,7 +256,7 @@ export default function DeliveryCheckPage() {
             if (!controller.signal.aborted && scopeAtStart === scopeRevision.current && observedPhone.current)
                 clearCustomerAddress();
         }).finally(() => {
-            if (!controller.signal.aborted) {
+            if (!controller.signal.aborted && generationAtStart === identityGeneration.current) {
                 setIdentityChecked(true);
                 setRecheckingAccount(false);
             }
@@ -502,6 +534,7 @@ export default function DeliveryCheckPage() {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
         }
         const requestRevision = revision.current;
+        const pageHideCountAtSubmission = pageHideCount.current;
         function stillCurrent() {
             const liveCart = parseCart(getCartSnapshot());
             return !leftPage.current && revision.current === requestRevision
@@ -538,7 +571,8 @@ export default function DeliveryCheckPage() {
                 acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey, attemptProof: attempt.proof},
                 attempt.idempotencyKey);
             if (!stillCurrent()) {
-                if (leftPage.current && readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
+                if ((leftPage.current || pageHideCount.current !== pageHideCountAtSubmission) &&
+                    readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
                 await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
