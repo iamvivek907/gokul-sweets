@@ -62,10 +62,17 @@ try {
         return finish;
     }
     let heldIdentityResponses;
-    function delayIdentityResponses() {
+    let heldAddressResponses;
+    function delayIdentityResponses(addressesOnly = false) {
         let finish;
-        heldIdentityResponses = new Promise(resolve => {finish = resolve;});
-        return () => { heldIdentityResponses = undefined; finish(); };
+        const gate = new Promise(resolve => {finish = resolve;});
+        if (addressesOnly) heldAddressResponses = gate;
+        else heldIdentityResponses = gate;
+        return () => {
+            if (addressesOnly) heldAddressResponses = undefined;
+            else heldIdentityResponses = undefined;
+            finish();
+        };
     }
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
@@ -92,10 +99,13 @@ try {
         else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
         else if (path === "/api/customer/identity/me") {
             await heldIdentityResponses;
+            if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
             json = customerSignedIn
                 ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
-                json.addresses = [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}];
+                json.addresses = customerPhone.endsWith("0001")
+                    ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
+                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}];
         }
         else if (path === "/api/admin/auth/me") {
             if (!signedIn) return route.fulfill({status: 401, headers, json: {}});
@@ -471,6 +481,66 @@ try {
     assert.equal(await page.locator("#delivery-pin").inputValue(), "");
     assert.equal(await page.locator("#delivery-locality").inputValue(), "");
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
+
+    // A late verification-panel read cannot leave a previous account's address book available.
+    customerSignedIn = true;
+    customerPhone = "+919876543210";
+    await page.goto(`${base}/delivery/check?address-owner=1`);
+    await savedAddress.selectOption("10");
+    await page.getByText("Saved address selected. Confirm the pin and check availability.", {exact: true}).waitFor();
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").click();
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
+    assert.equal(await page.locator("#delivery-postal-code").inputValue(), "226001");
+    assert.equal(await page.locator("#delivery-service-date").inputValue(), today);
+    assert.equal(await page.locator("#delivery-pin").inputValue(), "26.85,80.94");
+    assert.equal(await page.locator("#delivery-locality").evaluate(input => input.form.checkValidity()), true);
+    const finishNewAddressBook = delayIdentityResponses(true);
+    customerPhone = "+919000000001";
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        page.waitForRequest(privateSessionRequest),
+        checkArea.click()
+    ]);
+    assert.equal(await savedAddress.count(), 0);
+    finishNewAddressBook();
+    await savedAddress.getByRole("option", {name: "Other home · Other locality", exact: true}).waitFor({state: "attached"});
+    assert.equal(await savedAddress.getByRole("option", {name: "Home · Main Road", exact: true}).count(), 0);
+
+    // Backgrounding before initial identity discovery still requires a new foreground read.
+    customerPhone = "+919876543210";
+    const finishHiddenInitialIdentity = delayIdentityResponses();
+    const hiddenInitialIdentity = page.waitForRequest(privateSessionRequest);
+    await page.goto(`${base}/delivery/check?initial-background=1`);
+    await hiddenInitialIdentity;
+    await checkArea.waitFor();
+    await page.locator("#delivery-locality").click();
+    await page.locator("#delivery-locality").fill("Main Road");
+    await page.locator("#delivery-postal-code").fill("226001");
+    await page.locator("#delivery-service-date").fill(today);
+    await page.locator("#delivery-pin").fill("26.85,80.94");
+    const finishPublicQuote = delayNextAreaQuote(false);
+    await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
+        checkArea.click()
+    ]);
+    await setVisibility("hidden");
+    const hiddenResponse = page.waitForResponse(r => privateSessionRequest(r.request()));
+    finishHiddenInitialIdentity();
+    await (await hiddenResponse).finished();
+    assert.equal(await savedAddress.count(), 0);
+    const finishVisibleIdentity = delayIdentityResponses();
+    customerSignedIn = false;
+    const visibleIdentity = page.waitForRequest(privateSessionRequest);
+    await setVisibility("visible");
+    await visibleIdentity;
+    finishPublicQuote();
+    assert.equal(await savedAddress.count(), 0);
+    finishVisibleIdentity();
+    await review.waitFor();
+    assert.equal(await savedAddress.count(), 0);
+    assert.equal(await review.isEnabled(), false);
 
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const resume = page.getByRole("button", {name: "Resume checkout", exact: true});

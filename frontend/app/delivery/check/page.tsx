@@ -68,6 +68,7 @@ export default function DeliveryCheckPage() {
     const recoveryNeedsIdentity = recovery != null && recovery.idempotencyKey === verificationAttemptKey;
     const [recoveryMessage, setRecoveryMessage] = useState("");
     const observedPhone = useRef<string | undefined | null>(null);
+    const [currentAddressOwner, setCurrentAddressOwner] = useState<string | undefined>();
     const scopeRevision = useRef(0);
     const identityGeneration = useRef(0);
     const revision = useRef(0);
@@ -77,7 +78,9 @@ export default function DeliveryCheckPage() {
     const router = useRouter();
     const cart = useCart();
     const {branch} = useSelectedBranch();
-    const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+    const [addressBook, setAddressBook] = useState<{owner: string; addresses: SavedAddress[]} | null>(null);
+    const savedAddresses = addressBook && addressBook.owner === currentAddressOwner && !recheckingAccount
+        ? addressBook.addresses : [];
     const [savedAddressError, setSavedAddressError] = useState("");
     const [addressRetry, setAddressRetry] = useState(0);
     const activeCartKey = JSON.stringify([branch?.id, cart.branchId, createCartFingerprint(cart.items), !!cart.meals?.length]);
@@ -112,6 +115,9 @@ export default function DeliveryCheckPage() {
         const previous = observedPhone.current;
         if (phone === previous) return;
         observedPhone.current = phone;
+        setCurrentAddressOwner(phone);
+        setAddressBook(null);
+        setSavedAddressError("");
         // The first observation establishes a scope for an already-running anonymous area check.
         if (previous === null) return;
         if (previous || selectedSavedAddress.current) clearCustomerAddress();
@@ -140,7 +146,7 @@ export default function DeliveryCheckPage() {
     useEffect(() => {
         if (!features?.deliveryCheckout) return;
         function invalidateAccount(reason: "identity" | "history" | "foreground") {
-            setSavedAddresses([]);
+            setAddressBook(null);
             setSavedAddressError("");
             setIdentity(null);
             setIdentityChecked(false);
@@ -166,11 +172,13 @@ export default function DeliveryCheckPage() {
         function onVisibilityChange() {
             if (leftPage.current) return;
             if (document.visibilityState === "hidden") {
-                if (!observedPhone.current || recheckOnForeground.current) return;
+                if (recheckOnForeground.current) return;
                 recheckOnForeground.current = true;
-                pageSuspensionCount.current++;
-                // Hide private checkout while preserving any anonymous availability request.
-                flushSync(() => invalidateAccount("foreground"));
+                // A pending identity check can still become authenticated while hidden.
+                if (observedPhone.current !== undefined) {
+                    pageSuspensionCount.current++;
+                    flushSync(() => invalidateAccount("foreground"));
+                }
             } else if (recheckOnForeground.current) {
                 recheckOnForeground.current = false;
                 setIdentityRevision(value => value + 1);
@@ -218,11 +226,16 @@ export default function DeliveryCheckPage() {
     }, [activeCartKey]);
 
     const onIdentity = useCallback(async (session: CustomerSession) => {
-        if (leftPage.current || recheckOnForeground.current) return;
+        if (leftPage.current || recheckOnForeground.current || document.visibilityState === "hidden") return;
         const phone = session.authenticated ? session.phone : undefined;
+        const ownerChanged = observedPhone.current !== null && phone !== observedPhone.current;
         observeCustomerPhone(phone);
         setIdentity(session);
-        if (!session.authenticated) setSavedAddresses([]);
+        if (ownerChanged) {
+            identityGeneration.current++;
+            setIdentityChecked(false);
+            setIdentityRevision(value => value + 1);
+        }
         const contact = verifiedCheckoutContact(session);
         if (contact) {setCustomerName(contact.name); setCustomerPhone(contact.phone);}
         const request = ++scopeRevision.current;
@@ -236,6 +249,10 @@ export default function DeliveryCheckPage() {
 
     useEffect(() => {
         if (!features?.deliveryCheckout || leftPage.current) return;
+        if (document.visibilityState === "hidden") {
+            recheckOnForeground.current = true;
+            return;
+        }
         const controller = new AbortController();
         const scopeAtStart = scopeRevision.current;
         const generationAtStart = identityGeneration.current;
@@ -244,20 +261,20 @@ export default function DeliveryCheckPage() {
         }).then(async session => {
             const phone = session.authenticated ? session.phone : undefined;
             const scope = await deliveryAccountScope(phone);
-            if (controller.signal.aborted || generationAtStart !== identityGeneration.current) return;
+            if (controller.signal.aborted || generationAtStart !== identityGeneration.current || recheckOnForeground.current) return;
             if (scopeAtStart === scopeRevision.current) {
                 observeCustomerPhone(phone);
                 setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
             }
             if (!phone || phone !== observedPhone.current) {
-                setSavedAddresses([]);
+                setAddressBook(null);
                 return;
             }
-            setSavedAddresses(session.addresses ?? []);
+            setAddressBook({owner: phone, addresses: session.addresses ?? []});
             setSavedAddressError("");
         }).catch(() => {
-            if (controller.signal.aborted || generationAtStart !== identityGeneration.current) return;
-            setSavedAddresses([]);
+            if (controller.signal.aborted || generationAtStart !== identityGeneration.current || recheckOnForeground.current) return;
+            setAddressBook(null);
             if (scopeAtStart === scopeRevision.current && observedPhone.current) {
                 clearCustomerAddress();
                 setSavedAddressError("Saved addresses are unavailable. You can enter your address manually.");
@@ -277,6 +294,7 @@ export default function DeliveryCheckPage() {
     }
 
     function chooseSavedAddress(id: number) {
+        if (addressBook?.owner !== observedPhone.current || recheckOnForeground.current) return;
         const address = savedAddresses.find(item => item.id === id);
         if (!address) return;
         invalidateArea();

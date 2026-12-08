@@ -395,9 +395,14 @@ try {
     await search.press("ArrowDown");
     await search.press("Enter");
     assert.equal(await search.inputValue(), "Paneer Samosa");
-    await search.fill("");
-    await search.blur();
+    // Dish selection moves focus on the next animation frame. Wait for that handoff
+    // before returning to the search input, or the pending focus can close Recent searches.
+    await page.waitForFunction(() => {
+      const dish = document.getElementById("gokul-product-1")?.closest("[data-menu-product-card]");
+      return dish != null && document.activeElement === dish;
+    });
     await search.focus();
+    await search.fill("");
     await page
       .getByRole("listbox", { name: "Recent searches", exact: true })
       .waitFor();
