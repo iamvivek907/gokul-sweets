@@ -24,6 +24,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -381,6 +382,46 @@ class CustomerIdentityControllerTest {
                                         insecure))
                 .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(exchange);
+    }
+
+    @Test
+    void checkoutAddressesComeFromTheSameVerifiedSessionAsTheIdentity() {
+        features.setCustomerOtpIdentity(true);
+        features.setCustomerAccountHub(true);
+        var request = request();
+        request.setCookies(new Cookie("__Host-gokul-customer", "session-token"));
+        var subject = UUID.randomUUID();
+        when(sessions.subject(eq(ConsentEnvironment.DEV), eq("session-token"), any()))
+                .thenReturn(Optional.of(subject));
+        when(subjects.profile(ConsentEnvironment.DEV, subject))
+                .thenReturn(
+                        Optional.of(
+                                new VerifiedCustomerPhoneLookup.Profile("+919876543210", null)));
+
+        assertThat(controller.me(request).getBody()).doesNotContainKey("addresses");
+        verifyNoInteractions(accountHub);
+        request.addParameter("includeAddresses", "true");
+
+        features.setCustomerAccountHub(false);
+        assertThat(controller.me(request).getBody()).doesNotContainKey("addresses");
+        verifyNoInteractions(accountHub);
+        features.setCustomerAccountHub(true);
+        var addresses =
+                List.of(
+                        new CustomerAccountHub.Address(
+                                1L, "Home", "Test street", "Test area", "274407"));
+        when(accountHub.addresses("DEV", subject)).thenReturn(addresses);
+        assertThat(controller.me(request).getBody())
+                .containsEntry("phone", "+919876543210")
+                .containsEntry("addresses", addresses);
+        verify(accountHub).addresses("DEV", subject);
+
+        when(sessions.subject(eq(ConsentEnvironment.DEV), eq("session-token"), any()))
+                .thenReturn(Optional.empty());
+        assertThat(controller.me(request).getBody())
+                .containsEntry("authenticated", false)
+                .doesNotContainKey("addresses");
+        verifyNoMoreInteractions(accountHub);
     }
 
     @Test

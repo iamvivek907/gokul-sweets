@@ -106,21 +106,6 @@ WHERE f.environment = ? AND f.subject_id = ? ORDER BY f.created_at DESC, f.produ
                             (rs, row) -> rs.getLong(1),
                             environment,
                             subject);
-            var addresses =
-                    jdbc.query(
-                            """
-SELECT id, label, address_line, locality, postal_code FROM verified_customer_addresses
-WHERE environment = ? AND subject_id = ? ORDER BY id DESC
-""",
-                            (rs, row) ->
-                                    new Address(
-                                            rs.getLong(1),
-                                            rs.getString(2),
-                                            rs.getString(3),
-                                            rs.getString(4),
-                                            rs.getString(5)),
-                            environment,
-                            subject);
             var preferences =
                     jdbc
                             .query(
@@ -139,12 +124,42 @@ WHERE environment = ? AND subject_id = ?
             return new Snapshot(
                     paid == null ? 0 : paid,
                     favourites,
-                    addresses,
+                    addresses(environment, subject),
                     preferences,
                     new CustomerVisitPolicy(jdbc).completed(environment, subject));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, CustomerAccountHub.class, "snapshot(String,UUID)");
+        }
+    }
+
+    /**
+     * Lists the saved addresses for the current server-verified customer.
+     *
+     * @param environment the customer's identity environment
+     * @param subject the server-verified customer subject
+     * @return saved addresses ordered from newest to oldest
+     */
+    @Transactional(readOnly = true)
+    public List<Address> addresses(String environment, UUID subject) {
+        final long started = MethodTiming.start(CustomerAccountHub.class, "addresses(String,UUID)");
+        try {
+            return jdbc.query(
+                    """
+SELECT id, label, address_line, locality, postal_code FROM verified_customer_addresses
+WHERE environment = ? AND subject_id = ? ORDER BY id DESC
+""",
+                    (rs, row) ->
+                            new Address(
+                                    rs.getLong(1),
+                                    rs.getString(2),
+                                    rs.getString(3),
+                                    rs.getString(4),
+                                    rs.getString(5)),
+                    environment,
+                    subject);
+        } finally {
+            MethodTiming.finish(started, CustomerAccountHub.class, "addresses(String,UUID)");
         }
     }
 
