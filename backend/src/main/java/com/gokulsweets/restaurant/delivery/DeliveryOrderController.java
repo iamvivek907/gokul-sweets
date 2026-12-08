@@ -63,6 +63,47 @@ public class DeliveryOrderController {
     }
 
     /**
+     * Looks up an earlier checkout without creating a second reservation.
+     *
+     * @param attemptKey original checkout idempotency key
+     * @param request checkout-scoped reservation proof
+     * @param servletRequest the current customer identity context
+     * @return current reservation or an empty response when it has not been found
+     */
+    @PostMapping("/api/storefront/delivery/orders/recover")
+    public ResponseEntity<DeliveryOrderCreationService.Created> recover(
+            @RequestHeader("Idempotency-Key") UUID attemptKey,
+            @RequestBody AbandonRequest request,
+            HttpServletRequest servletRequest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOrderController.class,
+                        "recover(UUID,AbandonRequest,HttpServletRequest)");
+        try {
+            var order =
+                    orders.recover(
+                            attemptKey,
+                            request.reservationReleaseKey(),
+                            identity.token(servletRequest));
+            return order.map(
+                            found ->
+                                    ResponseEntity.ok()
+                                            .cacheControl(CacheControl.noStore())
+                                            .body(found))
+                    .orElseGet(
+                            () ->
+                                    ResponseEntity.noContent()
+                                            .cacheControl(CacheControl.noStore())
+                                            .build());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOrderController.class,
+                    "recover(UUID,AbandonRequest,HttpServletRequest)");
+        }
+    }
+
+    /**
      * Handles {@code POST /api/storefront/delivery/orders} for delivery order.
      *
      * @param idempotencyKey the idempotency key supplied to this method

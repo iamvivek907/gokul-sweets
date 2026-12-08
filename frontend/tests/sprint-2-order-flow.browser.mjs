@@ -42,10 +42,13 @@ try {
     let resumeAttempts = 0;
     const oldPause = "1a6e785d-a021-499e-b372-43c4418b0dfe";
     const newPause = "d63891cc-a434-439c-8283-11bc2446e02a";
+    const laterPause = "7609c717-ad48-4b58-818d-df75d5fc4f9b";
     let pauseToken = oldPause;
     let replayAttemptKey;
     let replayReleaseKey;
     let testExpiredRetry = false;
+    let testReloadRecovery = false;
+    let recoveryLookups = 0;
     let releaseReservation;
     const reservationGate = new Promise(resolve => {releaseReservation = resolve;});
     const decision = () => ({
@@ -90,7 +93,7 @@ try {
                 pauseToken = newPause;
                 return route.fulfill({status: 409, headers, json: {}});
             }
-            assert.equal(url.searchParams.get("pauseToken"), newPause);
+            assert.equal(url.searchParams.get("pauseToken"), laterPause);
             paused = false;
             return route.fulfill({status: 204, headers});
         } else if (path.endsWith("/GOKUL-PAID-TEST/decision")) {
@@ -121,6 +124,17 @@ try {
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote"};
+        } else if (path === "/api/storefront/delivery/orders/recover") {
+            assert.equal(request.headers()["idempotency-key"], replayAttemptKey);
+            assert.equal(request.postDataJSON().reservationReleaseKey, replayReleaseKey);
+            if (++recoveryLookups === 1) return route.fulfill({status: 204, headers});
+            json = {id: 904, orderNumber: "RECOVERED-DELIVERY-ORDER", branchId: 1, windowId: 5,
+                orderStatus: "PENDING_PAYMENT", totalAmount: 330, reservationExpired: true, paymentStatus: "PENDING",
+                reservationExpiresAt: new Date(Date.now() - 60000).toISOString(), createdAt: new Date().toISOString()};
+        } else if (path === "/api/storefront/delivery/orders" && testReloadRecovery) {
+            replayAttemptKey = request.headers()["idempotency-key"];
+            replayReleaseKey = request.postDataJSON().reservationReleaseKey;
+            return route.abort("failed");
         } else if (path === "/api/storefront/delivery/orders" && testExpiredRetry) {
             const checkoutKey = request.headers()["idempotency-key"];
             const checkoutReleaseKey = request.postDataJSON().reservationReleaseKey;
@@ -238,12 +252,36 @@ try {
     assert.equal(await page.evaluate(() => localStorage.getItem("gokul-pending-order")), null);
     assert.doesNotMatch(await page.evaluate(() => localStorage.getItem("gokul-order-history") ?? ""), /EXPIRED-DELIVERY-ORDER/);
 
+    testReloadRecovery = true;
+    const expiredKey = replayAttemptKey;
+    await review.click();
+    await reserve.click();
+    await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
+    assert.notEqual(replayAttemptKey, expiredKey);
+    await page.reload();
+    const recover = page.getByRole("button", {name: "Check previous delivery reservation"});
+    await recover.click();
+    await page.getByText("We could not find the reservation yet.", {exact: false}).waitFor();
+    await recover.click();
+    await page.waitForURL("**/checkout/payment/RECOVERED-DELIVERY-ORDER");
+    assert.equal(recoveryLookups, 2);
+
     await page.goto(`${base}/admin/order-desk?branch=1`);
     const resume = page.getByRole("button", {name: "Resume checkout", exact: true});
     await resume.click();
+    await page.getByRole("button", {name: "Confirm resume checkout"}).click();
     await page.getByText("The checkout pause changed. Review the latest branch status before resuming.").waitFor();
     assert.equal(paused, true);
     await resume.click();
+    const confirmResume = page.getByRole("button", {name: "Confirm resume checkout"});
+    await confirmResume.waitFor();
+    pauseToken = laterPause;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText("Another order timed out. Review the updated pause before confirming.").waitFor();
+    assert.equal(await confirmResume.count(), 0);
+    assert.equal(resumeAttempts, 1);
+    await resume.click();
+    await confirmResume.click();
     await page.getByText("Branch checkout resumed.", {exact: true}).waitFor();
     assert.equal(await page.getByRole("button", {name: "Save settings", exact: true}).count(), 0);
     assert.equal(paused, false);

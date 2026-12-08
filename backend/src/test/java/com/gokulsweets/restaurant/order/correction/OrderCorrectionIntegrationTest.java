@@ -1124,7 +1124,14 @@ WHERE id=?
         UUID pauseToken = acceptance.settings(source).pauseToken();
         assertThat(pauseToken).isNotNull();
         assertThat(acceptance.settings(source))
-                .isEqualTo(new OrderAcceptance.Settings(false, null, true, List.of(), pauseToken));
+                .isEqualTo(
+                        new OrderAcceptance.Settings(
+                                false,
+                                null,
+                                true,
+                                List.of(),
+                                pauseToken,
+                                acceptance.settings(source).lastTimeoutAt()));
         assertThatThrownBy(() -> acceptance.settings(target))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> acceptance.resume(target, pauseToken))

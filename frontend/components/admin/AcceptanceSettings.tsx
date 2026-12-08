@@ -1,11 +1,11 @@
 "use client";
 
-import {useEffect, useState, type FormEvent} from "react";
+import {useEffect, useState} from "react";
 import {adminFetch} from "@/services/adminApi";
 import {T} from "@/lib/language";
 
 type Policy = {enabled: boolean; deadlineSeconds: number; dutyLeadId: number; backupId: number; managerId: number};
-type Settings = {available: boolean; policy: Policy | null; paused: boolean; pauseToken?: string | null; roster: {
+type Settings = {available: boolean; policy: Policy | null; paused: boolean; pauseToken?: string | null; lastTimeoutAt?: string | null; roster: {
     id: number; name: string; manager: boolean
 }[]};
 const empty: Policy = {enabled: false, deadlineSeconds: 180, dutyLeadId: 0, backupId: 0, managerId: 0};
@@ -19,6 +19,7 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
     const [settings, setSettings] = useState<Settings | null>(null);
     const [draft, setDraft] = useState(empty);
     const [notice, setNotice] = useState("");
+    const [reviewedPause, setReviewedPause] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [revision, setRevision] = useState(0);
     const path = `/api/admin/order-acceptance/branches/${branchId}`;
@@ -26,6 +27,7 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
     useEffect(() => {
         const controller = new AbortController();
         let loading = false;
+        let initialized = false;
         async function load() {
             if (loading) return;
             loading = true;
@@ -37,7 +39,8 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
                 const next = await response.json() as Settings;
                 if (controller.signal.aborted) return;
                 setSettings(next);
-                if (!pauseOnly) setDraft(next.policy ?? empty);
+                if (!pauseOnly && !initialized) setDraft(next.policy ?? empty);
+                initialized = true;
             } catch {
                 if (!controller.signal.aborted) setNotice("Could not load acceptance settings.");
             } finally {
@@ -46,8 +49,8 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
         }
         void load();
         const refreshOnReturn = () => {if (document.visibilityState === "visible") void load();};
-        const refresh = pauseOnly ? window.setInterval(refreshOnReturn, 15000) : undefined;
-        if (pauseOnly) document.addEventListener("visibilitychange", refreshOnReturn);
+        const refresh = window.setInterval(refreshOnReturn, 15000);
+        document.addEventListener("visibilitychange", refreshOnReturn);
         return () => {
             controller.abort();
             window.clearInterval(refresh);
@@ -55,11 +58,10 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
         };
     }, [path, authorization, pauseOnly, revision]);
 
-    async function save(event: FormEvent<HTMLFormElement>, action: "configure" | "resume") {
-        event.preventDefault();
+    async function save(action: "configure" | "resume") {
         if (busy) return;
-        const pauseToken = settings?.pauseToken;
-        if (action === "resume" && !pauseToken) return;
+        const pauseToken = reviewedPause;
+        if (action === "resume" && (!pauseToken || pauseToken !== settings?.pauseToken)) return;
         if (action === "configure" && new Set([draft.dutyLeadId, draft.backupId, draft.managerId]).size !== 3) {
             setNotice("Choose three different staff members.");
             return;
@@ -74,12 +76,14 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
                 signal: AbortSignal.timeout(12000)
             });
             if (action === "resume" && response.status === 409) {
+                setReviewedPause(null);
                 setSettings(previous => previous ? {...previous, pauseToken: null} : previous);
                 setNotice("The checkout pause changed. Review the latest branch status before resuming.");
                 setRevision(value => value + 1);
                 return;
             }
             if (!response.ok) throw new Error("Acceptance settings could not be saved.");
+            setReviewedPause(null);
             setNotice(action === "resume" ? "Branch checkout resumed." : "Acceptance settings saved.");
             setRevision(value => value + 1);
         } catch {
@@ -92,11 +96,26 @@ export default function AcceptanceSettings({branchId, authorization, pauseOnly}:
     if (!settings?.available && !settings?.paused) return notice ? <p role="status"><T text={notice}/></p> : null;
     return <details className="mb-4 rounded-xl border border-stone-300 bg-white p-4 text-stone-900" open={settings.paused || undefined}>
         <summary className="min-h-11 cursor-pointer font-semibold"><T text="Branch acceptance settings"/></summary>
-        {settings.paused && <form onSubmit={event => void save(event, "resume")} className="mb-4">
+        {settings.paused && <div className="mb-4">
             <p><T text="Checkout is paused after a missed order. Confirm the branch is staffed before resuming."/></p>
-            <button disabled={busy || !settings.pauseToken} className="mt-2 min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white"><T text="Resume checkout"/></button>
-        </form>}
-        {settings.available && <form onSubmit={event => void save(event, "configure")} className="grid gap-3">
+            {settings.lastTimeoutAt && <p className="mt-1 text-sm">
+                <T text="Latest missed order"/> <time dateTime={settings.lastTimeoutAt}>
+                    {new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "medium"}).format(new Date(settings.lastTimeoutAt))} IST
+                </time>
+            </p>}
+            {reviewedPause && reviewedPause !== settings.pauseToken &&
+                <p role="status" className="mt-2"><T text="Another order timed out. Review the updated pause before confirming."/></p>}
+            {reviewedPause && reviewedPause === settings.pauseToken
+                ? <button type="button" disabled={busy} onClick={() => void save("resume")} className="mt-2 min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white">
+                    <T text="Confirm resume checkout"/>
+                </button>
+                : <button type="button" disabled={busy || !settings.pauseToken}
+                    onClick={() => setReviewedPause(settings.pauseToken ?? null)}
+                    className="mt-2 min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white">
+                    <T text="Resume checkout"/>
+                </button>}
+        </div>}
+        {settings.available && <form onSubmit={event => {event.preventDefault(); void save("configure");}} className="grid gap-3">
             <label className="flex min-h-11 items-center gap-2">
                 <input type="checkbox" checked={draft.enabled} onChange={event => setDraft({...draft, enabled: event.target.checked})}/>
                 <T text="Require staff acceptance on newly paid orders"/>

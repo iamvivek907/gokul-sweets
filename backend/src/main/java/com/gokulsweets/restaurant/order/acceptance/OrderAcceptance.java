@@ -65,7 +65,8 @@ public class OrderAcceptance {
             Policy policy,
             boolean paused,
             List<RosterMember> roster,
-            UUID pauseToken) {}
+            UUID pauseToken,
+            OffsetDateTime lastTimeoutAt) {}
 
     /**
      * Loads the branch pause for assigned managers and the full policy for configuration
@@ -98,12 +99,14 @@ FROM branch_order_acceptance_settings WHERE branch_id=?
                                                     rs.getLong(5)),
                                             rs.getTimestamp(6) != null,
                                             List.of(),
-                                            rs.getObject(7, UUID.class)),
+                                            rs.getObject(7, UUID.class),
+                                            rs.getObject(6, OffsetDateTime.class)),
                             branchId);
             boolean paused = !stored.isEmpty() && stored.getFirst().paused();
             UUID pauseToken = paused ? stored.getFirst().pauseToken() : null;
+            OffsetDateTime lastTimeoutAt = paused ? stored.getFirst().lastTimeoutAt() : null;
             if (manager || (!enabled && !paused))
-                return new Settings(false, null, paused, List.of(), pauseToken);
+                return new Settings(false, null, paused, List.of(), pauseToken, lastTimeoutAt);
             var roster =
                     jdbc.query(
                             """
@@ -124,7 +127,8 @@ ORDER BY u.full_name,u.id
                     stored.isEmpty() ? null : stored.getFirst().policy(),
                     paused,
                     roster,
-                    pauseToken);
+                    pauseToken,
+                    lastTimeoutAt);
         } finally {
             MethodTiming.finish(started, OrderAcceptance.class, "settings(long)");
         }
@@ -508,7 +512,7 @@ WHERE order_id=? AND state='PENDING' AND deadline<=clock_timestamp()
                     == 1) {
                 jdbc.update(
                         "UPDATE branch_order_acceptance_settings SET"
-                                + " paused_at=COALESCE(paused_at,clock_timestamp()),"
+                                + " paused_at=clock_timestamp(),"
                                 + " pause_token=gen_random_uuid() WHERE branch_id=?",
                         branchId);
                 jdbc.update(

@@ -19,8 +19,10 @@ import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
-import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, type DeliveryAcceptedQuote,
+import {abandonDeliveryOrder, createDeliveryOrder, previewDeliveryPrice, recoverDeliveryOrder, type CreatedDeliveryOrder, type DeliveryAcceptedQuote,
     type DeliveryCartCheck, type DeliveryOrderDraft} from "@/services/deliveryCheckoutApi";
+import {clearDeliveryCheckoutAttempt, deliveryDraftDigest, readDeliveryCheckoutAttempt,
+    saveDeliveryCheckoutAttempt, type DeliveryCheckoutAttempt} from "@/lib/deliveryCheckoutAttempt";
 import styles from "./page.module.css";
 
 type SavedAddress = {id: number; label: string; addressLine: string; locality: string; postalCode: string};
@@ -51,8 +53,10 @@ export default function DeliveryCheckPage() {
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
     const [checkoutPending, setCheckoutPending] = useState(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
-    const checkoutAttempt = useRef<{idempotencyKey: string; releaseKey: string} | null>(null);
+    const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
+    const [recovery, setRecovery] = useState<DeliveryCheckoutAttempt | null>(null);
     const revision = useRef(0);
+    const leftPage = useRef(false);
     const router = useRouter();
     const cart = useCart();
     const {branch} = useSelectedBranch();
@@ -64,7 +68,12 @@ export default function DeliveryCheckPage() {
     const selectedSavedAddress = useRef(false);
     const addressOwner = identity?.authenticated ? identity.phone : null;
 
-    useEffect(() => () => {revision.current++;}, []);
+    useEffect(() => {
+        let mounted = true;
+        leftPage.current = false;
+        queueMicrotask(() => {if (mounted) setRecovery(readDeliveryCheckoutAttempt());});
+        return () => {mounted = false; leftPage.current = true;};
+    }, []);
 
     useEffect(() => {
         if (!features?.deliveryCheckout) return;
@@ -97,6 +106,8 @@ export default function DeliveryCheckPage() {
             setAccepted(null);
             revision.current++;
             checkoutAttempt.current = null;
+            clearDeliveryCheckoutAttempt();
+            setRecovery(null);
             if (selectedSavedAddress.current) {
                 selectedSavedAddress.current = false;
                 setAddressLine(""); setLocality(""); setPostalCode(""); setPin("");
@@ -252,6 +263,52 @@ export default function DeliveryCheckPage() {
         } finally {setCheckoutPending(false);}
     }
 
+    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt) {
+        const pending = order.orderStatus === "PENDING_PAYMENT";
+        const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
+        const paymentNeedsFollowUp = order.paymentStatus != null && order.paymentStatus !== "FAILED" && order.paymentStatus !== "EXPIRED";
+        const closed = order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired);
+        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+        checkoutAttempt.current = null;
+        setRecovery(null);
+        if (closed && !paymentNeedsFollowUp) {
+            setAccepted(null);
+            setCheckoutMessage("That delivery reservation is closed. Review the delivery price to reserve again.");
+            return;
+        }
+        addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
+        if (!pending) {
+            router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
+            return;
+        }
+        savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
+            branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
+            totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
+            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint});
+        router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
+    }
+
+    async function resumeReservation() {
+        if (!recovery || checkoutPending) return;
+        const attempt = recovery;
+        const requestRevision = revision.current;
+        setCheckoutPending(true);
+        setCheckoutMessage("");
+        try {
+            const order = await recoverDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
+            const liveCart = parseCart(getCartSnapshot());
+            if (leftPage.current || requestRevision !== revision.current || liveCart.branchId !== attempt.branchId
+                || createCartFingerprint(liveCart.items) !== attempt.cartFingerprint) return;
+            if (order) openReservation(order, attempt);
+            else setCheckoutMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
+        } catch (error) {
+            if (requestRevision === revision.current)
+                setCheckoutMessage(error instanceof ApiError && [401, 403].includes(error.status)
+                    ? "Verify the original phone number to recover your delivery reservation."
+                    : "Could not check the previous delivery reservation. Please try again.");
+        } finally {setCheckoutPending(false);}
+    }
+
     async function placeOrder() {
         if (!features?.deliveryCheckout || !accepted || checkoutPending) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
@@ -267,42 +324,32 @@ export default function DeliveryCheckPage() {
         const requestRevision = revision.current;
         function stillCurrent() {
             const liveCart = parseCart(getCartSnapshot());
-            return revision.current === requestRevision
+            return !leftPage.current && revision.current === requestRevision
                 && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
                 && liveCart.branchId === submitted.draft.quote.branchId
                 && createCartFingerprint(liveCart.items) === submitted.fingerprint;
         }
         setCheckoutPending(true); setCheckoutMessage("");
-        checkoutAttempt.current ??= {idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID()};
-        const attempt = checkoutAttempt.current;
         try {
+            const draftDigest = await deliveryDraftDigest(submitted.draft);
+            if (!stillCurrent()) return;
+            const saved = checkoutAttempt.current ?? readDeliveryCheckoutAttempt();
+            const attempt = saved?.draftDigest === draftDigest ? saved : {
+                idempotencyKey: crypto.randomUUID(), releaseKey: crypto.randomUUID(),
+                branchId: submitted.draft.quote.branchId, cartFingerprint: submitted.fingerprint, draftDigest
+            };
+            checkoutAttempt.current = attempt;
+            saveDeliveryCheckoutAttempt(attempt);
             const order = await createDeliveryOrder({...submitted.draft,
                 acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey},
                 attempt.idempotencyKey);
             if (!stillCurrent()) {
-                // The old session may already be gone. If the release cannot reach the server,
-                // the reservation will still expire at the original checkout deadline.
-                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
+                if (leftPage.current && readDeliveryCheckoutAttempt()?.idempotencyKey === attempt.idempotencyKey) return;
+                await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).then(
+                    () => clearDeliveryCheckoutAttempt(attempt.idempotencyKey), () => undefined);
                 return;
             }
-            const pending = order.orderStatus === "PENDING_PAYMENT";
-            const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
-            if (order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired)) {
-                checkoutAttempt.current = null;
-                setAccepted(null);
-                setCheckoutMessage("That delivery reservation is closed. Review the delivery price to reserve again.");
-                return;
-            }
-            addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
-            if (!pending) {
-                router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
-                return;
-            }
-            savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
-                branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
-                totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-                createdAt: order.createdAt, cartFingerprint: submitted.fingerprint});
-            router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
+            openReservation(order, attempt);
         } catch (error) {
             if (stillCurrent())
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not reserve delivery. Please try again.");
@@ -341,6 +388,15 @@ export default function DeliveryCheckPage() {
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
                 <p className={styles.eyebrow}>Gokul Sweets / Delivery</p>
                 <h1>Your favourites, <em>closer to you.</em></h1>
+                {features?.deliveryCheckout && recovery && recovery.branchId === cart.branchId
+                    && (!branch || branch.id === recovery.branchId)
+                    && recovery.cartFingerprint === createCartFingerprint(cart.items) && (
+                    <button type="button" className={styles.action} disabled={checkoutPending} onClick={() => void resumeReservation()}>
+                        <T text="Check previous delivery reservation" />
+                    </button>
+                )}
+                {!quote && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
+
                 <p className={styles.intro}>Tell us your area to prepare a delivery check. Pickup is still available at your selected branch.</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
                     <p>{error ?? "Checking storefront settings..."}</p>

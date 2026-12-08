@@ -202,13 +202,17 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                         "12 Main Road",
                         accepted.preview(draft).token(),
                         releaseKey);
-        String idempotencyKey = "delivery-create-" + key;
+        UUID attemptKey = UUID.randomUUID();
+        String idempotencyKey = attemptKey.toString();
 
         var first = service.create(request, idempotencyKey, null);
         var retry = service.create(request, idempotencyKey, null);
 
         assertThat(retry.orderNumber()).isEqualTo(first.orderNumber());
         assertThat(retry.reservationExpired()).isFalse();
+        assertThat(service.recover(attemptKey, releaseKey, null)).contains(first);
+        assertThat(service.recover(attemptKey, UUID.randomUUID(), null)).isEmpty();
+        assertThat(service.recover(UUID.randomUUID(), releaseKey, null)).isEmpty();
         assertThat(first.totalAmount()).isEqualByComparingTo(new BigDecimal("100.00"));
         assertThat(first.id()).isPositive();
         assertThat(first.branchId()).isEqualTo(branchId);
@@ -268,6 +272,28 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         assertThat(saved.getOrderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.PENDING_PAYMENT);
         verify(inventory, never()).releasePendingOrderHolds(any(), any());
+
+        var deadline = saved.getReservationExpiresAt();
+        saved.setReservationExpiresAt(LocalDateTime.now(ist).minusMinutes(1));
+        orders.saveAndFlush(saved);
+        Long paymentId =
+                jdbc.queryForObject(
+                        "INSERT INTO payments(order_id,provider,amount,payment_status) VALUES"
+                                + " (?,'RAZORPAY',100,'PENDING') RETURNING id",
+                        Long.class,
+                        saved.getId());
+        assertThat(service.recover(attemptKey, releaseKey, null))
+                .hasValueSatisfying(
+                        recovered -> {
+                            assertThat(recovered.reservationExpired()).isTrue();
+                            assertThat(recovered.paymentStatus())
+                                    .isEqualTo(
+                                            com.gokulsweets.restaurant.payment.enums.PaymentStatus
+                                                    .PENDING);
+                        });
+        jdbc.update("DELETE FROM payments WHERE id=?", paymentId);
+        saved.setReservationExpiresAt(deadline);
+        orders.saveAndFlush(saved);
 
         // The paid-order transition uses the selected IST rider window rather than a pickup slot.
         saved.setOrderStatus(OrderStatus.CONFIRMED);

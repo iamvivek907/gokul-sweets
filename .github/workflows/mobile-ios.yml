@@ -1,0 +1,42 @@
+name: Verify iOS apps
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/mobile-ios.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/mobile-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-dev:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [GokulStaff, GokulRider]
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: Build the unsigned simulator app
+        env:
+          GOKUL_IOS_SCHEME: ${{ matrix.scheme }}
+        run: |
+          xcodebuild -project GokulDev.xcodeproj -scheme "$GOKUL_IOS_SCHEME" \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build

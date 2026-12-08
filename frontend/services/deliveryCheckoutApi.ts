@@ -1,6 +1,8 @@
 import {apiClient} from "@/services/apiClient";
 import type {CreateOrderItemRequest, OrderStatus} from "@/types/order";
 
+import type {PaymentStatus} from "@/types/payment";
+
 export interface DeliveryCartCheck {
     branchId: number;
     locality: string;
@@ -49,6 +51,7 @@ export interface CreatedDeliveryOrder {
     totalAmount: number;
     reservationExpiresAt: string;
     reservationExpired?: boolean;
+    paymentStatus?: PaymentStatus | null;
     createdAt: string;
 }
 
@@ -69,5 +72,12 @@ export function abandonDeliveryOrder(orderNumber: string, reservationReleaseKey:
     return apiClient<void>(`/api/storefront/delivery/orders/${encodeURIComponent(orderNumber)}/abandon`, {
         method: "POST", body: JSON.stringify({reservationReleaseKey}), credentials: "omit",
         keepalive: true, signal: AbortSignal.timeout(5000)
+    });
+}
+
+export function recoverDeliveryOrder(idempotencyKey: string, reservationReleaseKey: string): Promise<CreatedDeliveryOrder | undefined> {
+    return apiClient<CreatedDeliveryOrder | undefined>("/api/storefront/delivery/orders/recover", {
+        method: "POST", headers: {"Idempotency-Key": idempotencyKey},
+        body: JSON.stringify({reservationReleaseKey}), credentials: "include", signal: AbortSignal.timeout(8000)
     });
 }

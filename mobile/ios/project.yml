@@ -1,0 +1,41 @@
+name: GokulDev
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+targetTemplates:
+  DevApp:
+    type: application
+    platform: iOS
+    sources:
+      - Shared
+targets:
+  GokulStaff:
+    templates:
+      - DevApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.staff.dev
+        INFOPLIST_KEY_CFBundleDisplayName: Gokul Staff
+  GokulRider:
+    templates:
+      - DevApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.rider.dev
+        INFOPLIST_KEY_CFBundleDisplayName: Gokul Rider
+schemes:
+  GokulStaff:
+    build:
+      targets:
+        GokulStaff: all
+  GokulRider:
+    build:
+      targets:
+        GokulRider: all

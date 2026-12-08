@@ -12,6 +12,7 @@ import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
 import com.gokulsweets.restaurant.order.service.OrderIdempotencyService;
 import com.gokulsweets.restaurant.order.service.OrderNumberGenerator;
+import com.gokulsweets.restaurant.payment.enums.PaymentStatus;
 
 import lombok.RequiredArgsConstructor;
 
@@ -179,6 +180,45 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     }
 
     /**
+     * Recovers an order created by an earlier request from the same checkout tab. A lookup never
+     * creates a reservation and requires both independent keys and checkout ownership.
+     *
+     * @param attemptKey the UUID supplied as the original idempotency key
+     * @param releaseKey proof bound to the delivery reservation at creation
+     * @param identityToken current verified checkout identity, when required
+     * @return the existing reservation or an empty result while no match is committed
+     */
+    @Transactional(readOnly = true)
+    public java.util.Optional<Created> recover(
+            UUID attemptKey, UUID releaseKey, String identityToken) {
+        final long started =
+                MethodTiming.start(DeliveryOrderCreationService.class, "recover(UUID,UUID,String)");
+        try {
+            if (attemptKey == null || releaseKey == null) return java.util.Optional.empty();
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT o.id FROM order_idempotency i JOIN orders o ON o.id=i.order_id
+WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_release_key_hash=?
+""",
+                            Long.class,
+                            attemptKey.toString(),
+                            digest(releaseKey.toString()));
+            return ids.stream()
+                    .findFirst()
+                    .flatMap(orders::findById)
+                    .map(
+                            order -> {
+                                ownership.requireCheckoutReplay(order.getId(), identityToken);
+                                return response(order);
+                            });
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOrderCreationService.class, "recover(UUID,UUID,String)");
+        }
+    }
+
+    /**
      * Validates delivery order creation data.
      *
      * @param request the request supplied to this method
@@ -337,6 +377,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryOrderCreationService.class, "response(Order)");
         try {
+            var statuses =
+                    jdbc.queryForList(
+                            "SELECT payment_status FROM payments WHERE order_id=? ORDER BY"
+                                    + " created_at DESC,id DESC LIMIT 1",
+                            String.class,
+                            order.getId());
             return new Created(
                     order.getId(),
                     order.getOrderNumber(),
@@ -348,7 +394,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     order.getCreatedAt(),
                     order.getReservationExpiresAt() != null
                             && !order.getReservationExpiresAt()
-                                    .isAfter(LocalDateTime.now(inventoryClock)));
+                                    .isAfter(LocalDateTime.now(inventoryClock)),
+                    statuses.isEmpty() ? null : PaymentStatus.valueOf(statuses.getFirst()));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -417,6 +464,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      * @param reservationExpiresAt the reservation expires at
      * @param createdAt the created at
      * @param reservationExpired whether the checkout deadline has passed on the server
+     * @param paymentStatus status of the latest payment attempt, if one exists
      */
     public record Created(
             Long id,
@@ -427,5 +475,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             java.math.BigDecimal totalAmount,
             LocalDateTime reservationExpiresAt,
             LocalDateTime createdAt,
-            boolean reservationExpired) {}
+            boolean reservationExpired,
+            PaymentStatus paymentStatus) {}
 }
