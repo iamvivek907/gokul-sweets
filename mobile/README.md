@@ -36,7 +36,7 @@ GET-17 adds staff login, GET-28 adds rider identity, and GET-40 handles producti
 
 ## Gokul Staff and Rider on iPhone
 
-The SwiftUI DEV apps in `mobile/ios/` have separate DEV bundle IDs and require iOS 16 or later. Staff and Rider now use their versioned backend workspaces and device approvals; see [Sprint 3 setup and notification configuration](../docs/sprint-3-native-staff.md). Continuous background rider location is future feature work.
+The SwiftUI DEV apps in `mobile/ios/` have separate DEV bundle IDs and require iOS 16 or later. Staff and Rider now use their versioned backend workspaces and device approvals; see [Sprint 3 setup and notification configuration](../docs/sprint-3-native-staff.md). Background rider location is gated by an active shift and requires signed-device validation.
 
 1. On a Mac with Xcode, run `brew install xcodegen`, then `cd mobile/ios && xcodegen generate && open GokulDev.xcodeproj`.
 2. Select **GokulStaff** or **GokulRider** and an iPhone simulator. Press **Run**. Verify both apps display distinct names and can coexist.
@@ -56,3 +56,27 @@ Push Notifications enabled is required. Use the Rider **Enable delivery alerts**
 action and verify a real offer arrives while locked, with sound, appropriate expiry
 and correct navigation. With notifications disabled/unconfigured the app retains
 foreground polling; matching still requires a recent GPS fix and active shift.
+
+## Installation and update centre (build 4)
+
+The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after the frontend is deployed. Staff and Rider have an in-app **App installation & updates** action; the staff-notifications admin screen links to the same page. It is not a credential-sharing page: device approval remains mandatory.
+
+### Android — signed release publication
+
+Keep the original DEV signing key from the existing signing workflow. Increment `versionCode` in `mobile/app-config.gradle` before publishing a different release. The CI signing job produces two verified signed APKs. To additionally publish them to the installation centre, configure the protected **android-dev-signing** environment:
+
+- Secrets: `MOBILE_RELEASE_ACCESS_KEY_ID`, `MOBILE_RELEASE_SECRET_ACCESS_KEY`. Use a dedicated release bucket with access scoped to this publication prefix; never reuse a customer/media/production key.
+- Variables: `MOBILE_RELEASE_BUCKET`, `MOBILE_RELEASE_ENDPOINT` (HTTPS S3-compatible endpoint), `MOBILE_RELEASE_PUBLIC_BASE_URL` (HTTPS public read-only origin; no trailing slash required).
+- Frontend runtime environment: `GOKUL_ANDROID_RELEASE_MANIFEST_URL` = `<public base>/mobile/dev/latest.json`.
+- The publisher verifies package IDs and signatures, rejects older or same-number different commits, uploads immutable APK paths with SHA-256 and size, then publishes latest.json only after both uploads succeed. A rerun of the already published version is a no-op.
+- Without these release hosting variables, the signed CI artifact remains available but the installation page explicitly shows that no release is published. The site never displays a debug APK or unsigned iOS simulator package as an installable build.
+
+### iOS — TestFlight
+
+Create two App Store Connect app records matching the DEV bundle identifiers, configure Apple signing and Push Notifications, archive/upload each build and invite testers. Set frontend server environment variables `GOKUL_STAFF_TESTFLIGHT_URL` and `GOKUL_RIDER_TESTFLIGHT_URL` to their respective TestFlight invitation URLs. Links remain stable across uploaded releases; TestFlight handles updates. Do not attempt a direct unsigned IPA install. The public centre validates links and does not display an installation button before configuration.
+
+Set `GOKUL_MOBILE_RECOMMENDED_BUILD` in the backend only after the matching signed releases are actually available. Do not interrupt an active order, payment or rider shift with a forced update. Android upgrades preserve the device credential when signed by the same key; TestFlight upgrades preserve the app's data under the same bundle/signing identity. Rehearse upgrades on physical devices, including push and location permissions.
+
+### On-duty location and delivery handover
+
+Android now starts a location-typed foreground service from the visible app after an active shift is confirmed; iOS uses Core Location background mode with its visible indicator. Neither collects off duty. Pausing, ending the shift, signing out, revocation or a rejected location request stops sharing. A killed process, revoked permission, stale GPS or loss of network cannot be made available by a UI-only heartbeat. Actual lock-screen and navigation coverage must be rehearsed on signed Android and iPhone devices. The four-digit customer delivery code confirms grouped deliveries; supervisors can explicitly confirm an exception in the web desk, with a recorded actor. Customers without a verified order-owner session must contact their branch for the supervised exception.

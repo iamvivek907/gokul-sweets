@@ -13,7 +13,7 @@ const ist = (value: number) => new Intl.DateTimeFormat("en-IN",{hour:"numeric",m
 const money = (value: number) => new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(value);
 const label = (state: string) => state.replaceAll("_"," ").toLowerCase();
 
-export default function DeliveryTripBoard({path,authorization,canDispatch}:{path:string;authorization:string;canDispatch:boolean}) {
+export default function DeliveryTripBoard({path,authorization,canDispatch,canRescue}:{path:string;authorization:string;canDispatch:boolean;canRescue:boolean}) {
     const [trips,setTrips]=useState<Trip[]|null>(null);
     const [proposal,setProposal]=useState<Proposal|null>(null);
     const [message,setMessage]=useState("");
@@ -103,7 +103,7 @@ export default function DeliveryTripBoard({path,authorization,canDispatch}:{path
                 <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)} · ETA {ist(stop.eta)}</p></div>
             </li>)}</ol>
             {canDispatch&&["OFFERED","ACCEPTED"].includes(trip.state)&&<button disabled={busy} onClick={()=>void action("cancel",trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Release trip</button>}
-            {canDispatch&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>
+            {canRescue&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>
             {rescueTrip===trip.id&&<form onSubmit={e=>void rescue(e,trip)} className="space-y-3 rounded-xl border border-stone-200 p-3 text-sm">
                 <p className="font-semibold">Transfer undelivered packages only after actual handover.</p>
                 <label className="block">Replacement rider ID<input required name="rider" type="number" min="1" className="mt-1 w-full rounded-lg border p-2"/></label>

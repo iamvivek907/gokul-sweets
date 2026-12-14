@@ -796,8 +796,10 @@ export default function ReviewPage() {
         // The server applies the best offer atomically; this never initiates or charges a payment.
         const cartSnapshot = getCartSnapshot(), pickupSnapshot = getPickupSlotSnapshot();
         const reserved = parsePendingOrder(getPendingOrderSnapshot());
+        const generation=checkoutIdentityGeneration();
         try {
             const applied = await applyBestRebate(orderNumber);
+            if(checkoutIdentityGeneration()!==generation)return;
             const pending = parsePendingOrder(getPendingOrderSnapshot());
             if (pending?.orderNumber !== orderNumber || pending.cartFingerprint !== reserved?.cartFingerprint ||
                 cartSnapshot !== getCartSnapshot() || pickupSnapshot !== getPickupSlotSnapshot()) {
@@ -808,6 +810,7 @@ export default function ReviewPage() {
             window.dispatchEvent(new Event("gokul-navigation-start"));
             router.push(`/checkout/payment/${encodeURIComponent(orderNumber)}`);
         } catch (error) {
+            if(checkoutIdentityGeneration()!==generation)return;
             if(error instanceof CheckoutSavingsUncertainError){
                 const pending=parsePendingOrder(getPendingOrderSnapshot());
                 if(pending?.orderNumber===orderNumber)savePendingOrder({...pending,offerRecheckRequired:true,priceReviewRequired:true});
@@ -998,7 +1001,8 @@ try {
             router.push("/checkout/customer");
             return;
         }
-    }
+    } else {checkoutScope=await checkoutAccountScope();}
+    if(!identityCurrent())return;
     // Resolve the browser's pending-order hint before binding a signed quote.
     // An expired order must never supply a quote token for a new order.
     let reusablePendingOrder = false;
@@ -1201,7 +1205,7 @@ try {
                 cart: getCartSnapshot(), branch: getStoredBranchSnapshot(),
                 pickup: getPickupSlotSnapshot(), expected: Number(acceptedQuote?.quote.totalAmount ?? 0)
             };
-            await claimCheckout("pickup",draft.key,{recoverable:identityPolicy.guestCheckoutEnabled===false,scope:checkoutScope},identityCurrent);
+            await claimCheckout("pickup",draft.key,{recoverable:!!checkoutScope||identityPolicy.guestCheckoutEnabled===false,scope:checkoutScope},identityCurrent);
             if(!identityCurrent())return;
             sessionStorage.setItem(mobilePickupAttemptKey, JSON.stringify(draft));
             const response = await createOrder(createRequest, draft.key, AbortSignal.timeout(20000));
@@ -1258,6 +1262,7 @@ try {
                         )
                 });
                 if(idempotencyKeyRef.current) await releaseCheckout(idempotencyKeyRef.current);
+                if(!identityCurrent())return;
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 idempotencyKeyRef.current = null;
                 await openPaymentWithBestOffer(response.orderNumber);
@@ -1275,6 +1280,7 @@ try {
         } catch (exception) {
             if (exception instanceof ApiError && (exception.status === 400 || exception.status === 409)) {
                 if(idempotencyKeyRef.current) await releaseCheckout(idempotencyKeyRef.current);
+                if(!identityCurrent())return;
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 idempotencyKeyRef.current = null;
             }

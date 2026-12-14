@@ -478,6 +478,51 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
     }
 
     /**
+     * Allows only a supervisor to manually confirm a grouped delivery, within its promised window.
+     * The shared terminal effects record the authenticated staff actor. Legacy delivery is
+     * unchanged.
+     */
+    public void requireSupervisorDeliveryOverride(long orderId) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class,
+                        "requireSupervisorDeliveryOverride(long)");
+        try {
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
+                                    + " order_id=? AND trip_id IS NOT NULL)",
+                            Boolean.class,
+                            orderId))) return;
+            staff.requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE o.id=?
+AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
+""",
+                            Boolean.class,
+                            orderId)))
+                throw new IllegalStateException("Delivery window has not started.");
+            lockTripForCompletion(orderId);
+            jdbc.update(
+                    """
+INSERT INTO delivery_trip_events(trip_id,kind,detail)
+SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order_id=? AND trip_id IS NOT NULL
+""",
+                    "Supervisor "
+                            + staff.getCurrentStaff().getId()
+                            + " confirmed delivery without customer code",
+                    orderId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryDispatchPilotService.class,
+                    "requireSupervisorDeliveryOverride(long)");
+        }
+    }
+
+    /**
      * Records transition.
      *
      * @param orderId the order id

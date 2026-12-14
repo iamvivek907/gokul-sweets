@@ -227,6 +227,76 @@ public class TripOptimizer {
     }
 
     /**
+     * Conservative candidate filter: ignore the earliest window because preceding stops can absorb
+     * waiting.
+     */
+    public boolean potentiallyFeasible(Order order, List<Rider> riders, Matrix matrix, long now) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class, "potentiallyFeasible(Order,List<Rider>,Matrix,long)");
+        try {
+            return feasible(
+                    new Order(
+                            order.id(),
+                            order.ready(),
+                            order.ready(),
+                            order.deadline(),
+                            order.holdSeconds(),
+                            order.units(),
+                            order.point()),
+                    riders,
+                    matrix,
+                    now);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "potentiallyFeasible(Order,List<Rider>,Matrix,long)");
+        }
+    }
+
+    /**
+     * Tests singleton or a feasible prefix of at most two other stops before the target. A
+     * following stop cannot make an otherwise impossible prefix feasible. This avoids dropping
+     * orders whose delivery-window start is reachable only after a preceding delivery.
+     */
+    public boolean groupFeasible(
+            Order target, List<Order> pool, List<Rider> riders, Matrix matrix, long now) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "groupFeasible(Order,List<Order>,List<Rider>,Matrix,long)");
+        try {
+            if (feasible(target, riders, matrix, now)) return true;
+            if (!potentiallyFeasible(target, riders, matrix, now)) return false;
+            for (var rider : riders) {
+                if (!rider.eligible().contains(target.id())) continue;
+                for (var a : pool) {
+                    if (a.id() == target.id()
+                            || !rider.eligible().contains(a.id())
+                            || a.units() + target.units() > rider.capacity()) continue;
+                    if (evaluate(List.of(a, target), rider, matrix, now) != null) return true;
+                    for (var b : pool) {
+                        if (b.id() == target.id()
+                                || b.id() == a.id()
+                                || !rider.eligible().contains(b.id())
+                                || a.units() + b.units() + target.units() > rider.capacity())
+                            continue;
+                        if (evaluate(List.of(a, b, target), rider, matrix, now) != null)
+                            return true;
+                    }
+                }
+            }
+            return false;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "groupFeasible(Order,List<Order>,List<Rider>,Matrix,long)");
+        }
+    }
+
+    /**
      * Evaluates travel, loading, deadlines, holding time, capacity, return and rider opportunity
      * cost.
      */

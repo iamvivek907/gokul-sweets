@@ -348,6 +348,34 @@ AND abs(extract(hour from o.created_at)-extract(hour from clock_timestamp() AT T
                                 o.units(),
                                 point));
             }
+            // One bounded query instead of a round trip for each rider/order pair.
+            Map<Long, Set<Long>> eligibility = new HashMap<>();
+            if (!orders.isEmpty() && !riders.isEmpty()) {
+                String orderIds =
+                        orders.stream()
+                                .map(o -> Long.toString(o.id()))
+                                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+                String riderIds =
+                        riders.stream()
+                                .map(r -> Long.toString(r.id()))
+                                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+                jdbc.query(
+                        """
+SELECT v.rider_id,o.id FROM orders o JOIN delivery_rider_availability v ON v.window_id=o.delivery_window_id AND v.available
+WHERE o.branch_id=? AND o.id=ANY(?::bigint[]) AND v.rider_id=ANY(?::bigint[])
+AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
+WHERE s.order_id=o.id AND t.rider_id=v.rider_id AND t.state IN ('DECLINED','EXPIRED','CANCELLED')
+AND t.updated_at>clock_timestamp()-interval '2 minutes')
+""",
+                        rs -> {
+                            eligibility
+                                    .computeIfAbsent(rs.getLong(1), ignored -> new HashSet<>())
+                                    .add(rs.getLong(2));
+                        },
+                        branch,
+                        orderIds,
+                        riderIds);
+            }
             List<TripOptimizer.Rider> available = new ArrayList<>();
             for (var r : riders) {
                 if (r.lat() == null || r.lon() == null) continue;
@@ -361,26 +389,7 @@ AND abs(extract(hour from o.created_at)-extract(hour from clock_timestamp() AT T
                     point = points.size();
                     points.add(new DispatchTravelMatrix.Point(r.lat(), r.lon()));
                 }
-                var windows =
-                        new HashSet<>(
-                                jdbc.queryForList(
-                                        "SELECT window_id FROM delivery_rider_availability WHERE"
-                                                + " rider_id=? AND available",
-                                        Long.class,
-                                        r.id()));
-                Set<Long> eligible = new HashSet<>();
-                for (var o : orders)
-                    if (windows.contains(o.window())
-                            && !Boolean.TRUE.equals(
-                                    jdbc.queryForObject(
-                                            """
-SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
-WHERE s.order_id=? AND t.rider_id=? AND t.state IN ('DECLINED','EXPIRED','CANCELLED')
-AND t.updated_at>clock_timestamp()-interval '2 minutes')
-""",
-                                            Boolean.class,
-                                            o.id(),
-                                            r.id()))) eligible.add(o.id());
+                Set<Long> eligible = eligibility.getOrDefault(r.id(), Set.of());
                 available.add(
                         new TripOptimizer.Rider(
                                 r.id(),
@@ -405,8 +414,12 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                             .filter(
                                     o ->
                                             mandatory.contains(o.id())
-                                                    || optimizer.feasible(
-                                                            o, available, matrix.matrix(), now))
+                                                    || optimizer.groupFeasible(
+                                                            o,
+                                                            inputs,
+                                                            available,
+                                                            matrix.matrix(),
+                                                            now))
                             .toList();
             // Page only when the current horizon cannot fill the bounded optimizer. Rotate back
             // to earliest deadlines after the last page; never discard committed stops.
@@ -928,6 +941,18 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? ORDER BY s.order_id
             if (state.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             String target = accept ? "ACCEPTED" : "DECLINED";
             if (target.equals(state.getFirst())) return;
+            if (accept
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL)
+""",
+                                    Boolean.class,
+                                    rider.riderId())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Location is stale. Refresh your on-duty location before accepting.");
+
             var originals =
                     jdbc.queryForList(
                             "SELECT revision_of FROM delivery_trips WHERE id=? AND"
@@ -1117,7 +1142,7 @@ WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
 SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
    JOIN delivery_pilot_riders r ON r.id=t.rider_id WHERE t.id=? AND
    ( (t.pending_revision AND NOT EXISTS(SELECT 1 FROM delivery_trips orig WHERE orig.id=t.revision_of AND orig.state='ACCEPTED')) OR NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.shift<>'ACTIVE' OR d.expires_at<=clock_timestamp()
-     OR d.last_seen<=clock_timestamp()-interval '2 minutes'
+     OR d.last_seen<=clock_timestamp()-interval '2 minutes' OR d.location_at IS NULL OR d.location_at<=clock_timestamp()-interval '2 minutes'
      OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS'
         AND prev.return_at+interval '2 minutes'>t.depart_at+interval '2 minutes')
      OR EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id

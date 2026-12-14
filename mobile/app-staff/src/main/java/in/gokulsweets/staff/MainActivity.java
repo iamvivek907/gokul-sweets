@@ -142,6 +142,7 @@ public final class MainActivity extends Activity {
                 content,
                 "Check alert health",
                 () -> pushAction("push", "GET", "Alert registration"));
+        action(content, "App installation & updates", () -> startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://dev.gokulsweets.in/downloads/apps"))));
         action(content, "Sign out", this::signOut);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

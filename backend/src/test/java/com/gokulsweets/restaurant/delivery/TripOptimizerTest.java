@@ -158,4 +158,26 @@ class TripOptimizerTest {
         assertThat(optimizer.optimize(List.of(cannotHold), riders(1, 3), matrix(), now).trips())
                 .isEmpty();
     }
+
+    @Test
+    void laterWindowCanBeFeasibleOnlyAfterAnotherStop() {
+        var later = new TripOptimizer.Order(1, now, now + 1800, now + 2700, 1200, 1, 1);
+        var initial = new TripOptimizer.Order(2, now, now, now + 1500, 1200, 1, 2);
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 600}, {120, 0, 480}, {600, 480, 0}},
+                        new long[][] {{0, 600, 3000}, {600, 0, 2400}, {3000, 2400, 0}});
+        var fleet = List.of(new TripOptimizer.Rider(1, now, 0, 3, Set.of(1L, 2L), 0));
+        assertThat(optimizer.feasible(later, fleet, matrix, now)).isFalse();
+        var filtered =
+                List.of(later, initial).stream()
+                        .filter(
+                                o ->
+                                        optimizer.groupFeasible(
+                                                o, List.of(later, initial), fleet, matrix, now))
+                        .toList();
+        assertThat(optimizer.optimize(filtered, fleet, matrix, now).trips().getFirst().stops())
+                .extracting(TripOptimizer.Stop::orderId)
+                .containsExactly(2L, 1L);
+    }
 }

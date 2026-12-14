@@ -5,9 +5,7 @@ import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,9 +38,6 @@ public final class MainActivity extends Activity {
     private TextView jobs;
     private TextView alertHealth;
     private LinearLayout tripCards;
-    private volatile Location position;
-    private final LocationListener locationListener = fix -> position = fix;
-    private boolean listening;
 
     private boolean busy;
     private boolean foreground;
@@ -101,6 +96,7 @@ public final class MainActivity extends Activity {
         action(content, "Start shift", () -> refresh("ACTIVE"));
         action(content, "Pause shift", () -> refresh("PAUSED"));
         action(content, "End shift", () -> refresh("OFF_DUTY"));
+        action(content, "App installation & updates", () -> startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://dev.gokulsweets.in/downloads/apps"))));
         action(content, "Sign out", this::signOut);
         alertHealth=new TextView(this);alertHealth.setText("Delivery alerts: check registration after signing in.");alertHealth.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);content.addView(alertHealth);
         status = new TextView(this);
@@ -131,7 +127,7 @@ public final class MainActivity extends Activity {
                             String previous = vault.read();
                             vault.clear();lastPushSync=0;
                             getSystemService(android.app.NotificationManager.class).cancelAll();
-                            onShift = false;
+                            onShift = false;stopLocation();
                             if (!previous.isEmpty())
                                 worker.execute(
                                         () -> {
@@ -193,25 +189,6 @@ public final class MainActivity extends Activity {
                                     new JSONObject().put("state", command),
                                     null);
                         result = PrivateApi.request("rider/workspace", "GET", token, null, null);
-                        Location fix = position;
-                        if ("ACTIVE".equals(result.optString("shift"))
-                                && fix != null
-                                && System.currentTimeMillis() - fix.getTime() < 120_000
-                                && fix.hasAccuracy()
-                                && fix.getAccuracy() <= 100) {
-                            try {
-                                PrivateApi.request(
-                                        "rider/location",
-                                        "POST",
-                                        token,
-                                        new JSONObject()
-                                                .put("latitude", fix.getLatitude())
-                                                .put("longitude", fix.getLongitude()).put("sampledAtMillis",fix.getTime()).put("accuracy",fix.getAccuracy()),
-                                        null);
-                            } catch (Exception ignored) {
-                                /* A stale fix will not qualify for automatic matching. */
-                            }
-                        }
                         try {
                             tripRows =
                                     PrivateApi.request("rider/trips", "GET", token, null, null)
@@ -249,7 +226,7 @@ public final class MainActivity extends Activity {
                                     return;
                                 if (invalid) {
                                     vault.clear();
-                                    onShift = false;
+                                    onShift = false;stopLocation();
                                     credential.setText("");
                                     status.setText(
                                             "Device access expired or was revoked. Ask your"
@@ -349,30 +326,14 @@ public final class MainActivity extends Activity {
         if(code==22&&foreground) syncAlerts(true);
     }
 
+    /** Starts the location service only from the visible app after the server confirms active duty. */
     private void startLocation() {
-        if (listening
-                || !foreground
-                || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-                        != PackageManager.PERMISSION_GRANTED) return;
-        try {
-            LocationManager manager = getSystemService(LocationManager.class);
-            manager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    5000,
-                    10,
-                    locationListener,
-                    Looper.getMainLooper());
-            listening = true;
-        } catch (SecurityException | IllegalArgumentException ignored) {
-            position = null;
-        }
+        if(!foreground||checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)return;
+        try{startForegroundService(new Intent(this,ShiftLocationService.class));}
+        catch(RuntimeException ignored){status.setText("Location service unavailable. Allow location and reopen the app.");}
     }
 
-    private void stopLocation() {
-        if (listening) getSystemService(LocationManager.class).removeUpdates(locationListener);
-        listening = false;
-        position = null;
-    }
+    private void stopLocation(){stopService(new Intent(this,ShiftLocationService.class));}
 
     private void renderTrips(org.json.JSONArray trips, String token) {
         tripCards.removeAllViews();
@@ -434,26 +395,17 @@ public final class MainActivity extends Activity {
                     card.addView(row);
                     if ("IN_PROGRESS".equals(state)
                             && "OUT_FOR_DELIVERY".equals(stop.optString("state")))
-                        action(
-                                card,
-                                "Confirm delivered",
-                                () ->
-                                        new android.app.AlertDialog.Builder(this)
-                                                .setTitle("Confirm customer received order?")
-                                                .setNegativeButton("Cancel", null)
-                                                .setPositiveButton(
-                                                        "Delivered",
-                                                        (d, w) ->
-                                                                tripAction(
-                                                                        token,
-                                                                        "rider/trips/"
-                                                                                + id
-                                                                                + "/stops/"
-                                                                                + stop.optLong(
-                                                                                        "orderId")
-                                                                                + "/complete",
-                                                                        null))
-                                                .show());
+                        action(card,"Confirm delivered",()->{
+                            var code=new EditText(this);code.setHint("Customer's 4-digit delivery code");
+                            code.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+                            code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+                            new android.app.AlertDialog.Builder(this).setTitle("Confirm customer handover").setView(code)
+                              .setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,w)->{
+                                String entered=code.getText().toString();
+                                if(!entered.matches("[0-9]{4}")){status.setText("Enter the four-digit delivery code.");return;}
+                                try{tripRequest(token,"rider/trips/"+id+"/stops/"+stop.optLong("orderId")+"/complete",new JSONObject().put("code",entered));}catch(Exception ignored){}
+                              }).show();
+                        });
                 }
             if ("OFFERED".equals(state)) {
                 action(
@@ -469,6 +421,10 @@ public final class MainActivity extends Activity {
     }
 
     private void tripAction(String token, String path, Boolean accept) {
+        try {tripRequest(token,path,accept==null?null:new JSONObject().put("accept",accept));}catch(Exception ignored){}
+    }
+
+    private void tripRequest(String token,String path,JSONObject body) {
         if (busy || !foreground || !token.equals(vault.read())) return;
         busy = true;
         worker.execute(
@@ -479,8 +435,10 @@ public final class MainActivity extends Activity {
                                 path,
                                 "POST",
                                 token,
-                                accept == null ? null : new JSONObject().put("accept", accept),
+                                body,
                                 null);
+                    } catch (PrivateApi.Rejected e) {
+                        message=(path.endsWith("/complete")&&(e.status==400||e.status==409))?"Delivery not confirmed. Check the code and delivery window, or contact your supervisor.":"Trip changed. Refresh to check current state.";
                     } catch (Exception ignored) {
                         message = "Trip response uncertain. Refresh to check its current state.";
                     }
@@ -535,7 +493,6 @@ public final class MainActivity extends Activity {
         timer.removeCallbacks(poll);
         jobs.setText("");
         tripCards.removeAllViews();
-        stopLocation();
         super.onStop();
     }
 

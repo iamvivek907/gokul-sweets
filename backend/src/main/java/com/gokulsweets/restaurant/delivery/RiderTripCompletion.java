@@ -23,15 +23,18 @@ public class RiderTripCompletion {
     private final OrderRepository orders;
     private final DeliveryCompletionEffects effects;
     private final JdbcTemplate jdbc;
+    private final com.gokulsweets.restaurant.order.service.PickupCodeService codes;
 
     /**
      * Completes a dispatched order for its own rider with the standard loyalty and notification
      * effects.
      */
-    @Transactional
-    public void complete(String bearer, UUID trip, long orderId) {
+    @Transactional(
+            noRollbackFor =
+                    com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public void complete(String bearer, UUID trip, long orderId, String code) {
         final long started =
-                MethodTiming.start(RiderTripCompletion.class, "complete(String,UUID,long)");
+                MethodTiming.start(RiderTripCompletion.class, "complete(String,UUID,long,String)");
         try {
             if (!trips.available()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             var rider = devices.workspace(bearer);
@@ -72,13 +75,30 @@ SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t O
             if (order.getOrderStatus() == OrderStatus.DELIVERED) return;
             if (order.getOrderStatus() != OrderStatus.OUT_FOR_DELIVERY)
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
+""",
+                            Boolean.class,
+                            orderId)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Delivery window has not started.");
+            codes.verifyDeliveryAndConsume(order, code);
             if (orders.transitionStatus(
                             orderId, OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED)
                     == 1) {
                 effects.finish(orderId, numbers.getFirst(), "RIDER:" + rider.riderId());
+                jdbc.update(
+                        "INSERT INTO delivery_trip_events(trip_id,kind,detail) VALUES"
+                                + " (?,'DELIVERY_CODE_OK',?)",
+                        trip,
+                        "Order " + orderId + " handed over using customer code");
             }
         } finally {
-            MethodTiming.finish(started, RiderTripCompletion.class, "complete(String,UUID,long)");
+            MethodTiming.finish(
+                    started, RiderTripCompletion.class, "complete(String,UUID,long,String)");
         }
     }
 }

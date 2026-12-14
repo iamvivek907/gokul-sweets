@@ -21,12 +21,9 @@ export function getPendingOrderSnapshot():
     }
 
 
-    return (
-        window.localStorage.getItem(
-            PENDING_ORDER_STORAGE_KEY
-        )
-        ?? ""
-    );
+    const raw=window.localStorage.getItem(PENDING_ORDER_STORAGE_KEY)??"";
+    try {const generation=JSON.parse(raw)?.identityGeneration;if(generation!==undefined&&generation!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return "";}catch{/* Preserve legacy raw marker semantics. */}
+    return raw;
 }
 
 
@@ -55,8 +52,8 @@ export function subscribeToPendingOrder(
         ) => {
 
             if (
-                event.key ===
-                PENDING_ORDER_STORAGE_KEY
+                (event.key ===
+                PENDING_ORDER_STORAGE_KEY || event.key==="gokul-customer-identity-revision")
             ) {
 
                 callback();
@@ -81,6 +78,7 @@ export function subscribeToPendingOrder(
         PENDING_ORDER_CHANGE_EVENT,
         handleLocalChange
     );
+    window.addEventListener("gokul-customer-identity-changed",handleLocalChange);
 
 
     return () => {
@@ -95,6 +93,7 @@ export function subscribeToPendingOrder(
             PENDING_ORDER_CHANGE_EVENT,
             handleLocalChange
         );
+        window.removeEventListener("gokul-customer-identity-changed",handleLocalChange);
     };
 }
 
@@ -113,7 +112,8 @@ export function parsePendingOrder(
         const parsed =
             JSON.parse(
                 value
-            ) as Partial<PendingOrderSession>;
+            ) as Partial<PendingOrderSession> & {identityGeneration?:string};
+        if(typeof window!=="undefined" && parsed.identityGeneration!==undefined && parsed.identityGeneration!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return null;
 
 
         if (
@@ -194,9 +194,7 @@ export function savePendingOrder(
 
     window.localStorage.setItem(
         PENDING_ORDER_STORAGE_KEY,
-        JSON.stringify(
-            order
-        )
+        JSON.stringify({...order, identityGeneration:window.localStorage.getItem("gokul-customer-identity-revision")??""})
     );
 
 

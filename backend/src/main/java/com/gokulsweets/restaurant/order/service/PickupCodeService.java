@@ -80,6 +80,62 @@ public class PickupCodeService {
         }
     }
 
+    /** Issues the private one-time delivery handover code to the order owner, only in transit. */
+    @Transactional
+    public CustomerCode deliveryCode(String orderNumber) {
+        final long started = MethodTiming.start(PickupCodeService.class, "deliveryCode(String)");
+        try {
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT o.id FROM orders o WHERE o.order_number=? AND o.fulfillment_type='DELIVERY' AND o.order_status='OUT_FOR_DELIVERY'
+AND EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.trip_id IS NOT NULL AND a.state='DISPATCHED')
+AND (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID')>=o.total_amount
+AND EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID')
+FOR UPDATE OF o
+""",
+                            Long.class,
+                            orderNumber);
+            if (ids.isEmpty()) return new CustomerCode(null);
+            issue(ids.getFirst());
+            return new CustomerCode(
+                    jdbc.queryForObject(
+                            "SELECT CASE WHEN consumed_at IS NULL THEN code END FROM"
+                                    + " order_pickup_codes WHERE order_id=?",
+                            String.class,
+                            ids.getFirst()));
+        } finally {
+            MethodTiming.finish(started, PickupCodeService.class, "deliveryCode(String)");
+        }
+    }
+
+    /**
+     * Consumes the customer's delivery code under the caller's order lock; incorrect attempts are
+     * durable.
+     */
+    public void verifyDeliveryAndConsume(Order order, String code) {
+        final long started =
+                MethodTiming.start(
+                        PickupCodeService.class, "verifyDeliveryAndConsume(Order,String)");
+        try {
+            if (order.getFulfillmentType() != FulfillmentType.DELIVERY
+                    || order.getOrderStatus() != OrderStatus.OUT_FOR_DELIVERY)
+                throw new IllegalStateException("Only an in-transit delivery can be handed over.");
+            String error = attempts.check(order.getId(), code);
+            if (error != null)
+                throw new PickupCodeRejectedException(
+                        error.replace("pickup code", "delivery code"));
+            if (jdbc.update(
+                            "UPDATE order_pickup_codes SET consumed_at=CURRENT_TIMESTAMP WHERE"
+                                    + " order_id=? AND consumed_at IS NULL",
+                            order.getId())
+                    != 1) throw new IllegalStateException("Delivery code was already used.");
+        } finally {
+            MethodTiming.finish(
+                    started, PickupCodeService.class, "verifyDeliveryAndConsume(Order,String)");
+        }
+    }
+
     /**
      * Issues for paid payment.
      *

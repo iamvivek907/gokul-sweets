@@ -52,6 +52,7 @@ struct StaffQueueView: View {
                             Button("Sign out", role: .destructive, action: signOut)
                         }
                         if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
+                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
                         if updateAvailable { Text("A newer Gokul Staff build is available.") }
                         Text(status)
                             .foregroundStyle(.secondary)

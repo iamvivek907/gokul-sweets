@@ -110,6 +110,7 @@ export async function logoutCustomerWithAlerts() {
     }
     const path = device ? `?deviceId=${encodeURIComponent(device)}` : "";
     await apiClient<void>(`/api/customer/identity/logout${path}`, {method: "POST", credentials: "include"});
+    try{localStorage.setItem("gokul-customer-identity-revision",crypto.randomUUID());}catch{/* Existing identity event handles unavailable storage. */}
     // Personal draft and pending UI hints must not follow another customer. The account-scoped
     // durable claim and all server orders remain available to their original owner.
     sessionStorage.removeItem("gokul-mobile-order-attempt");

@@ -486,7 +486,7 @@ VALUES (?,'Trip test','274407','00:00','23:59',true,false) RETURNING id
                         branch);
         var local = LocalDateTime.now(ZoneId.of("Asia/Kolkata"));
         org.junit.jupiter.api.Assumptions.assumeTrue(
-                local.toLocalTime().isBefore(java.time.LocalTime.of(23, 8)));
+                local.toLocalTime().isBefore(java.time.LocalTime.of(23, 38)));
         long window =
                 jdbc.queryForObject(
                         """
@@ -499,7 +499,9 @@ VALUES (?,?,?,?,40,30,false) RETURNING id
                         local.toLocalTime().isBefore(java.time.LocalTime.of(0, 1))
                                 ? java.time.LocalTime.MIDNIGHT
                                 : local.toLocalTime().minusMinutes(1),
-                        local.toLocalTime().plusMinutes(50));
+                        local.toLocalTime().isAfter(java.time.LocalTime.of(23, 8))
+                                ? java.time.LocalTime.of(23, 59)
+                                : local.toLocalTime().plusMinutes(50));
         List<Long> ids = new ArrayList<>();
         for (int i = 0; i < count; i++) ids.add(tripOrder(branch, window, local, i));
         long rider =
@@ -557,7 +559,7 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
         long id = fixture.ids().getFirst();
         jdbc.update(
                 "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
-                fixture.local().plusMinutes(15),
+                fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 5 : 15),
                 id);
         UUID first = deliveryTrips.offer(fixture.branch()).getFirst();
         deliveryTrips.decide(fixture.token(), first, true);
@@ -565,7 +567,7 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
             long next = tripOrder(fixture.branch(), fixture.window(), fixture.local(), index);
             jdbc.update(
                     "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
-                    fixture.local().plusMinutes(20),
+                    fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 8 : 20),
                     next);
         }
         org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff())
@@ -608,14 +610,14 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
         long id = fixture.ids().getFirst();
         jdbc.update(
                 "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
-                fixture.local().plusMinutes(15),
+                fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 5 : 15),
                 id);
         UUID original = deliveryTrips.offer(fixture.branch()).getFirst();
         deliveryTrips.decide(fixture.token(), original, true);
         long added = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 1);
         jdbc.update(
                 "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
-                fixture.local().plusMinutes(20),
+                fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 8 : 20),
                 added);
         UUID amendment = deliveryTrips.offerBranch(fixture.branch()).getFirst();
         deliveryTrips.decide(fixture.token(), amendment, false);
@@ -675,8 +677,10 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
             jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", id);
             pilot.recordTransition(id, "DISPATCHED");
         }
+        for (long id : fixture.ids())
+            jdbc.update("INSERT INTO order_pickup_codes(order_id,code) VALUES (?,'1234')", id);
         long first = fixture.ids().getFirst();
-        completion.complete(fixture.token(), trip, first);
+        completion.complete(fixture.token(), trip, first, "1234");
         long rider =
                 jdbc.queryForObject(
                         "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
@@ -714,10 +718,10 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
                                 replacement))
                 .isEqualTo(2);
         long next = fixture.ids().get(1);
-        assertThatThrownBy(() -> completion.complete(fixture.token(), trip, next))
+        assertThatThrownBy(() -> completion.complete(fixture.token(), trip, next, "1234"))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        completion.complete(token, replacement, next);
-        completion.complete(token, replacement, fixture.ids().getLast());
+        completion.complete(token, replacement, next, "1234");
+        completion.complete(token, replacement, fixture.ids().getLast(), "1234");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT state FROM delivery_trips WHERE id=?",
@@ -744,8 +748,12 @@ VALUES (?,?,?,?,40,30,false) RETURNING id
                         Long.class,
                         zone,
                         fixture.local().toLocalDate(),
-                        fixture.local().toLocalTime().minusMinutes(1),
-                        fixture.local().toLocalTime().plusMinutes(35));
+                        fixture.local().toLocalTime().isBefore(java.time.LocalTime.of(0, 1))
+                                ? java.time.LocalTime.MIDNIGHT
+                                : fixture.local().toLocalTime().minusMinutes(1),
+                        fixture.local().toLocalTime().isAfter(java.time.LocalTime.of(23, 24))
+                                ? java.time.LocalTime.of(23, 49)
+                                : fixture.local().toLocalTime().plusMinutes(35));
         for (int i = 0; i < 12; i++)
             tripOrder(fixture.branch(), unavailable, fixture.local(), i + 1);
         var preview = deliveryTrips.preview(fixture.branch());
@@ -842,8 +850,12 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
         pilot.requireAssignment(id, trip);
         jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", id);
         pilot.recordTransition(id, "DISPATCHED");
-        completion.complete(fixture.token(), trip, id);
-        completion.complete(fixture.token(), trip, id);
+        jdbc.update("INSERT INTO order_pickup_codes(order_id,code) VALUES (?,'1234')", id);
+        assertThatThrownBy(() -> completion.complete(fixture.token(), trip, id, "9999"))
+                .isInstanceOf(
+                        com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
+        completion.complete(fixture.token(), trip, id, "1234");
+        completion.complete(fixture.token(), trip, id, "1234");
         // The test holds the outer transaction; production request completion flushes on commit.
         entities.flush();
         assertThat(

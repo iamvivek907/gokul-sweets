@@ -97,6 +97,7 @@ export default function StaffNotificationsPage() {
     return <main className="mx-auto max-w-4xl p-4 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-[#c88a20]">Your branch operations</p><h1 className="mt-1 text-2xl font-bold text-[#173c39]">Staff notifications</h1></div>
             <Link href="/admin/orders" className="min-h-11 rounded-xl border bg-white px-4 py-3 text-sm font-semibold">Open preparation queue</Link></div>
+        <Link href="/downloads/apps" className="mt-3 inline-flex min-h-11 items-center rounded-xl bg-[#7a1625] px-4 text-sm font-semibold text-white">Install or update Staff / Rider apps</Link>
         <p className="mt-3 text-sm leading-6 text-[#756763]">New paid orders, preparation reminders and overdue work from branches you can access. All times use IST. Unread counts are per order. Successful order actions clear the completed task alerts automatically. Reading an alert does not complete the order action.</p>
         {error && <p role="alert" className="mt-4 rounded-xl border border-[#c76752] bg-white p-4 text-sm">{error}</p>}
         {message && <p role="status" className="mt-4 rounded-xl bg-[#eaf3ec] p-4 text-sm">{message}</p>}

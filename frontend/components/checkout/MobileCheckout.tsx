@@ -260,24 +260,27 @@ export default function MobileCheckout(){
    if(!identityCurrent())return;
    const fingerprint=createCartFingerprint(parseCart(value.cart).items);
    savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:order.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
-   await releaseCheckout(value.key);sessionStorage.removeItem(ATTEMPT);setAttempt(null);
+   await releaseCheckout(value.key);if(!identityCurrent())return;sessionStorage.removeItem(ATTEMPT);setAttempt(null);
    localStorage.setItem(`gokul-mobile-checkout:${order.orderNumber}`,"1");
    if(order.orderStatus!=="PENDING_PAYMENT") {router.replace(`/orders/${encodeURIComponent(order.orderNumber)}`);return;}
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot())throw new Error("Your checkout changed elsewhere. Review the existing order before payment.");
    const applied=value.offerCode?await applyRebate(order.orderNumber,value.offerCode):await applyBestRebate(order.orderNumber);
+   if(!identityCurrent())return;
    savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:applied.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot())throw new Error("Your checkout changed elsewhere. Review the existing order before payment.");
    if(Math.abs(applied.totalAmount-value.expected)>0.009)throw new Error("Your total changed after the final offer check. Review the existing order’s updated total before paying.");
    const payment=await createPayment({orderNumber:order.orderNumber},AbortSignal.timeout(20000));
+   if(!identityCurrent())return;
    savePendingPayment({...payment,cartFingerprint:fingerprint});
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()||Math.abs(payment.amount-value.expected)>0.009)throw new Error("Review your existing payment’s total and saved items before opening the gateway.");
    if(payment.paymentStatus!=="PENDING"){router.replace(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);return;}
    markPaymentGatewayOpened(payment.orderNumber,payment.paymentId);
    const outcome=await openPaymentCheckout(payment);
+   if(!identityCurrent())return;
    if(payment.provider==="PHONEPE"&&payment.paymentUrl){setHandoff(true);return;}
    if(outcome.kind==="updated")savePendingPayment({...outcome.payment,cartFingerprint:fingerprint});
    router.replace(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
-  }catch(failure){setError(failure instanceof Error?failure.message:"Payment could not be started. Your cart is saved.");
+  }catch(failure){if(!identityCurrent())return;setError(failure instanceof Error?failure.message:"Payment could not be started. Your cart is saved.");
    if(failure instanceof CheckoutSavingsUncertainError){const reserved=parsePendingOrder(getPendingOrderSnapshot());if(reserved?.orderNumber===createdOrderNumber)savePendingOrder({...reserved,offerRecheckRequired:true,priceReviewRequired:true});}
    if(failure instanceof ApiError&&failure.status===401){setSession({authenticated:false});setIdentityRevision(v=>v+1);}
    if(postingOrder&&!orderCreated&&failure instanceof ApiError&&(failure.status===400||failure.status===409)){if(attempt?.key)void releaseCheckout(attempt.key);else {const saved=readPickupAttempt();if(saved)void releaseCheckout(saved.key);}sessionStorage.removeItem(ATTEMPT);setAttempt(null);setRevision(v=>v+1);}

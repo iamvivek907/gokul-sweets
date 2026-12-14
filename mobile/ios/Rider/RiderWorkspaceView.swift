@@ -43,6 +43,7 @@ struct RiderWorkspaceView: View {
     @StateObject private var position = RiderPosition()
     @State private var trips: [Trip] = []
     @State private var confirm: (trip: String, order: Int64)?
+    @State private var deliveryCode = ""
     private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
 
     @Environment(\.scenePhase) private var phase
@@ -76,6 +77,7 @@ struct RiderWorkspaceView: View {
                             Button("Sign out", role: .destructive, action: signOut)
                         }
                         Text(status).foregroundStyle(.secondary)
+                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
                         if updateAvailable { Text("A newer Gokul Rider build is available.") }
                     }
                     if let workspace {
@@ -106,7 +108,7 @@ struct RiderWorkspaceView: View {
                                             Text(stop.address).foregroundStyle(.secondary)
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized) · ETA \(ist(stop.eta))").font(.footnote)
                                             if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
-                                                Button("Confirm delivered") { confirm = (trip.id, stop.orderId) }.disabled(busy)
+                                                Button("Confirm delivered") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
                                             }
                                         }
                                     }
@@ -134,15 +136,19 @@ struct RiderWorkspaceView: View {
                 Text("Gokul Rider").accessibilityAddTraits(.isHeader)
             }
         }
-        .confirmationDialog("Confirm customer received order?",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil}}),titleVisibility:.visible) {
-            Button("Delivered") {
-                if let stop=confirm {Task { await tripAction("rider/trips/\(stop.trip)/stops/\(stop.order)/complete") }}
-                confirm=nil
+        .alert("Confirm customer handover",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
+            TextField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
+            Button("Confirm") {
+                if let stop=confirm, deliveryCode.range(of:"^[0-9]{4}$",options:.regularExpression) != nil {
+                    let code=deliveryCode
+                    Task {await tripAction("rider/trips/\(stop.trip)/stops/\(stop.order)/complete",body:["code":code])}
+                } else {status="Enter the customer's four-digit delivery code."}
+                confirm=nil;deliveryCode=""
             }
-            Button("Cancel",role:.cancel){confirm=nil}
-        }
+            Button("Cancel",role:.cancel){confirm=nil;deliveryCode=""}
+        } message: {Text("Ask for the customer's private code only after all items have been handed over.")}
         .task(id: phase) {
-            guard phase == .active else { revision += 1; workspace = nil; trips = []; position.stop(); return }
+            guard phase == .active else { revision += 1; workspace = nil; trips = []; return }
             while !Task.isCancelled {
                 if !DeviceAccess.read().isEmpty { await refresh(activeShift ? "HEARTBEAT" : nil) }
                 try? await Task.sleep(for: .seconds(8))
@@ -158,6 +164,7 @@ struct RiderWorkspaceView: View {
         defer { busy = false }
         do {
             if let command {
+                if command == "PAUSED" || command == "OFF_DUTY" {position.stop()}
                 _ = try await DeviceAPI.request("rider/shift", method: "POST", token: entered, body: ["state": command])
             }
             let data = try await DeviceAPI.request("rider/workspace", token: entered)
@@ -169,11 +176,7 @@ struct RiderWorkspaceView: View {
             if Date().timeIntervalSince(lastPushSync)>60 {lastPushSync=Date();Task{await push.sync()}}
             activeShift = result.shift == "ACTIVE"
             if activeShift {
-                position.start()
-                if let fix=position.latest, Date().timeIntervalSince(fix.timestamp)<120, fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=100 {
-                    _ = try? await DeviceAPI.request("rider/location",method:"POST",token:entered,
-                        body:["latitude":String(fix.coordinate.latitude),"longitude":String(fix.coordinate.longitude),"sampledAtMillis":String(Int64(fix.timestamp.timeIntervalSince1970*1000)),"accuracy":String(fix.horizontalAccuracy)])
-                }
+                position.start(token:entered)
             } else { position.stop() }
             if let tripData=try? await DeviceAPI.request("rider/trips",token:entered),
                let live=try? JSONDecoder().decode(TripList.self,from:tripData),
@@ -191,6 +194,7 @@ struct RiderWorkspaceView: View {
                 DeviceAccess.clear()
                 token = ""
                 activeShift = false
+                position.stop()
                 status = "Device access expired or was revoked. Ask your supervisor to reapprove it."
             } else {
                 status = "Could not confirm your shift. Reconnect and refresh before taking a job."
@@ -208,6 +212,7 @@ struct RiderWorkspaceView: View {
         guard !busy,!old.isEmpty else{return}
         busy=true
         do {_ = try await DeviceAPI.request(path,method:"POST",token:old,body:body)}
+        catch let failure as DeviceAPI.Failure {status=path.hasSuffix("/complete") && [400,409].contains(failure.status) ? "Delivery not confirmed. Check the code and delivery window, or contact your supervisor." : "Trip changed. Refresh to check its state."}
         catch {status="Could not confirm the trip response. Refresh its current state."}
         busy=false
         if old==DeviceAccess.read() {await refresh()}
@@ -232,17 +237,53 @@ struct RiderWorkspaceView: View {
 }
 
 
-/// Collects only foreground shift positions, without background location access.
+/// Shares live samples only while the server-confirmed shift is active.
 @MainActor
 private final class RiderPosition:NSObject,ObservableObject,CLLocationManagerDelegate {
     private let manager=CLLocationManager()
-    private(set) var latest:CLLocation?
-    override init(){super.init();manager.delegate=self;manager.desiredAccuracy=kCLLocationAccuracyHundredMeters}
-    func enable(){manager.requestWhenInUseAuthorization()}
-    func start(){
-        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {manager.startUpdatingLocation()}
+    private var token:String?
+    private var lastSent=Date.distantPast
+    private var sending=false
+    override init(){
+        super.init()
+        manager.delegate=self
+        manager.desiredAccuracy=kCLLocationAccuracyHundredMeters
+        manager.distanceFilter=kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically=false
+        manager.showsBackgroundLocationIndicator=true
     }
-    func stop(){manager.stopUpdatingLocation();latest=nil}
-    func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){latest=locations.last}
-    func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){latest=nil}
+    func enable(){manager.requestWhenInUseAuthorization()}
+    func start(token:String){
+        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways else{return}
+        guard self.token != token else{return}
+        self.token=token
+        lastSent=Date.distantPast
+        manager.allowsBackgroundLocationUpdates=true
+        manager.startUpdatingLocation()
+    }
+    func stop(){
+        token=nil
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates=false
+    }
+    func locationManagerDidChangeAuthorization(_ manager:CLLocationManager){
+        if manager.authorizationStatus != .authorizedWhenInUse && manager.authorizationStatus != .authorizedAlways {stop()}
+    }
+    func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){
+        guard let current=token, current==DeviceAccess.read(), let fix=locations.last,
+              !sending, Date().timeIntervalSince(lastSent)>=10,
+              Date().timeIntervalSince(fix.timestamp)<90,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=100 else{return}
+        lastSent=Date();sending=true
+        Task{
+            defer{sending=false}
+            guard token==current,current==DeviceAccess.read() else{return}
+            do {
+                _ = try await DeviceAPI.request("rider/location",method:"POST",token:current,
+                   body:["latitude":String(fix.coordinate.latitude),"longitude":String(fix.coordinate.longitude),"sampledAtMillis":String(Int64(fix.timestamp.timeIntervalSince1970*1000)),"accuracy":String(fix.horizontalAccuracy)])
+            } catch let failure as DeviceAPI.Failure {
+                if [401,403,409].contains(failure.status),token==current {stop()}
+            } catch {/* Server expires stale presence; retry on next fresh location. */}
+        }
+    }
+    func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){}
 }

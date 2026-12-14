@@ -1,5 +1,7 @@
 "use client";
 import Link from "next/link";
+import {checkoutIdentityGeneration} from "@/lib/checkoutAccount";
+import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {mergePaymentResponse, refreshKnownPayment} from "@/lib/paymentRecovery";
 import {getCartSnapshot} from "@/lib/cartStorage";
 
@@ -224,6 +226,9 @@ export default function PaymentPage() {
     const router =
         useRouter();
     const phone = usePhoneViewport();
+    const accountGeneration=useRef(typeof window==="undefined"?"":checkoutIdentityGeneration());
+    const accountCurrent=useCallback(()=>checkoutIdentityGeneration()===accountGeneration.current,[]);
+    useEffect(()=>subscribeCustomerIdentityChanges(()=>{if(!accountCurrent())router.replace("/orders");},{revalidateOnResume:false}),[accountCurrent,router]);
 
 
     const params =
@@ -409,6 +414,7 @@ export default function PaymentPage() {
             (
                 response: PaymentResponse
             ) => {
+                if(!accountCurrent())return;
                 // Storage notifies subscribers synchronously. Mark this payment
                 // before writing so initialization cannot restart on that update.
                 initializedPaymentRef.current = {orderNumber: response.orderNumber, paymentId: response.paymentId};
@@ -467,6 +473,7 @@ export default function PaymentPage() {
                 );
             },
             [
+                accountCurrent,
                 currentCartFingerprint,
                 pendingOrder
             ]
@@ -536,6 +543,7 @@ export default function PaymentPage() {
             (
                 response: PaymentResponse
             ) => {
+                if(!accountCurrent())return;
                 settledPaymentIdRef.current = response.paymentStatus === "PENDING"
                     ? null : response.paymentId;
 
@@ -599,6 +607,7 @@ export default function PaymentPage() {
                 );
             },
             [
+                accountCurrent,
                 completePaidPayment,
                 deliveryOrder,
                 persistPayment
@@ -1338,6 +1347,7 @@ export default function PaymentPage() {
             const cartBeforeCheck = getCartSnapshot();
             const checkoutBeforeCheck = getPendingOrderSnapshot();
             const current = await refreshKnownPayment(payment, paymentPollingV2, {allowTemporaryFallback: false});
+            if(!accountCurrent())return;
             applyPaymentResult(current);
             if (current.paymentStatus !== "PENDING") return;
             if (cartBeforeCheck !== getCartSnapshot() || checkoutBeforeCheck !== getPendingOrderSnapshot()) {
@@ -1362,7 +1372,9 @@ export default function PaymentPage() {
                 setGatewayOpened(true);
             }
             gatewayInvoked = true;
+            if(!accountCurrent())return;
             const outcome = await openPaymentCheckout(current);
+            if(!accountCurrent())return;
 
             if (
                 outcome.kind ===

@@ -148,3 +148,9 @@ is recorded before releasing the claim; a different verified account cannot read
 an existing account-bound key. Delivery uses the original signed release capability and
 existing recovery endpoint. Older guest claims retain the bounded legacy expiry; verified
 checkout claims support explicit recovery after closing the original tab.
+
+### CR-19–CR-26 follow-up (build 4)
+
+The prefilter now retains orders feasible after a preceding stop rather than requiring individual feasibility, using a bounded prefix search and a bulk query for rider/order eligibility. Receipt of an offer still requires a fresh on-duty GPS fix. Customer ETA is omitted when the last location, route estimate or arrival time is stale. Android's visible-shift foreground service and iOS background location indicator preserve on-duty sampling when navigating in other apps; revocation, paused/off-duty state and missing fresh data must fail closed. Signed-device rehearsals remain mandatory.
+
+Grouped delivery completion uses a private, order-owner handover code with persisted failed-attempt limits; early confirmation before the booked window is rejected. A branch-management supervisor can confirm a delivery exception under the existing authorized order transition, with a trip event and staff actor. No customer code is exposed in rider or staff trip payloads. Guest or unverified customers who cannot obtain an owner-only code use the supervisor exception. The operation remains idempotent after successful delivery.

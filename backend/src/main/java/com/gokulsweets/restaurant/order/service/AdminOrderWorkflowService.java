@@ -232,6 +232,8 @@ public class AdminOrderWorkflowService {
              * ATOMIC ORDER STATUS TRANSITION
              * =====================================================
              */
+            if (targetStatus == OrderStatus.DELIVERED)
+                dispatch.requireSupervisorDeliveryOverride(order.getId());
             int updatedRows =
                     orderRepository.transitionStatus(order.getId(), currentStatus, targetStatus);
             /*

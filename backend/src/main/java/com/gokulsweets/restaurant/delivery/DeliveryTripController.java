@@ -147,20 +147,25 @@ public class DeliveryTripController {
         }
     }
 
+    /** Customer-supplied delivery code, never included in rider trip data. */
+    public record Handover(String code) {}
+
     /** Completes a single assigned stop. */
     @PostMapping("/api/mobile/v1/rider/trips/{tripId}/stops/{orderId}/complete")
     public ResponseEntity<Void> complete(
             @RequestHeader(value = "Authorization", required = false) String bearer,
             @PathVariable UUID tripId,
-            @PathVariable long orderId) {
+            @PathVariable long orderId,
+            @RequestBody(required = false) Handover handover) {
         final long started =
-                MethodTiming.start(DeliveryTripController.class, "complete(String,UUID,long)");
+                MethodTiming.start(
+                        DeliveryTripController.class, "complete(String,UUID,long,Handover)");
         try {
-            completion.complete(bearer, tripId, orderId);
+            completion.complete(bearer, tripId, orderId, handover == null ? null : handover.code());
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTripController.class, "complete(String,UUID,long)");
+                    started, DeliveryTripController.class, "complete(String,UUID,long,Handover)");
         }
     }
 
