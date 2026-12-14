@@ -220,14 +220,9 @@ public final class MainActivity extends Activity {
                             if (result != null
                                     && System.currentTimeMillis() - lastCompatibilityCheck
                                             > 300_000) {
+                                lastCompatibilityCheck = System.currentTimeMillis();
                                 try {
-                                    JSONObject compatibility =
-                                            PrivateApi.request(
-                                                    "compatibility", "GET", null, null, null);
-                                    updateAvailable =
-                                            compatibility.optInt("recommendedBuild")
-                                                    > BuildConfig.VERSION_CODE;
-                                    lastCompatibilityCheck = System.currentTimeMillis();
+                                    updateAvailable = in.gokulsweets.mobile.core.AndroidUpdates.updateAvailable(BuildConfig.VERSION_CODE);
                                 } catch (Exception ignored) {
                                     /* The queue remains available during an update check. */
                                 }

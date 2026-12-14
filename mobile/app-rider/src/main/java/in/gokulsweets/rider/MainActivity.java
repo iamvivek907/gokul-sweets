@@ -199,10 +199,7 @@ public final class MainActivity extends Activity {
                         if (System.currentTimeMillis()-lastUpdateCheck>300_000) {
                             lastUpdateCheck=System.currentTimeMillis();
                             try {
-                                update =
-                                        PrivateApi.request("compatibility", "GET", null, null, null)
-                                                        .optInt("recommendedBuild")
-                                                > BuildConfig.VERSION_CODE;
+                                update = in.gokulsweets.mobile.core.AndroidUpdates.updateAvailable(BuildConfig.VERSION_CODE);
                             } catch (Exception ignored) {
                                 /* Presence and assignments stay available. */
                             }

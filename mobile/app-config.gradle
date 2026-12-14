@@ -1,3 +1,6 @@
+// Resolve from the project provider before configuring the Android DSL.
+def releaseVersionCode = project.providers.gradleProperty("gokulAndroidVersionCode").map { it.toInteger() }.getOrElse(4)
+
 android {
     compileSdk 36
     compileOptions {
@@ -8,7 +11,8 @@ android {
     defaultConfig {
         minSdk 26
         targetSdk 36
-        versionCode 4
+        // CI allocates a monotonic release version from its workflow run. Local builds remain build 4.
+        versionCode releaseVersionCode
         versionName '0.4.0'
     }
 

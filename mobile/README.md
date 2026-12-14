@@ -17,7 +17,7 @@ Android Studio can open `mobile/` and run either `devDebug` variant for local te
 
 ## Signed DEV APKs from GitHub Actions
 
-Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes the signed `gokul-dev-android` artifact when the DEV secrets are configured. A manual run on `dev` fails with setup instructions if the secrets are missing. Automatic builds can pass without publishing while both secrets are unset.
+Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes both signed APKs as a versioned GitHub prerelease and also retains the signed `gokul-dev-android` CI artifact when the DEV secrets are configured. Any distribution run on `dev` reports an explicit failure if the signing secrets are missing; PR builds still verify with a temporary key without publishing.
 
 1. In **Settings → Environments**, create `android-dev-signing`. Limit deployment branches to the `dev` branch.
 2. Generate a dedicated DEV key once and keep a secure backup of the keystore and its password. Use the same password for the PKCS12 store and key. Treat this key separately from future production signing.
@@ -32,7 +32,7 @@ gh secret set ANDROID_DEV_KEYSTORE_PASSWORD --env android-dev-signing
 
 Download `gokul-dev-android` and install the two APKs. Confirm an upgrade by downloading a later signed artifact and running `adb install -r` for each app without uninstalling it. Android may require a one-time uninstall of any earlier debug-signed DEV APK that used the same package ID. Uninstall clears local app data.
 
-GET-17 adds staff login, GET-28 adds rider identity, and GET-40 handles production signing and private distribution. The DEV scaffold only makes a public, read-only request.
+GET-40 handles production signing and distribution; DEV apps use only the DEV backend and cannot be treated as production apps.
 
 ## Gokul Staff and Rider on iPhone
 
@@ -63,19 +63,19 @@ The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after th
 
 ### Android — signed release publication
 
-Keep the original DEV signing key from the existing signing workflow. Increment `versionCode` in `mobile/app-config.gradle` before publishing a different release. The CI signing job produces two verified signed APKs. To additionally publish them to the installation centre, configure the protected **android-dev-signing** environment:
+The public GitHub repository is the default APK host. No extra bucket, web-server token or frontend redeployment is needed for each update. Configure the protected **android-dev-signing** environment with the two persistent signing secrets above, merge the reviewed change to DEV, and run **Verify Android apps** on DEV. The first successfully signed publication appears on the DEV installation centre within its five-minute refresh interval.
 
-- Secrets: `MOBILE_RELEASE_ACCESS_KEY_ID`, `MOBILE_RELEASE_SECRET_ACCESS_KEY`. Use a dedicated release bucket with access scoped to this publication prefix; never reuse a customer/media/production key.
-- Variables: `MOBILE_RELEASE_BUCKET`, `MOBILE_RELEASE_ENDPOINT` (HTTPS S3-compatible endpoint), `MOBILE_RELEASE_PUBLIC_BASE_URL` (HTTPS public read-only origin; no trailing slash required).
-- Frontend runtime environment: `GOKUL_ANDROID_RELEASE_MANIFEST_URL` = `<public base>/mobile/dev/latest.json`.
-- The publisher verifies package IDs and signatures, rejects older or same-number different commits, uploads immutable APK paths with SHA-256 and size, then publishes latest.json only after both uploads succeed. A rerun of the already published version is a no-op.
-- Without these release hosting variables, the signed CI artifact remains available but the installation page explicitly shows that no release is published. The site never displays a debug APK or unsigned iOS simulator package as an installable build.
+- Each workflow run allocates a monotonic Android versionCode; reruns use the same code. Both APKs must have the same signing certificate, package IDs and version. The publisher compares certificate fingerprints against previous releases and refuses downgraded or conflicting versions.
+- The workflow first stages a draft prerelease, verifies both uploaded assets against the signed APK SHA-256 and size, then publishes. It never marks a DEV release as the repository's latest production release.
+- The website discovers the highest complete published release and validates the two canonical download URLs and matched asset digests. A draft or incomplete release cannot replace a working download. Android apps check the same public catalogue for update availability without transmitting device credentials.
+- If an optional existing release-storage mirror is required, configure the dedicated bucket and keys `MOBILE_RELEASE_ACCESS_KEY_ID`, `MOBILE_RELEASE_SECRET_ACCESS_KEY`, `MOBILE_RELEASE_BUCKET`, `MOBILE_RELEASE_ENDPOINT`, `MOBILE_RELEASE_PUBLIC_BASE_URL`. The website defaults to GitHub; the optional environment variable `GOKUL_ANDROID_RELEASE_MANIFEST_URL` selects the dedicated mirror instead.
+- Production website must not serve test APKs; it links to the separate DEV centre. Production Android package/signing and backend separation remain GET-40. Retain secure backups of the permanent signing key: do not create a new key for a routine release or use the temporary CI rehearsal key.
 
-### iOS — TestFlight
+### iOS — App Store and TestFlight
 
-Create two App Store Connect app records matching the DEV bundle identifiers, configure Apple signing and Push Notifications, archive/upload each build and invite testers. Set frontend server environment variables `GOKUL_STAFF_TESTFLIGHT_URL` and `GOKUL_RIDER_TESTFLIGHT_URL` to their respective TestFlight invitation URLs. Links remain stable across uploaded releases; TestFlight handles updates. Do not attempt a direct unsigned IPA install. The public centre validates links and does not display an installation button before configuration.
+For production publish the two iOS production bundle IDs in App Store Connect (an unlisted App Store app is suitable for an internal team). Set frontend server variables `GOKUL_STAFF_APP_STORE_URL` and `GOKUL_RIDER_APP_STORE_URL` to their canonical HTTPS App Store listing links, then deploy the frontend. Production users will use Apple's normal App Store installation and updates. DEV continues to use `GOKUL_STAFF_TESTFLIGHT_URL` and `GOKUL_RIDER_TESTFLIGHT_URL` for optional beta testing. No direct unsigned IPA download is advertised.
 
-Set `GOKUL_MOBILE_RECOMMENDED_BUILD` in the backend only after the matching signed releases are actually available. Do not interrupt an active order, payment or rider shift with a forced update. Android upgrades preserve the device credential when signed by the same key; TestFlight upgrades preserve the app's data under the same bundle/signing identity. Rehearse upgrades on physical devices, including push and location permissions.
+Set backend `GOKUL_MOBILE_RECOMMENDED_BUILD` only for the iOS compatibility hint after the matching iOS release is available: Android now discovers its own published version from the website. Never interrupt active work with a forced update. Rehearse upgrades on physical devices, including push and location permissions.
 
 ### On-duty location and delivery handover
 
