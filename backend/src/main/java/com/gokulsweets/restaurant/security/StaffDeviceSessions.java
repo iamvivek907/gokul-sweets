@@ -298,4 +298,64 @@ ORDER BY s.created_at DESC LIMIT 50
             MethodTiming.finish(started, StaffDeviceSessions.class, "requireEnabled()");
         }
     }
+
+    /** Lists branch devices for authorized branch management. */
+    @Transactional(readOnly = true)
+    public List<Device> managedList(long branchId) {
+        final long started = MethodTiming.start(StaffDeviceSessions.class, "managedList(long)");
+        try {
+            requireEnabled();
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName()))
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            return jdbc.query(
+                    """
+                    SELECT s.id,s.staff_id,s.branch_id,s.expires_at FROM staff_device_sessions s
+                    WHERE s.branch_id=? AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+                    ORDER BY s.created_at DESC LIMIT 100
+                    """,
+                    (rs, row) ->
+                            new Device(
+                                    rs.getObject(1, UUID.class),
+                                    rs.getLong(2),
+                                    rs.getLong(3),
+                                    rs.getObject(4, OffsetDateTime.class)),
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "managedList(long)");
+        }
+    }
+
+    /** Revokes a selected branch phone and records the supervisor. */
+    @Transactional
+    public void managedRevoke(long branchId, UUID id) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessions.class, "managedRevoke(long,UUID)");
+        try {
+            requireEnabled();
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName()))
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            int changed =
+                    jdbc.update(
+                            """
+                            UPDATE staff_device_sessions SET revoked_at=clock_timestamp()
+                            WHERE id=? AND branch_id=? AND revoked_at IS NULL
+                            """,
+                            id,
+                            branchId);
+            if (changed > 0)
+                jdbc.update(
+                        """
+INSERT INTO staff_device_revocations(device_id,branch_id,actor_id) VALUES (?,?,?)
+""",
+                        id,
+                        branchId,
+                        authorization.getCurrentStaff().getId());
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "managedRevoke(long,UUID)");
+        }
+    }
 }

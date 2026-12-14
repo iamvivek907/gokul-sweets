@@ -78,7 +78,7 @@ CASE WHEN NOT r.active THEN 'SUSPENDED'
                     """
 INSERT INTO rider_devices(rider_id,token_hash,expires_at) VALUES (?,?,clock_timestamp()+interval '14 days')
 ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,
-expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',last_seen=clock_timestamp()
+expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL
 """,
                     rider,
                     hash(token));
@@ -135,10 +135,10 @@ WHERE r.branch_id=? ORDER BY r.display_name,r.id
                     .isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             jdbc.update(
                     """
-                    INSERT INTO rider_devices(rider_id,token_hash,expires_at,revoked)
-                    VALUES (?,?,clock_timestamp(),true)
-                    ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY'
-                    """,
+INSERT INTO rider_devices(rider_id,token_hash,expires_at,revoked)
+VALUES (?,?,clock_timestamp(),true)
+ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL
+""",
                     rider,
                     hash(java.util.UUID.randomUUID().toString()));
             if (suspend)
@@ -270,6 +270,94 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
             }
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "hash(String)");
+        }
+    }
+
+    /** Revokes the presented rider credential under the same roster lock as shift changes. */
+    @Transactional
+    public void signOut(String bearer) {
+        final long started = MethodTiming.start(RiderDevices.class, "signOut(String)");
+        try {
+            requireEnabled();
+            if (bearer == null || !bearer.matches("Bearer [A-Za-z0-9_-]{43}"))
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            String digest = hash(bearer.substring(7));
+            var ids =
+                    jdbc.queryForList(
+                            "SELECT rider_id FROM rider_devices WHERE token_hash=?",
+                            Long.class,
+                            digest);
+            if (ids.isEmpty()) return;
+            jdbc.queryForObject(
+                    "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE",
+                    Long.class,
+                    ids.getFirst());
+            jdbc.update(
+                    "UPDATE rider_devices SET"
+                        + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL"
+                        + " WHERE token_hash=?",
+                    digest);
+        } finally {
+            MethodTiming.finish(started, RiderDevices.class, "signOut(String)");
+        }
+    }
+
+    /** Reactivates a suspended rider while requiring a fresh device approval. */
+    @Transactional
+    public void reactivate(long branch, long rider) {
+        final long started = MethodTiming.start(RiderDevices.class, "reactivate(long,long)");
+        try {
+            authorize(branch, true);
+            if (jdbc.update(
+                            "UPDATE delivery_pilot_riders SET active=true WHERE id=? AND"
+                                    + " branch_id=? AND NOT active",
+                            rider,
+                            branch)
+                    == 1) {
+                jdbc.update(
+                        "UPDATE rider_devices SET"
+                            + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL"
+                            + " WHERE rider_id=?",
+                        rider);
+                jdbc.update(
+                        "INSERT INTO rider_management_audit(rider_id,actor_id,action) VALUES"
+                                + " (?,?,'REACTIVATED')",
+                        rider,
+                        authorization.getCurrentStaff().getId());
+            }
+        } finally {
+            MethodTiming.finish(started, RiderDevices.class, "reactivate(long,long)");
+        }
+    }
+
+    /** Records current foreground rider location only while authorized and on an active shift. */
+    @Transactional
+    public void location(String bearer, double latitude, double longitude) {
+        final long started =
+                MethodTiming.start(RiderDevices.class, "location(String,double,double)");
+        try {
+            if (!Double.isFinite(latitude)
+                    || !Double.isFinite(longitude)
+                    || Math.abs(latitude) > 90
+                    || Math.abs(longitude) > 180)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            var rider = identity(bearer);
+            jdbc.queryForObject(
+                    "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE",
+                    Long.class,
+                    rider.id());
+            rider = identity(bearer);
+            if (!"ACTIVE".equals(rider.presence()) && !"STALE".equals(rider.presence()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            jdbc.update(
+                    "UPDATE rider_devices SET"
+                        + " latitude=?,longitude=?,location_at=clock_timestamp(),last_seen=clock_timestamp()"
+                        + " WHERE rider_id=?",
+                    latitude,
+                    longitude,
+                    rider.id());
+        } finally {
+            MethodTiming.finish(started, RiderDevices.class, "location(String,double,double)");
         }
     }
 }

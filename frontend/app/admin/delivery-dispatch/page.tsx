@@ -1,4 +1,5 @@
 "use client";
+import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
 import {T} from "@/lib/language";
 
@@ -68,6 +69,7 @@ export default function DeliveryDispatchPage() {
             value={newRider} onChange={event => setNewRider(event.target.value)} />
             <button disabled={busy || !activeBranch} className="rounded border px-3 py-2">Add rider</button></form>}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
+        {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} />}
         {!rows.length && <p>No active deliveries for this branch and the next two days.</p>}
         <div className="grid gap-4">{rows.map(row => <section key={row.orderId} className="rounded-xl border bg-white p-4">
             <div className="flex flex-wrap justify-between gap-2"><strong>{row.orderNumber}</strong>

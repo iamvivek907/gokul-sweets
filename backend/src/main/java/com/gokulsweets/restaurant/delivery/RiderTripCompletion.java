@@ -1,0 +1,90 @@
+package com.gokulsweets.restaurant.delivery;
+
+import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
+import com.gokulsweets.restaurant.loyalty.LoyaltyService;
+import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.order.enums.OrderStatus;
+import com.gokulsweets.restaurant.order.repository.OrderRepository;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.UUID;
+
+/** Completes an assigned stop under the authenticated rider's trip scope. */
+@Service
+@RequiredArgsConstructor
+public class RiderTripCompletion {
+    private final RiderDevices devices;
+    private final DeliveryTrips trips;
+    private final OrderRepository orders;
+    private final DeliveryDispatchPilotService pilot;
+    private final CustomerNotificationInbox notifications;
+    private final LoyaltyService loyalty;
+    private final JdbcTemplate jdbc;
+
+    /**
+     * Completes a dispatched order for its own rider with the standard loyalty and notification
+     * effects.
+     */
+    @Transactional
+    public void complete(String bearer, UUID trip, long orderId) {
+        final long started =
+                MethodTiming.start(RiderTripCompletion.class, "complete(String,UUID,long)");
+        try {
+            if (!trips.available()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var rider = devices.workspace(bearer);
+            var numbers =
+                    jdbc.queryForList(
+                            """
+SELECT o.order_number FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
+JOIN orders o ON o.id=s.order_id WHERE t.id=? AND t.rider_id=? AND t.branch_id=? AND o.id=? AND o.branch_id=t.branch_id
+""",
+                            String.class,
+                            trip,
+                            rider.riderId(),
+                            rider.branchId(),
+                            orderId);
+            if (numbers.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var order =
+                    orders.findForUpdate(numbers.getFirst())
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            jdbc.queryForList(
+                    "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE",
+                    Long.class,
+                    rider.riderId());
+            rider = devices.workspace(bearer);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t ON t.id=a.trip_id
+  WHERE a.order_id=? AND a.trip_id=? AND a.rider_id=? AND t.branch_id=? AND
+  ((a.state='DISPATCHED' AND t.state='IN_PROGRESS') OR a.state='DELIVERED'))
+""",
+                            Boolean.class,
+                            orderId,
+                            trip,
+                            rider.riderId(),
+                            rider.branchId())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Stop has not been dispatched.");
+            if (order.getOrderStatus() == OrderStatus.DELIVERED) return;
+            if (order.getOrderStatus() != OrderStatus.OUT_FOR_DELIVERY)
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            if (orders.transitionStatus(
+                            orderId, OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED)
+                    == 1) {
+                loyalty.reconcile(orderId);
+                notifications.orderReady(orderId);
+                pilot.recordTransition(orderId, "DELIVERED");
+            }
+        } finally {
+            MethodTiming.finish(started, RiderTripCompletion.class, "complete(String,UUID,long)");
+        }
+    }
+}

@@ -3,11 +3,11 @@
 import {useEffect, useRef, useState} from "react";
 import {adminFetch} from "@/services/adminApi";
 
-type Device = {id: string; expiresAt: string};
+type Device = {id: string; staffId: number; expiresAt: string};
 const endpoint = "/api/admin/auth/device-sessions";
 
 /** Enrollment credentials live only in the currently selected account and branch's UI. */
-export default function NativeStaffDevices({branchId, authorization}: {branchId: number; authorization: string}) {
+export default function NativeStaffDevices({branchId, authorization, canManage}: {branchId: number; authorization: string; canManage: boolean}) {
     const [devices, setDevices] = useState<Device[]>([]);
     const [credential, setCredential] = useState("");
     const [message, setMessage] = useState("");
@@ -15,11 +15,13 @@ export default function NativeStaffDevices({branchId, authorization}: {branchId:
     const [available, setAvailable] = useState(false);
     const scope = useRef<AbortController | null>(null);
     const path = endpoint + "?branchId=" + branchId;
+    const managementPath = canManage ? `/api/admin/branches/${branchId}/staff-devices` : endpoint;
+    const listPath = canManage ? managementPath : path;
 
     useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        void adminFetch(path, authorization, {signal: controller.signal})
+        void adminFetch(listPath, authorization, {signal: controller.signal})
             .then(async response => {
                 if (controller.signal.aborted) return;
                 if (response.ok) {
@@ -31,7 +33,7 @@ export default function NativeStaffDevices({branchId, authorization}: {branchId:
             })
             .catch(() => {if (!controller.signal.aborted) setMessage("Device list unavailable.");});
         return () => {controller.abort();};
-    }, [path, authorization]);
+    }, [listPath, authorization]);
 
     async function change(device?: Device) {
         const controller = scope.current;
@@ -40,7 +42,7 @@ export default function NativeStaffDevices({branchId, authorization}: {branchId:
         setCredential("");
         setMessage("");
         try {
-            const response = await adminFetch(device ? endpoint + "/" + device.id : path, authorization, {
+            const response = await adminFetch(device ? managementPath + "/" + device.id : path, authorization, {
                 method: device ? "DELETE" : "POST", signal: controller.signal
             });
             if (!response.ok) throw new Error("Action unavailable");
@@ -71,7 +73,7 @@ export default function NativeStaffDevices({branchId, authorization}: {branchId:
             <button className="min-h-11 rounded border px-3" onClick={() => setCredential("")}>Hide credential</button>
         </div>}
         {devices.map(device => <div key={device.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-            <span className="text-sm">Device {device.id.slice(0, 8)} · expires {new Date(device.expiresAt).toLocaleString("en-IN", {timeZone: "Asia/Kolkata"})} IST</span>
+            <span className="text-sm">Staff #{device.staffId} · Device {device.id.slice(0, 8)} · expires {new Date(device.expiresAt).toLocaleString("en-IN", {timeZone: "Asia/Kolkata"})} IST</span>
             <button className="min-h-11 rounded border px-3" disabled={busy} onClick={() => void change(device)}>Revoke</button>
         </div>)}
         {message && <p role="status" className="mt-2 text-sm">{message}</p>}

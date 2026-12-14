@@ -293,6 +293,13 @@ FOR UPDATE
             if (orders.isEmpty())
                 throw new IllegalStateException("Order is not ready for rider assignment.");
             long windowId = orders.getFirst();
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE order_id=? AND"
+                                    + " active)",
+                            Boolean.class,
+                            orderId)))
+                throw new IllegalStateException("Resolve the existing grouped trip first.");
             jdbc.queryForObject(
                     "SELECT id FROM delivery_capacity_windows WHERE id = ? FOR UPDATE",
                     Long.class,
@@ -301,8 +308,8 @@ FOR UPDATE
                     jdbc.query(
                             """
 SELECT r.id FROM delivery_pilot_riders r JOIN delivery_rider_availability a ON a.rider_id = r.id
-JOIN delivery_capacity_windows w ON w.id = a.window_id
-WHERE r.id = ? AND r.branch_id = ? AND r.active AND a.window_id = ? AND a.available
+JOIN delivery_capacity_windows w ON w.id = a.window_id JOIN delivery_zones z ON z.id=w.zone_id
+WHERE z.branch_id=r.branch_id AND z.active AND NOT z.rider_paused AND r.id = ? AND r.branch_id = ? AND r.active AND a.window_id = ? AND a.available
   AND NOT w.paused AND w.service_date >= ? FOR UPDATE OF r
 """,
                             (rs, row) -> rs.getLong(1),
@@ -312,6 +319,13 @@ WHERE r.id = ? AND r.branch_id = ? AND r.active AND a.window_id = ? AND a.availa
                             Date.valueOf(LocalDate.now(inventoryClock)));
             if (riders.isEmpty())
                 throw new IllegalStateException("Rider is unavailable for this window.");
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND state"
+                                    + " IN ('OFFERED','ACCEPTED','IN_PROGRESS'))",
+                            Boolean.class,
+                            riderId)))
+                throw new IllegalStateException("The rider already has a grouped trip.");
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
@@ -370,15 +384,45 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryDispatchPilotService.class, "requireAssignment(long)");
         try {
-            if (flags.isDeliveryDispatchPilot()
-                    && jdbc.queryForObject(
+            if (!flags.isDeliveryDispatchPilot()) return;
+            var rider =
+                    jdbc.queryForList(
+                            """
+                            SELECT r.id FROM delivery_pilot_assignments a
+                            JOIN delivery_pilot_riders r ON r.id=a.rider_id
+                            WHERE a.order_id=? AND a.state='ASSIGNED' AND r.active FOR UPDATE OF r
+                            """,
+                            Long.class,
+                            orderId);
+            if (rider.isEmpty()
+                    || Boolean.TRUE.equals(
+                            jdbc.queryForObject(
                                     """
-SELECT count(*) FROM delivery_pilot_assignments WHERE order_id = ? AND state = 'ASSIGNED'
+SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND
+    (revoked OR expires_at<=clock_timestamp() OR shift<>'ACTIVE'
+    OR last_seen<=clock_timestamp()-interval '2 minutes'))
 """,
-                                    Integer.class,
-                                    orderId)
-                            != 1)
+                                    Boolean.class,
+                                    rider.getFirst()))) {
                 throw new IllegalStateException("Assign an available rider before dispatch.");
+            }
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t ON t.id=a.trip_id
+WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
+ EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
+   WHERE s.trip_id=t.id AND s.active AND o.order_status NOT IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY','DELIVERED'))
+ OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.id<>t.id AND prev.state='IN_PROGRESS')
+                     OR (t.state='ACCEPTED' AND EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
+                        JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE s.trip_id=t.id AND s.active
+                        AND s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
+                             ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')))))
+""",
+                            Boolean.class,
+                            orderId)))
+                throw new IllegalStateException(
+                        "All group orders must be ready and the previous trip completed.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -405,6 +449,25 @@ SELECT count(*) FROM delivery_pilot_assignments WHERE order_id = ? AND state = '
                             + " CURRENT_TIMESTAMP WHERE order_id = ?",
                     state,
                     orderId);
+            if ("DISPATCHED".equals(state)) {
+                jdbc.update(
+                        """
+UPDATE delivery_trips t SET state='IN_PROGRESS',updated_at=clock_timestamp()
+FROM delivery_pilot_assignments a WHERE a.order_id=? AND a.trip_id=t.id AND t.state='ACCEPTED'
+""",
+                        orderId);
+            } else if ("DELIVERED".equals(state)) {
+                jdbc.update(
+                        "UPDATE delivery_trip_stops SET active=false WHERE order_id=? AND active",
+                        orderId);
+                jdbc.update(
+                        """
+UPDATE delivery_trips t SET state='COMPLETED',updated_at=clock_timestamp()
+FROM delivery_pilot_assignments a WHERE a.order_id=? AND a.trip_id=t.id AND t.state='IN_PROGRESS'
+AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)
+""",
+                        orderId);
+            }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

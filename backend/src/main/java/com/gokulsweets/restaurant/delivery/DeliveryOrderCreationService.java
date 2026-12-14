@@ -164,6 +164,11 @@ public class DeliveryOrderCreationService {
                 order.addItem(item);
             }
             Order saved = orders.saveAndFlush(order);
+            jdbc.update(
+                    "INSERT INTO delivery_order_points(order_id,latitude,longitude) VALUES (?,?,?)",
+                    saved.getId(),
+                    request.quote().latitude(),
+                    request.quote().longitude());
             if (flags.isDeliveryEconomics()) {
                 var e = prepared.economics();
                 jdbc.update(

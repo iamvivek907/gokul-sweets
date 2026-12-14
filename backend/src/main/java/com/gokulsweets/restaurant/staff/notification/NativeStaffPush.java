@@ -55,7 +55,7 @@ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.perm
 """;
     private static final String ACTIVE_EVENT =
             """
-o.branch_id=s.branch_id AND ((o.order_status='CONFIRMED' AND (e.kind='NEW_ORDER' OR a.state='PENDING'))
+o.branch_id=s.branch_id AND ((o.order_status='CONFIRMED' AND (e.kind='NEW_ORDER' OR (a.state='PENDING' AND a.deadline>clock_timestamp() AND ((a.stage=0 AND e.kind='ACCEPTANCE_DUE') OR (a.stage=1 AND e.kind='ACCEPTANCE_BACKUP') OR (a.stage=2 AND e.kind='ACCEPTANCE_MANAGER')))))
 OR (e.kind='ACCEPTANCE_TIMEOUT' AND a.state='TIMED_OUT'))
 """;
 
@@ -137,7 +137,8 @@ FROM staff_native_push_devices d WHERE d.session_id=?
                             (rs, row) ->
                                     new Health(
                                             true,
-                                            transport.configured(rs.getString(1)),
+                                            alerts.enabled()
+                                                    && transport.configured(rs.getString(1)),
                                             rs.getString(2)),
                             id)
                     .stream()
@@ -161,7 +162,9 @@ SELECT platform FROM staff_native_push_devices WHERE session_id=? FOR UPDATE
 """,
                             String.class,
                             id);
-            if (platform.isEmpty() || !transport.configured(platform.getFirst()))
+            if (!alerts.enabled()
+                    || platform.isEmpty()
+                    || !transport.configured(platform.getFirst()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
             if (jdbc.update(
                             """
@@ -240,8 +243,10 @@ JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=e.order_id
-WHERE e.environment=? AND e.created_at>=d.registered_at
-    AND e.created_at>clock_timestamp()-interval '2 minutes'
+WHERE e.environment=? AND ((e.created_at>=d.registered_at AND e.created_at>clock_timestamp()-interval '2 minutes')
+    OR (a.state='PENDING' AND a.deadline>clock_timestamp() AND
+       ((e.kind='ACCEPTANCE_DUE' AND a.stage=0) OR (e.kind='ACCEPTANCE_BACKUP' AND a.stage=1)
+       OR (e.kind='ACCEPTANCE_MANAGER' AND a.stage=2))))
     AND e.kind IN ('NEW_ORDER','ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER','ACCEPTANCE_TIMEOUT')
     AND
 """

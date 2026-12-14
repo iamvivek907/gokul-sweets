@@ -1,4 +1,5 @@
 "use client";
+import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, mobilePickupAttemptKey as ATTEMPT, readPickupAttempt, type PickupAttempt as Attempt} from "@/lib/checkoutFulfillment";
 import BrandLoading from "@/components/common/BrandLoading";
 import MenuDiscoverySheet from "@/components/menu/MenuDiscoverySheet";
@@ -247,11 +248,12 @@ export default function MobileCheckout(){
    const value=saved??{request:{...request!,quoteToken:preview!.quote.token},key:crypto.randomUUID(),cart:getCartSnapshot(),branch:getStoredBranchSnapshot(),pickup:getPickupSlotSnapshot(),expected:total!,offerCode};
    if(!saved&&(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()))throw new Error("Your cart, branch or pickup changed elsewhere. Review the saved checkout before payment.");
    const conflict=checkoutConflict("pickup");if(conflict)throw new Error(conflict);
+   await claimCheckout("pickup",value.key);
    sessionStorage.setItem(ATTEMPT,JSON.stringify(value));setAttempt(value);
    postingOrder=true;const order=await createOrder(value.request,value.key,AbortSignal.timeout(20000));orderCreated=true;createdOrderNumber=order.orderNumber;
    const fingerprint=createCartFingerprint(parseCart(value.cart).items);
    savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:order.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
-   sessionStorage.removeItem(ATTEMPT);setAttempt(null);
+   await releaseCheckout(value.key);sessionStorage.removeItem(ATTEMPT);setAttempt(null);
    localStorage.setItem(`gokul-mobile-checkout:${order.orderNumber}`,"1");
    if(order.orderStatus!=="PENDING_PAYMENT") {router.replace(`/orders/${encodeURIComponent(order.orderNumber)}`);return;}
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot())throw new Error("Your checkout changed elsewhere. Review the existing order before payment.");
@@ -271,7 +273,7 @@ export default function MobileCheckout(){
   }catch(failure){setError(failure instanceof Error?failure.message:"Payment could not be started. Your cart is saved.");
    if(failure instanceof CheckoutSavingsUncertainError){const reserved=parsePendingOrder(getPendingOrderSnapshot());if(reserved?.orderNumber===createdOrderNumber)savePendingOrder({...reserved,offerRecheckRequired:true,priceReviewRequired:true});}
    if(failure instanceof ApiError&&failure.status===401){setSession({authenticated:false});setIdentityRevision(v=>v+1);}
-   if(postingOrder&&!orderCreated&&failure instanceof ApiError&&(failure.status===400||failure.status===409)){sessionStorage.removeItem(ATTEMPT);setAttempt(null);setRevision(v=>v+1);}
+   if(postingOrder&&!orderCreated&&failure instanceof ApiError&&(failure.status===400||failure.status===409)){if(attempt?.key)void releaseCheckout(attempt.key);else {const saved=readPickupAttempt();if(saved)void releaseCheckout(saved.key);}sessionStorage.removeItem(ATTEMPT);setAttempt(null);setRevision(v=>v+1);}
    // An uncertain POST must be retried with its original request and key.
    if(!orderCreated&&sessionStorage.getItem(ATTEMPT))setError("We couldn’t confirm whether your order was created. Retry this exact checkout to safely recover it. Your cart is saved.");
   }finally{locked.current=false;setBusy(false);}

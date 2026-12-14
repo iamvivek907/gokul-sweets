@@ -1,6 +1,7 @@
 "use client";
 
 import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
+import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict} from "@/lib/checkoutFulfillment";
 import {T} from "@/lib/language";
 
@@ -489,11 +490,13 @@ export default function DeliveryCheckPage() {
         checkoutAttempt.current = null;
         setRecovery(null);
         if (closed && !paymentNeedsFollowUp) {
+            void releaseCheckout(attempt.idempotencyKey);
             void refreshAfterClosedReservation("That delivery reservation is closed.");
             return;
         }
         addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
         if (!pending) {
+            void releaseCheckout(attempt.idempotencyKey);
             router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
             return;
         }
@@ -501,6 +504,7 @@ export default function DeliveryCheckPage() {
             branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
             totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
             createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint});
+        void releaseCheckout(attempt.idempotencyKey);
         router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
     }
 
@@ -518,6 +522,7 @@ export default function DeliveryCheckPage() {
             if (action === "retire") {
                 await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey, attempt.proof);
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                void releaseCheckout(attempt.idempotencyKey);
                 if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
                 setRecovery(saved => saved?.idempotencyKey === attempt.idempotencyKey ? null : saved);
                 if (!current()) return;
@@ -534,6 +539,7 @@ export default function DeliveryCheckPage() {
             if (!current()) return;
             if (error instanceof ApiError && error.status === 410) {
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                void releaseCheckout(attempt.idempotencyKey);
                 checkoutAttempt.current = null;
                 setRecovery(null);
                 setVerificationAttemptKey(null);
@@ -594,6 +600,7 @@ export default function DeliveryCheckPage() {
             if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
                 cartFingerprint: submitted.fingerprint, draftDigest};
+            await claimCheckout("delivery",attempt.idempotencyKey);
             setRecovery(attempt);
             checkoutAttempt.current = attempt;
             saveDeliveryCheckoutAttempt(attempt);
@@ -709,7 +716,7 @@ export default function DeliveryCheckPage() {
                                    onChange={event => {setPin(event.target.value); setDevicePoint(null); setLocationState("idle"); invalidateArea();}}
                                    placeholder={features.deliveryAddressBoundaries ? "e.g. 26.85, 80.94" : "Paste a map link or enter a landmark"} />
                             <p className={styles.hint}>{features.deliveryAddressBoundaries
-                                ? "We use your pin to check delivery boundaries and may reuse it to refresh availability during this visit. We keep it in this page’s memory until you change accounts or leave. You may use device location instead."
+                                ? "We use your pin to check delivery boundaries and plan your delivery after checkout. Your delivery location is available only to authorized delivery operations. You may use device location instead."
                                 : "The optional map pin or landmark stays on this page. When available, locality and PIN go to the server for a provisional check."}</p>
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>

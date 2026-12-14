@@ -89,4 +89,32 @@ public class RiderDeviceController {
             MethodTiming.finish(started, RiderDeviceController.class, "revoke(long,long,boolean)");
         }
     }
+
+    /** Signs out the current phone by revoking its bearer. */
+    @DeleteMapping("/api/mobile/v1/rider/session")
+    public ResponseEntity<Void> signOut(
+            @RequestHeader(value = "Authorization", required = false) String bearer) {
+        final long started = MethodTiming.start(RiderDeviceController.class, "signOut(String)");
+        try {
+            riders.signOut(bearer);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(started, RiderDeviceController.class, "signOut(String)");
+        }
+    }
+
+    /** Restores a suspended rider to the roster without restoring the old credential. */
+    @PostMapping(
+            "/api/admin/branches/{branchId}/delivery-dispatch/rider-devices/{riderId}/reactivate")
+    public ResponseEntity<Void> reactivate(
+            @PathVariable long branchId, @PathVariable long riderId) {
+        final long started =
+                MethodTiming.start(RiderDeviceController.class, "reactivate(long,long)");
+        try {
+            riders.reactivate(branchId, riderId);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(started, RiderDeviceController.class, "reactivate(long,long)");
+        }
+    }
 }

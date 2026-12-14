@@ -4,15 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.messaging.FirebaseMessaging;
-
-import in.gokulsweets.mobile.core.DeviceCredential;
-import in.gokulsweets.mobile.core.PrivateApi;
-import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -25,7 +20,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
 
+import in.gokulsweets.mobile.core.DeviceCredential;
+import in.gokulsweets.mobile.core.PrivateApi;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -40,10 +39,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.HashMap;
-import android.net.Uri;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,7 +50,8 @@ public final class MainActivity extends Activity {
     private static final DateTimeFormatter BUSINESS_TIME =
             DateTimeFormatter.ofPattern("d MMM, h:mm a 'IST'", Locale.ENGLISH)
                     .withZone(ZoneId.of("Asia/Kolkata"));
-    private static final String CREDENTIAL_PROMPT = "Enter a credential issued from the staff portal.";
+    private static final String CREDENTIAL_PROMPT =
+            "Enter a credential issued from the staff portal.";
     // A new read must be able to start while a cancelled connection unwinds.
     private final ExecutorService worker = Executors.newCachedThreadPool();
     private EditText credential;
@@ -66,17 +65,22 @@ public final class MainActivity extends Activity {
     private boolean deciding;
     private boolean foreground;
     private boolean updateAvailable;
-    private final Runnable poll = new Runnable() {
-        @Override public void run() {
-            if (!foreground) return;
-            if (!deciding && activeRequest == null && !vault.read().isEmpty()
-                    && credential.getText().toString().trim().equals(vault.read())) loadQueue();
-            timer.postDelayed(this, 12_000);
-        }
-    };
+    private long lastCompatibilityCheck;
+    private final Runnable poll =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (!foreground) return;
+                    if (!deciding
+                            && activeRequest == null
+                            && !vault.read().isEmpty()
+                            && credential.getText().toString().trim().equals(vault.read()))
+                        loadQueue();
+                    timer.postDelayed(this, 12_000);
+                }
+            };
 
     private record DecisionAttempt(String action, String reason, String id) {}
-
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,14 +94,17 @@ public final class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(24 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets safe = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            }
-            return insets;
-        });
+        scroll.setOnApplyWindowInsetsListener(
+                (view, insets) -> {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.graphics.Insets safe =
+                                insets.getInsets(
+                                        WindowInsets.Type.systemBars()
+                                                | WindowInsets.Type.displayCutout());
+                        view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                    }
+                    return insets;
+                });
 
         TextView title = new TextView(this);
         title.setText("Paid order queue");
@@ -117,16 +124,24 @@ public final class MainActivity extends Activity {
         refresh.setText("Load branch queue");
         refresh.setOnClickListener(view -> loadQueue());
         content.addView(refresh);
-        action(content, "Enable staff alerts", () -> {
-            if (android.os.Build.VERSION.SDK_INT >= 33
-                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 10);
-            } else {
-                registerPush(true);
-            }
-        });
+        action(
+                content,
+                "Enable staff alerts",
+                () -> {
+                    if (android.os.Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(
+                                new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 10);
+                    } else {
+                        registerPush(true);
+                    }
+                });
         action(content, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
-        action(content, "Check alert health", () -> pushAction("push", "GET", "Alert registration"));
+        action(
+                content,
+                "Check alert health",
+                () -> pushAction("push", "GET", "Alert registration"));
         action(content, "Sign out", this::signOut);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -136,28 +151,41 @@ public final class MainActivity extends Activity {
         rows.setOrientation(LinearLayout.VERTICAL);
         content.addView(rows);
 
-        credential.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+        credential.addTextChangedListener(
+                new TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(
+                            CharSequence text, int start, int count, int after) {}
 
-            @Override
-            public void onTextChanged(CharSequence text, int start, int before, int count) {}
+                    @Override
+                    public void onTextChanged(
+                            CharSequence text, int start, int before, int count) {}
 
-            @Override
-            public void afterTextChanged(Editable text) {
-                resetQueue();
-                attempts.clear();
-                if (!text.toString().trim().equals(vault.read())) {
-                    String previous = vault.read();
-                    vault.clear();
-                    getSystemService(NotificationManager.class).cancelAll();
-                    if (!previous.isEmpty()) worker.execute(() -> {
-                        try { PrivateApi.request("staff/session", "DELETE", previous, null, null); }
-                        catch (Exception ignored) { /* Portal revocation remains available. */ }
-                    });
-                }
-            }
-        });
+                    @Override
+                    public void afterTextChanged(Editable text) {
+                        resetQueue();
+                        attempts.clear();
+                        if (!text.toString().trim().equals(vault.read())) {
+                            String previous = vault.read();
+                            vault.clear();
+                            getSystemService(NotificationManager.class).cancelAll();
+                            if (!previous.isEmpty())
+                                worker.execute(
+                                        () -> {
+                                            try {
+                                                PrivateApi.request(
+                                                        "staff/session",
+                                                        "DELETE",
+                                                        previous,
+                                                        null,
+                                                        null);
+                                            } catch (Exception ignored) {
+                                                /* Portal revocation remains available. */
+                                            }
+                                        });
+                        }
+                    }
+                });
 
         scroll.addView(content);
         setContentView(scroll);
@@ -175,51 +203,84 @@ public final class MainActivity extends Activity {
         activeRequest = request;
         refresh.setEnabled(false);
         status.setText("Checking your assigned branch…");
-        request.setTask(worker.submit(() -> {
-            JSONObject result = null;
-            String failure = "Could not refresh the queue. Check your connection and retry.";
-            try {
-                result = fetchQueue(token, request);
-            } catch (QueueUnavailable error) {
-                failure = error.getMessage();
-            } catch (IOException | JSONException ignored) {
-                // The credential and response are deliberately excluded from logs.
-            }
-            if (result != null && !token.equals(vault.read())) {
-                try {
-                    JSONObject compatibility = PrivateApi.request("compatibility", "GET", null, null, null);
-                    updateAvailable = compatibility.optInt("recommendedBuild") > BuildConfig.VERSION_CODE;
-                } catch (Exception ignored) { /* The queue remains available during an update check. */ }
-            }
-            JSONObject queue = result;
-            String message = failure;
-            runOnUiThread(() -> {
-                if (request != activeRequest || isDestroyed()) return;
-                activeRequest = null;
-                refresh.setEnabled(true);
-                if (queue == null) {
-                    rows.removeAllViews();
-                    if (message.contains("expired or lost")) {
-                        vault.clear();
-                        credential.setText("");
-                        getSystemService(NotificationManager.class).cancelAll();
-                    }
-                    status.setText(message);
-                    return;
-                }
-                boolean signedIn = token.equals(vault.read());
-                if (!signedIn) {
-                    vault.save(token);
-                    registerPush(false);
-                }
-                showQueue(queue);
-                if (updateAvailable) status.append("\nA newer Gokul Staff build is available.");
-            });
-        }));
+        request.setTask(
+                worker.submit(
+                        () -> {
+                            JSONObject result = null;
+                            String failure =
+                                    "Could not refresh the queue. Check your connection and retry.";
+                            try {
+                                result = fetchQueue(token, request);
+                            } catch (QueueUnavailable error) {
+                                failure = error.getMessage();
+                            } catch (IOException | JSONException ignored) {
+                                // The credential and response are deliberately excluded from logs.
+                            }
+                            if (result != null
+                                    && System.currentTimeMillis() - lastCompatibilityCheck
+                                            > 300_000) {
+                                try {
+                                    JSONObject compatibility =
+                                            PrivateApi.request(
+                                                    "compatibility", "GET", null, null, null);
+                                    updateAvailable =
+                                            compatibility.optInt("recommendedBuild")
+                                                    > BuildConfig.VERSION_CODE;
+                                    lastCompatibilityCheck = System.currentTimeMillis();
+                                } catch (Exception ignored) {
+                                    /* The queue remains available during an update check. */
+                                }
+                            }
+                            JSONObject queue = result;
+                            org.json.JSONArray tripRows = null;
+                            if (queue != null) {
+                                try {
+                                    tripRows =
+                                            PrivateApi.request(
+                                                            "staff/trips", "GET", token, null, null)
+                                                    .optJSONArray("trips");
+                                } catch (Exception ignored) {
+                                    /* Compatibility with older API. */
+                                }
+                            }
+                            final org.json.JSONArray pickupTrips = tripRows;
+                            String message = failure;
+                            runOnUiThread(
+                                    () -> {
+                                        if (request != activeRequest || isDestroyed()) return;
+                                        activeRequest = null;
+                                        refresh.setEnabled(true);
+                                        if (queue == null) {
+                                            rows.removeAllViews();
+                                            if (message.contains("expired or lost")) {
+                                                vault.clear();
+                                                credential.setText("");
+                                                getSystemService(NotificationManager.class)
+                                                        .cancelAll();
+                                            }
+                                            status.setText(message);
+                                            return;
+                                        }
+                                        boolean signedIn = token.equals(vault.read());
+                                        if (!signedIn) {
+                                            vault.save(token);
+                                            registerPush(false);
+                                        }
+                                        showQueue(queue);
+                                        showPickupTrips(pickupTrips);
+                                        if (updateAvailable)
+                                            status.append(
+                                                    "\nA newer Gokul Staff build is available.");
+                                    });
+                        }));
     }
 
-    private JSONObject fetchQueue(String token, QueueRequest request) throws IOException, JSONException {
-        URL endpoint = new URL(in.gokulsweets.mobile.core.BuildConfig.API_ORIGIN + "/api/mobile/v1/staff/order-acceptance");
+    private JSONObject fetchQueue(String token, QueueRequest request)
+            throws IOException, JSONException {
+        URL endpoint =
+                new URL(
+                        in.gokulsweets.mobile.core.BuildConfig.API_ORIGIN
+                                + "/api/mobile/v1/staff/order-acceptance");
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -232,14 +293,15 @@ public final class MainActivity extends Activity {
             request.checkActive();
             int code = connection.getResponseCode();
             if (code == 401 || code == 403) {
-                throw new QueueUnavailable("Your device session has expired or lost access. Get a new credential.");
+                throw new QueueUnavailable(
+                        "Your device session has expired or lost access. Get a new credential.");
             }
             if (code == 404) throw new QueueUnavailable("The native queue is unavailable in DEV.");
             if (code != 200) throw new IOException("Queue unavailable");
             try (InputStream stream = connection.getInputStream()) {
                 ByteArrayOutputStream body = new ByteArrayOutputStream();
                 byte[] buffer = new byte[4096];
-                for (int count; (count = stream.read(buffer)) != -1;) {
+                for (int count; (count = stream.read(buffer)) != -1; ) {
                     request.checkActive();
                     if (body.size() + count > 128 * 1024) throw new IOException("Queue too large");
                     body.write(buffer, 0, count);
@@ -256,15 +318,18 @@ public final class MainActivity extends Activity {
         try {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
-            status.setText(items.length() == 0
-                    ? "No paid orders in the queue for branch " + branch + "."
-                    : "Branch " + branch + " · " + items.length() + " orders");
+            status.setText(
+                    items.length() == 0
+                            ? "No paid orders in the queue for branch " + branch + "."
+                            : "Branch " + branch + " · " + items.length() + " orders");
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 String order = item.getString("orderNumber");
                 String state = item.getString("state");
-                String deadline = OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
-                String handler = item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
+                String deadline =
+                        OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
+                String handler =
+                        item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
                 TextView row = new TextView(this);
                 row.setTextSize(16);
                 row.setPadding(0, 20, 0, 12);
@@ -273,7 +338,10 @@ public final class MainActivity extends Activity {
                 if ("PENDING".equals(state)) {
                     var previous = attempts.get(order);
                     if (previous != null) {
-                        action(rows, "Check or retry " + order, () -> submit(order, previous.action(), previous.reason()));
+                        action(
+                                rows,
+                                "Check or retry " + order,
+                                () -> submit(order, previous.action(), previous.reason()));
                     } else {
                         action(rows, "Accept " + order, () -> submit(order, "ACCEPT", ""));
                         action(rows, "Decline " + order, () -> confirmDecline(order));
@@ -285,6 +353,42 @@ public final class MainActivity extends Activity {
         } catch (JSONException | java.time.DateTimeException invalid) {
             rows.removeAllViews();
             status.setText("The queue response was incomplete. Refresh to try again.");
+        }
+    }
+
+    private void showPickupTrips(org.json.JSONArray trips) {
+        if (trips == null || trips.length() == 0) return;
+        var heading = new TextView(this);
+        heading.setText("Grouped delivery pickups");
+        heading.setTextSize(20);
+        heading.setPadding(0, 24, 0, 8);
+        rows.addView(heading);
+        for (int i = 0; i < trips.length(); i++) {
+            var trip = trips.optJSONObject(i);
+            if (trip == null) continue;
+            var stops = trip.optJSONArray("stops");
+            if (stops == null) continue;
+            var card = new TextView(this);
+            card.setTextSize(16);
+            card.setPadding(16, 12, 16, 12);
+            var detail =
+                    new StringBuilder(
+                            trip.optString("rider")
+                                    + " · "
+                                    + trip.optString("state").replace('_', ' ')
+                                    + " · "
+                                    + stops.length()
+                                    + " stops");
+            for (int j = 0; j < stops.length(); j++) {
+                var stop = stops.optJSONObject(j);
+                if (stop != null)
+                    detail.append("\n")
+                            .append(stop.optString("orderNumber"))
+                            .append(" · ")
+                            .append(stop.optString("state"));
+            }
+            card.setText(detail);
+            rows.addView(card);
         }
     }
 
@@ -328,68 +432,108 @@ public final class MainActivity extends Activity {
     private void confirmDecline(String order) {
         EditText reason = new EditText(this);
         reason.setHint("Reason for declining");
-        reason.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(240)});
-        new AlertDialog.Builder(this).setTitle("Decline " + order).setView(reason)
+        reason.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(240)});
+        new AlertDialog.Builder(this)
+                .setTitle("Decline " + order)
+                .setView(reason)
                 .setNegativeButton("Back", null)
-                .setPositiveButton("Decline", (dialog, which) -> {
-                    if (reason.getText().toString().trim().isEmpty()) status.setText("Enter a decline reason.");
-                    else submit(order, "DECLINE", reason.getText().toString().trim());
-                }).show();
+                .setPositiveButton(
+                        "Decline",
+                        (dialog, which) -> {
+                            if (reason.getText().toString().trim().isEmpty())
+                                status.setText("Enter a decline reason.");
+                            else submit(order, "DECLINE", reason.getText().toString().trim());
+                        })
+                .show();
     }
 
     private void submit(String order, String action, String reason) {
         String token = credential.getText().toString().trim();
         if (deciding || !token.matches("[A-Za-z0-9_-]{43}")) return;
-        DecisionAttempt attempt = attempts.computeIfAbsent(order, ignored ->
-                new DecisionAttempt(action, reason, UUID.randomUUID().toString()));
+        DecisionAttempt attempt =
+                attempts.computeIfAbsent(
+                        order,
+                        ignored ->
+                                new DecisionAttempt(action, reason, UUID.randomUUID().toString()));
         deciding = true;
         cancelRequest();
         refresh.setEnabled(false);
         String path = "staff/order-acceptance/" + Uri.encode(order);
-        worker.execute(() -> {
-            String result = null;
-            String error = "Response uncertain. Refresh and retry the same decision.";
-            boolean definitiveFailure = false;
-            try {
-                JSONObject body = new JSONObject().put("action", attempt.action()).put("reason", attempt.reason());
-                try {
-                    result = PrivateApi.request(path + "/decision", "POST", token, body, attempt.id()).getString("state");
-                } catch (PrivateApi.Rejected rejected) {
-                    if (rejected.status < 500) {
-                        definitiveFailure = true;
-                        error = "Your decision was rejected. Check branch access and the current order state.";
+        worker.execute(
+                () -> {
+                    String result = null;
+                    String error = "Response uncertain. Refresh and retry the same decision.";
+                    boolean definitiveFailure = false;
+                    try {
+                        JSONObject body =
+                                new JSONObject()
+                                        .put("action", attempt.action())
+                                        .put("reason", attempt.reason());
+                        try {
+                            result =
+                                    PrivateApi.request(
+                                                    path + "/decision",
+                                                    "POST",
+                                                    token,
+                                                    body,
+                                                    attempt.id())
+                                            .getString("state");
+                        } catch (PrivateApi.Rejected rejected) {
+                            if (rejected.status < 500) {
+                                definitiveFailure = true;
+                                error =
+                                        "Your decision was rejected. Check branch access and the"
+                                                + " current order state.";
+                            }
+                        } catch (Exception uncertain) {
+                            var current =
+                                    PrivateApi.request(path, "GET", token, null, null)
+                                            .getString("state");
+                            if (!"PENDING".equals(current)) result = current;
+                        }
+                    } catch (Exception ignored) {
+                        /* Retain the attempt and its key for reconciliation. */
                     }
-                } catch (Exception uncertain) {
-                    var current = PrivateApi.request(path, "GET", token, null, null).getString("state");
-                    if (!"PENDING".equals(current)) result = current;
-                }
-            } catch (Exception ignored) { /* Retain the attempt and its key for reconciliation. */ }
-            String state = result;
-            String feedback = error;
-            boolean rejected = definitiveFailure;
-            runOnUiThread(() -> {
-                deciding = false;
-                if (isDestroyed() || !foreground || !token.equals(credential.getText().toString().trim())) return;
-                if (state != null && !"PENDING".equals(state) || rejected) attempts.remove(order);
-                refresh.setEnabled(true);
-                if (state != null && !"PENDING".equals(state)) loadQueue();
-                else {
-                    status.setText(feedback);
-                    if (!rejected) {
-                        rows.removeAllViews();
-                        action(rows, "Check or retry " + order, () -> submit(order, action, reason));
-                    }
-                }
-            });
-        });
+                    String state = result;
+                    String feedback = error;
+                    boolean rejected = definitiveFailure;
+                    runOnUiThread(
+                            () -> {
+                                deciding = false;
+                                if (isDestroyed()
+                                        || !foreground
+                                        || !token.equals(credential.getText().toString().trim()))
+                                    return;
+                                if (state != null && !"PENDING".equals(state) || rejected)
+                                    attempts.remove(order);
+                                refresh.setEnabled(true);
+                                if (state != null && !"PENDING".equals(state)) loadQueue();
+                                else {
+                                    status.setText(feedback);
+                                    if (!rejected) {
+                                        rows.removeAllViews();
+                                        action(
+                                                rows,
+                                                "Check or retry " + order,
+                                                () -> submit(order, action, reason));
+                                    }
+                                }
+                            });
+                });
     }
 
     private void signOut() {
         String token = credential.getText().toString().trim();
-        if (token.matches("[A-Za-z0-9_-]{43}")) worker.execute(() -> {
-            try { PrivateApi.request("staff/session", "DELETE", token, null, null); }
-            catch (Exception ignored) { /* Local sign-out is immediate; portal can revoke a lost device. */ }
-        });
+        if (token.matches("[A-Za-z0-9_-]{43}"))
+            worker.execute(
+                    () -> {
+                        try {
+                            PrivateApi.request("staff/session", "DELETE", token, null, null);
+                        } catch (Exception ignored) {
+                            /* Local sign-out is immediate; portal can revoke a lost device. */
+                        }
+                    });
         vault.clear();
         credential.setText("");
         getSystemService(NotificationManager.class).cancelAll();
@@ -403,46 +547,112 @@ public final class MainActivity extends Activity {
 
     private void registerPush(boolean report) {
         String token = vault.read();
-        if (token.isEmpty() || FirebaseApp.getApps(this).isEmpty()
-                || !getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+        if (!token.isEmpty() && !alertsAllowed()) {
+            worker.execute(
+                    () -> {
+                        try {
+                            PrivateApi.request("staff/push", "DELETE", token, null, null);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+        if (token.isEmpty() || FirebaseApp.getApps(this).isEmpty() || !alertsAllowed()) {
             if (report) status.setText("Sign in and allow notifications on a push-enabled build.");
             return;
         }
-        FirebaseMessaging.getInstance().getToken().addOnSuccessListener(this, provider -> {
-            if (!token.equals(vault.read()) || isDestroyed()) return;
-            worker.execute(() -> {
-                try {
-                    PrivateApi.request("staff/push", "PUT", token,
-                            new JSONObject().put("platform", "ANDROID").put("token", provider), null);
-                    if (report) runOnUiThread(() -> {
-                        if (token.equals(vault.read())) status.setText("Alerts registered. Send a test to verify sound.");
-                    });
-                } catch (Exception ignored) {
-                    if (report) runOnUiThread(() -> {
-                        if (token.equals(vault.read())) status.setText("Could not register alerts. Try again.");
-                    });
-                }
-            });
-        });
+        FirebaseMessaging.getInstance()
+                .getToken()
+                .addOnSuccessListener(
+                        this,
+                        provider -> {
+                            if (!token.equals(vault.read()) || isDestroyed()) return;
+                            worker.execute(
+                                    () -> {
+                                        try {
+                                            PrivateApi.request(
+                                                    "staff/push",
+                                                    "PUT",
+                                                    token,
+                                                    new JSONObject()
+                                                            .put("platform", "ANDROID")
+                                                            .put("token", provider),
+                                                    null);
+                                            if (report)
+                                                runOnUiThread(
+                                                        () -> {
+                                                            if (token.equals(vault.read()))
+                                                                status.setText(
+                                                                        "Alerts registered. Send a"
+                                                                                + " test to verify"
+                                                                                + " sound.");
+                                                        });
+                                        } catch (Exception ignored) {
+                                            if (report)
+                                                runOnUiThread(
+                                                        () -> {
+                                                            if (token.equals(vault.read()))
+                                                                status.setText(
+                                                                        "Could not register alerts."
+                                                                                + " Try again.");
+                                                        });
+                                        }
+                                    });
+                        });
+    }
+
+    private boolean alertsAllowed() {
+        var manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return false;
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) return false;
+        for (String id : new String[] {StaffNotifications.ORDERS, StaffNotifications.ESCALATIONS}) {
+            var channel = manager.getNotificationChannel(id);
+            if (channel == null
+                    || channel.getImportance() == NotificationManager.IMPORTANCE_NONE
+                    || channel.getSound() == null) return false;
+        }
+        return true;
     }
 
     private void pushAction(String path, String method, String label) {
         String token = vault.read();
-        if (token.isEmpty()) { status.setText("Sign in before checking alerts."); return; }
-        worker.execute(() -> {
-            String text;
-            try {
-                var health = PrivateApi.request("staff/" + path, method, token, null, null);
-                text = "GET".equals(method)
-                        ? label + ": " + (health.optBoolean("registered") && health.optBoolean("configured")
-                            ? health.optString("testState", "ready for a test") : "setup required")
-                        : label;
-            } catch (Exception ignored) { text = "Could not check alerts. Verify registration and try again."; }
-            String message = text;
-            runOnUiThread(() -> {
-                if (foreground && token.equals(vault.read())) status.setText(message);
-            });
-        });
+        if (token.isEmpty()) {
+            status.setText("Sign in before checking alerts.");
+            return;
+        }
+        if (!alertsAllowed()) {
+            status.setText(
+                    "Notifications or sound channels are disabled. Enable both order and escalation"
+                            + " sounds in Settings.");
+            registerPush(false);
+            return;
+        }
+        worker.execute(
+                () -> {
+                    String text;
+                    try {
+                        var health = PrivateApi.request("staff/" + path, method, token, null, null);
+                        text =
+                                "GET".equals(method)
+                                        ? label
+                                                + ": "
+                                                + (health.optBoolean("registered")
+                                                                && health.optBoolean("configured")
+                                                        ? health.optString(
+                                                                "testState", "ready for a test")
+                                                        : "setup required")
+                                        : label;
+                    } catch (Exception ignored) {
+                        text = "Could not check alerts. Verify registration and try again.";
+                    }
+                    String message = text;
+                    runOnUiThread(
+                            () -> {
+                                if (foreground && token.equals(vault.read()))
+                                    status.setText(message);
+                            });
+                });
     }
 
     @Override

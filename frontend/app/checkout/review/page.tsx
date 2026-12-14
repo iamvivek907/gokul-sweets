@@ -1,4 +1,5 @@
 "use client";
+import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, readPickupAttempt, mobilePickupAttemptKey, type PickupAttempt} from "@/lib/checkoutFulfillment";
 import {getStoredBranchSnapshot} from "@/lib/branchStorage";
 import {ApiError} from "@/services/apiClient";
@@ -825,6 +826,7 @@ export default function ReviewPage() {
         submittingRef.current = true;
         setSubmitting(true);
         try {
+            await claimCheckout("pickup",saved.key);
             const result = await createOrder(saved.request, saved.key, AbortSignal.timeout(20000));
             if (result.orderStatus === "PENDING_PAYMENT") {
                 savePendingOrder({orderId: result.id, orderNumber: result.orderNumber,
@@ -836,10 +838,12 @@ export default function ReviewPage() {
             } else {
                 router.push(`/orders/${encodeURIComponent(result.orderNumber)}`);
             }
+            await releaseCheckout(saved.key);
             sessionStorage.removeItem(mobilePickupAttemptKey);
             idempotencyKeyRef.current = null;
         } catch (error) {
             if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
+                await releaseCheckout(saved.key);
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 idempotencyKeyRef.current = null;
             }
@@ -1187,6 +1191,7 @@ try {
                 cart: getCartSnapshot(), branch: getStoredBranchSnapshot(),
                 pickup: getPickupSlotSnapshot(), expected: Number(acceptedQuote?.quote.totalAmount ?? 0)
             };
+            await claimCheckout("pickup",draft.key);
             sessionStorage.setItem(mobilePickupAttemptKey, JSON.stringify(draft));
             const response = await createOrder(createRequest, draft.key, AbortSignal.timeout(20000));
 
@@ -1240,6 +1245,7 @@ try {
                             items
                         )
                 });
+                if(idempotencyKeyRef.current) await releaseCheckout(idempotencyKeyRef.current);
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 idempotencyKeyRef.current = null;
                 await openPaymentWithBestOffer(response.orderNumber);
@@ -1247,7 +1253,8 @@ try {
             }
 
 
-            sessionStorage.removeItem(mobilePickupAttemptKey);
+            if(idempotencyKeyRef.current) await releaseCheckout(idempotencyKeyRef.current);
+                sessionStorage.removeItem(mobilePickupAttemptKey);
             idempotencyKeyRef.current = null;
             setOrderError(
                 `Order cannot continue because its status is ${response.orderStatus}.`
@@ -1255,6 +1262,7 @@ try {
 
         } catch (exception) {
             if (exception instanceof ApiError && (exception.status === 400 || exception.status === 409)) {
+                if(idempotencyKeyRef.current) await releaseCheckout(idempotencyKeyRef.current);
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 idempotencyKeyRef.current = null;
             }

@@ -1,0 +1,111 @@
+package com.gokulsweets.restaurant.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
+
+class TripOptimizerTest {
+    private final TripOptimizer optimizer = new TripOptimizer();
+    private final long now = 10000;
+
+    private TripOptimizer.Matrix matrix() {
+        // Store at 0; destinations 1,4,5 are clustered, 2 and 3 are in opposite directions.
+        int[] positions = {0, 3000, -4000, -5500, 3200, 3400};
+        long[][] distances = new long[6][6], times = new long[6][6];
+        for (int i = 0; i < 6; i++)
+            for (int j = 0; j < 6; j++) {
+                distances[i][j] = Math.abs(positions[i] - positions[j]);
+                times[i][j] = distances[i][j] / 5;
+            }
+        return new TripOptimizer.Matrix(times, distances);
+    }
+
+    private List<TripOptimizer.Order> orders(long firstHold, long firstDeadline) {
+        return List.of(
+                new TripOptimizer.Order(1, now, firstDeadline, firstHold, 1, 1),
+                new TripOptimizer.Order(2, now + 900, now + 2600, 1200, 1, 2),
+                new TripOptimizer.Order(3, now + 1800, now + 3400, 1200, 1, 3),
+                new TripOptimizer.Order(4, now + 1800, now + 3600, 1200, 1, 4),
+                new TripOptimizer.Order(5, now + 1800, now + 3600, 1200, 1, 5));
+    }
+
+    private List<TripOptimizer.Rider> riders(int count, int capacity) {
+        return LongStream.rangeClosed(1, count)
+                .mapToObj(
+                        i ->
+                                new TripOptimizer.Rider(
+                                        i, now, 0, capacity, Set.of(1L, 2L, 3L, 4L, 5L), 0))
+                .toList();
+    }
+
+    @Test
+    void fiveOrderExampleGroupsThreeNearbyAddressesWithThreeAndFiveRiders() {
+        for (int count : List.of(3, 5)) {
+            var plan =
+                    optimizer.optimize(orders(2400, now + 3000), riders(count, 3), matrix(), now);
+            assertThat(plan.unserved()).isEmpty();
+            assertThat(plan.trips()).hasSize(3);
+            assertThat(plan.trips())
+                    .anySatisfy(
+                            t ->
+                                    assertThat(
+                                                    t.stops().stream()
+                                                            .map(TripOptimizer.Stop::orderId)
+                                                            .collect(Collectors.toSet()))
+                                            .containsExactlyInAnyOrder(1L, 4L, 5L));
+            assertThat(
+                            plan.trips().stream()
+                                    .flatMap(t -> t.stops().stream())
+                                    .map(TripOptimizer.Stop::orderId)
+                                    .distinct()
+                                    .count())
+                    .isEqualTo(5);
+            assertThat(plan.trips().stream().map(TripOptimizer.Trip::riderId).distinct().count())
+                    .isEqualTo(plan.trips().size());
+        }
+    }
+
+    @Test
+    void strictDeadlineHoldingAndVehicleLimitsPreventUnsafeGrouping() {
+        var plan = optimizer.optimize(orders(600, now + 1000), riders(5, 3), matrix(), now);
+        assertThat(plan.unserved()).isEmpty();
+        assertThat(plan.trips())
+                .anySatisfy(
+                        t -> {
+                            assertThat(t.stops())
+                                    .extracting(TripOptimizer.Stop::orderId)
+                                    .containsExactly(1L);
+                        });
+        var onePackage = optimizer.optimize(orders(2400, now + 3600), riders(5, 1), matrix(), now);
+        assertThat(onePackage.trips()).allSatisfy(t -> assertThat(t.stops()).hasSize(1));
+    }
+
+    @Test
+    void busyRiderArrivingAtReadinessCanBeatAnIdleRiderWaiting() {
+        var order = List.of(new TripOptimizer.Order(4, now + 1800, now + 3600, 1200, 1, 4));
+        var riders =
+                List.of(
+                        new TripOptimizer.Rider(1, now, 0, 3, Set.of(4L), 0),
+                        new TripOptimizer.Rider(2, now + 1750, 0, 3, Set.of(4L), 0),
+                        new TripOptimizer.Rider(3, now + 4000, 0, 3, Set.of(4L), 0));
+        assertThat(optimizer.optimize(order, riders, matrix(), now).trips())
+                .extracting(TripOptimizer.Trip::riderId)
+                .containsExactly(2L);
+    }
+
+    @Test
+    void eligibilityAndInaccessibleRoadsLeaveOrdersUnserved() {
+        var riders = List.of(new TripOptimizer.Rider(1, now, 0, 3, Set.of(4L, 5L), 0));
+        var plan = optimizer.optimize(orders(2400, now + 3600), riders, matrix(), now);
+        assertThat(plan.unserved()).containsExactlyInAnyOrder(1L, 2L, 3L);
+        var disconnected = matrix();
+        disconnected.seconds()[0][4] = -1;
+        disconnected.seconds()[0][5] = -1;
+        assertThat(optimizer.optimize(orders(2400, now + 3600), riders, disconnected, now).trips())
+                .isEmpty();
+    }
+}

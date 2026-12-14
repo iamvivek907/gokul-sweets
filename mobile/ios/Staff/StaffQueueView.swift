@@ -18,6 +18,15 @@ struct StaffQueueView: View {
         let action: String
         let reason: String
     }
+    private struct PickupList:Decodable {let trips:[PickupTrip]}
+    private struct PickupTrip:Decodable,Identifiable {
+        let id:String;let rider:String;let state:String;let stops:[PickupStop]
+    }
+    private struct PickupStop:Decodable,Identifiable {
+        let orderId:Int64;let orderNumber:String;let state:String
+        var id:Int64 {orderId}
+    }
+    @State private var pickupTrips:[PickupTrip]=[]
     @State private var queue: StaffQueue?
     private static let credentialPrompt = "Enter a credential issued from the staff portal."
     @State private var status = StaffQueueView.credentialPrompt
@@ -77,6 +86,17 @@ struct StaffQueueView: View {
                                     }
                                 }
                                 .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    if !pickupTrips.isEmpty {
+                        Section("Grouped delivery pickups") {
+                            ForEach(pickupTrips) { trip in
+                                VStack(alignment:.leading,spacing:6) {
+                                    Text("\(trip.rider) · \(trip.stops.count) stops").font(.headline)
+                                    Text(trip.state.replacingOccurrences(of:"_",with:" ").capitalized).foregroundStyle(.secondary)
+                                    ForEach(trip.stops) {stop in Text("\(stop.orderNumber) · \(stop.state.capitalized)").font(.subheadline)}
+                                }
                             }
                         }
                     }
@@ -142,6 +162,7 @@ struct StaffQueueView: View {
         request?.cancel()
         request = nil
         queue = nil
+        pickupTrips = []
         status = Self.credentialPrompt
     }
 
@@ -163,6 +184,11 @@ struct StaffQueueView: View {
                     Task { await push.sync() }
                 }
                 queue = result
+                if let data = try? await DeviceAPI.request("staff/trips",token:token),
+                   let pickups=try? JSONDecoder().decode(PickupList.self,from:data),
+                   !Task.isCancelled,credential==enteredCredential {pickupTrips=pickups.trips}
+                else {pickupTrips=[]}
+                guard !Task.isCancelled,credential==enteredCredential else{return}
                 for order in result.orders where order.state != "PENDING" { attempts.removeValue(forKey: order.id) }
                 status = result.orders.isEmpty
                     ? "No paid orders in the queue for branch \(result.branchId)."
@@ -240,6 +266,12 @@ struct StaffQueueView: View {
     private func pushAction(test: Bool) async {
         let token = DeviceAccess.read()
         guard !token.isEmpty else { return }
+        let settings=await UNUserNotificationCenter.current().notificationSettings()
+        if settings.authorizationStatus == .denied || settings.soundSetting != .enabled {
+            alertStatus="Notifications or sound are disabled. Check iPhone Settings."
+            await push.sync()
+            return
+        }
         let result: String
         do {
             if test {

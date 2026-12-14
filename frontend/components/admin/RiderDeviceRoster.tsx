@@ -40,7 +40,7 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
         return () => {controller.abort(); window.clearInterval(timer);};
     }, [endpoint, authorization]);
 
-    async function change(rider: Rider, action: "approve" | "revoke" | "suspend") {
+    async function change(rider: Rider, action: "approve" | "revoke" | "suspend" | "reactivate") {
         const controller = scope.current;
         if (!controller || controller.signal.aborted || busy) return;
         if (action === "suspend" && !window.confirm("Suspend this rider and revoke their device? Resolve any active delivery first.")) return;
@@ -48,8 +48,8 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
         setMessage("");
         setCredential("");
         try {
-            const response = await adminFetch(endpoint + "/" + rider.riderId + (action === "suspend" ? "?suspend=true" : ""), authorization, {
-                method: action === "approve" ? "POST" : "DELETE", signal: controller.signal
+            const response = await adminFetch(endpoint + "/" + rider.riderId + (action === "suspend" ? "?suspend=true" : action==="reactivate"?"/reactivate":""), authorization, {
+                method: action === "approve" || action==="reactivate" ? "POST" : "DELETE", signal: controller.signal
             });
             if (!response.ok) throw new Error("Action unavailable");
             if (action === "approve") {
@@ -59,7 +59,7 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
             if (!controller.signal.aborted) {
                 setRiders(current => current.map(row => row.riderId === rider.riderId ? {
                     ...row, presence: action === "approve" ? "OFF_DUTY" : action === "suspend" ? "SUSPENDED" : "REVOKED",
-                    active: action !== "suspend" && row.active
+                    active: action==="reactivate" || (action !== "suspend" && row.active)
                 } : row));
                 setMessage("Rider device updated.");
             }
@@ -85,6 +85,7 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
             {canManage && rider.active && <><button disabled={busy} className="min-h-11 rounded border px-3" onClick={() => void change(rider, "approve")}>Approve phone</button>
                 <button disabled={busy} className="min-h-11 rounded border px-3" onClick={() => void change(rider, "revoke")}>Revoke</button>
                 <button disabled={busy} className="min-h-11 rounded border px-3" onClick={() => void change(rider, "suspend")}>Suspend</button></>}
+            {canManage && !rider.active && <button disabled={busy} className="min-h-11 rounded border px-3" onClick={()=>void change(rider,"reactivate")}>Reactivate rider</button>}
         </div>)}
         {!riders.length && <p className="text-sm">No roster entries available.</p>}
     </section>;

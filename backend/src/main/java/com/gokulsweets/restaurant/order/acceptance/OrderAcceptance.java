@@ -391,19 +391,20 @@ ON CONFLICT(order_id) DO NOTHING
                 MethodTiming.start(OrderAcceptance.class, "deviceDecision(String,String)");
         try {
             var device = devices.verify(bearer);
-            long id =
-                    jdbc
-                            .queryForList(
-                                    """
-                                    SELECT id FROM orders WHERE branch_id=? AND order_number=?
-                                    """,
-                                    Long.class,
-                                    device.branchId(),
-                                    number)
-                            .stream()
-                            .findFirst()
-                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-            return load(id);
+            return jdbc
+                    .query(
+                            """
+                            SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+                            FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+                            LEFT JOIN staff_users u ON u.id=a.handler_id
+                            WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
+                            """,
+                            (rs, row) -> decision(rs),
+                            device.branchId(),
+                            number)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         } finally {
             MethodTiming.finish(started, OrderAcceptance.class, "deviceDecision(String,String)");
         }

@@ -197,7 +197,9 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/staff/session",
                                                     "/api/mobile/v1/compatibility",
                                                     "/api/mobile/v1/staff/push",
+                                                    "/api/mobile/v1/staff/trips",
                                                     "/api/mobile/v1/rider/workspace",
+                                                    "/api/mobile/v1/rider/trips",
                                                     "/api/mobile/v1/staff/order-acceptance",
                                                     "/api/mobile/v1/staff/order-acceptance/{number}")
                                             .permitAll()
@@ -206,12 +208,16 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/staff/session/renew",
                                                     "/api/mobile/v1/staff/push/test",
                                                     "/api/mobile/v1/rider/shift",
+                                                    "/api/mobile/v1/rider/location",
+                                                    "/api/mobile/v1/rider/trips/{tripId}/decision",
+                                                    "/api/mobile/v1/rider/trips/{tripId}/stops/{orderId}/complete",
                                                     "/api/mobile/v1/staff/order-acceptance/{number}/decision")
                                             .permitAll()
                                             .requestMatchers(
                                                     HttpMethod.DELETE,
                                                     "/api/mobile/v1/staff/session",
-                                                    "/api/mobile/v1/staff/push")
+                                                    "/api/mobile/v1/staff/push",
+                                                    "/api/mobile/v1/rider/session")
                                             .permitAll()
                                             .requestMatchers(
                                                     HttpMethod.PUT, "/api/mobile/v1/staff/push")

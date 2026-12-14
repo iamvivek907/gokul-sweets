@@ -137,4 +137,32 @@ public class StaffDeviceSessionController {
             MethodTiming.finish(started, StaffDeviceSessionController.class, "signOut(String)");
         }
     }
+
+    /** Lists authorized branch devices for managers. */
+    @GetMapping("/api/admin/branches/{branchId}/staff-devices")
+    public ResponseEntity<List<StaffDeviceSessions.Device>> managed(@PathVariable long branchId) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessionController.class, "managed(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(sessions.managedList(branchId));
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessionController.class, "managed(long)");
+        }
+    }
+
+    /** Revokes a branch device on behalf of the manager. */
+    @DeleteMapping("/api/admin/branches/{branchId}/staff-devices/{id}")
+    public ResponseEntity<Void> managedRevoke(@PathVariable long branchId, @PathVariable UUID id) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessionController.class, "managedRevoke(long,UUID)");
+        try {
+            sessions.managedRevoke(branchId, id);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(
+                    started, StaffDeviceSessionController.class, "managedRevoke(long,UUID)");
+        }
+    }
 }

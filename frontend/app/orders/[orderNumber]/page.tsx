@@ -454,6 +454,7 @@ export default function OrderDetailPage() {
                         <p className="mt-1 text-sm leading-6">{status.message}</p>
                     </div>
 
+                    {order.fulfillmentType === "DELIVERY" && order.estimatedDeliveryAt && <p className="my-3 rounded-xl border border-[#eadbd2] bg-white p-4 text-lg font-semibold text-[#7a1625]"><T text="Estimated delivery arrival"/> {formatUpdatedAt(order.estimatedDeliveryAt)} IST</p>}
                     {trackingEnabled && order.fulfillmentType === "PICKUP" && order.estimatedReadyAt && order.delayReportedAt && (
                         <div role="status" className="mt-5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-[#241715]">
                             <p className="font-bold">{pendingPreparation ? "Revised ready estimate" : "Previous ready time update"}</p>
