@@ -1,11 +1,12 @@
 "use client";
 
 import {
-    useEffect
+    useEffect, useState
 } from "react";
 
 
 export default function ServiceWorkerRegistration() {
+    const [waiting, setWaiting] = useState(false);
 
     useEffect(() => {
 
@@ -98,11 +99,25 @@ export default function ServiceWorkerRegistration() {
         /*
          * Production only.
          */
+        let active = true;
+        let registration: ServiceWorkerRegistration | undefined;
+        let installing: ServiceWorker | null = null;
+
+        function inspect() {
+            if (active) setWaiting(Boolean(registration?.waiting && navigator.serviceWorker.controller));
+        }
+        function watchInstall() {
+            installing?.removeEventListener("statechange", inspect);
+            installing = registration?.installing ?? null;
+            installing?.addEventListener("statechange", inspect);
+            inspect();
+        }
+
         async function registerServiceWorker() {
 
             try {
 
-                await navigator
+                registration = await navigator
                     .serviceWorker
                     .register(
                         "/sw.js",
@@ -112,9 +127,10 @@ export default function ServiceWorkerRegistration() {
                     );
 
 
-                console.info(
-                    "Gokul Sweets service worker registered."
-                );
+                if (!active) return;
+                registration.addEventListener("updatefound", watchInstall);
+                navigator.serviceWorker.addEventListener("controllerchange", inspect);
+                watchInstall();
 
             } catch (error) {
 
@@ -127,9 +143,16 @@ export default function ServiceWorkerRegistration() {
 
 
         void registerServiceWorker();
+        return () => {
+            active = false;
+            registration?.removeEventListener("updatefound", watchInstall);
+            installing?.removeEventListener("statechange", inspect);
+            navigator.serviceWorker.removeEventListener("controllerchange", inspect);
+        };
 
     }, []);
 
-
-    return null;
+    return waiting ? <p role="status" className="border-b bg-white px-4 py-2 text-center text-sm text-stone-700">
+        An update is ready. Finish your current task, then close and reopen all Gokul windows to update.
+    </p> : null;
 }

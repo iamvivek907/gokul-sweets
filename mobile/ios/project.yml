@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_UILaunchScreen_Generation: YES
 targetTemplates:
@@ -19,11 +19,14 @@ targets:
       - DevApp
     sources:
       - Shared
-      - Staff
+      - path: Staff
+        excludes: [StaffPush.entitlements]
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.staff.dev
+        GOKUL_APNS_ENVIRONMENT: development
+        CODE_SIGN_ENTITLEMENTS: Staff/StaffPush.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GOKUL_STAFF
         INFOPLIST_KEY_CFBundleDisplayName: Gokul Staff
   GokulRider:
@@ -31,7 +34,7 @@ targets:
       - DevApp
     sources:
       - Shared
-      - Rider/Assets.xcassets
+      - Rider
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

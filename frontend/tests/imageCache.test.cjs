@@ -15,20 +15,20 @@ test('image cache reuses fresh entries, refreshes expiry and respects entry boun
  const r=runtime();await r.image('one.webp');await r.image('one.webp');assert.equal(r.calls,1);
  r.now=1000000+7*86400000;await r.image('one.webp');assert.equal(r.calls,2);
  for(let i=0;i<130;i++)await r.image(i+'.webp');
- assert.equal(r.stores.get('gokul-images-v3').size,120);assert.equal(r.stores.get('gokul-image-meta-v3').size,120);
- assert.equal(r.stores.get('gokul-images-v3').has('https://gokul.test/one.webp'),false);
+ assert.equal(r.stores.get('gokul-images-v4').size,120);assert.equal(r.stores.get('gokul-image-meta-v4').size,120);
+ assert.equal(r.stores.get('gokul-images-v4').has('https://gokul.test/one.webp'),false);
 });
 test('response byte and individual image limits hold, including missing content length',async()=>{
  const r=runtime();r.size=2*1024*1024;
  for(let i=0;i<14;i++)await r.image(i+'.webp');
- assert.equal(r.stores.get('gokul-images-v3').size,12);
- r.size=2*1024*1024+1;await r.image('huge.webp');assert.equal(r.stores.get('gokul-images-v3').has('https://gokul.test/huge.webp'),false);
+ assert.equal(r.stores.get('gokul-images-v4').size,12);
+ r.size=2*1024*1024+1;await r.image('huge.webp');assert.equal(r.stores.get('gokul-images-v4').has('https://gokul.test/huge.webp'),false);
 });
 test('concurrent writes and quota failures preserve network rendering and storage limits',async()=>{
  const r=runtime();await Promise.all(Array.from({length:30},(_,i)=>r.image(i+'.webp')));
- assert.ok(r.stores.get('gokul-images-v3').size<=4,'write queue is bounded');
+ assert.ok(r.stores.get('gokul-images-v4').size<=4,'write queue is bounded');
  r.failStorage=true;const response=await r.image('quota.webp');assert.equal(response.status,200);
- assert.equal(r.stores.get('gokul-images-v3').has('https://gokul.test/quota.webp'),false);
+ assert.equal(r.stores.get('gokul-images-v4').has('https://gokul.test/quota.webp'),false);
 });
 test('transactional API image requests bypass caching and activation removes old unbounded cache',async()=>{
  const r=runtime();let intercepted=false;
@@ -42,6 +42,6 @@ test('expired public artwork remains available offline and partial metadata writ
  const r=runtime();await r.image('offline.webp');r.now=1000000+8*86400000;r.failNetwork=true;
  assert.equal((await r.image('offline.webp')).status,200);assert.equal(r.calls,2);
  r.failNetwork=false;r.failStorage='metadata';await r.image('partial.webp');
- assert.equal(r.stores.get('gokul-images-v3').has('https://gokul.test/partial.webp'),false);
- assert.equal(r.stores.get('gokul-image-meta-v3').has('https://gokul.test/partial.webp'),false);
+ assert.equal(r.stores.get('gokul-images-v4').has('https://gokul.test/partial.webp'),false);
+ assert.equal(r.stores.get('gokul-image-meta-v4').has('https://gokul.test/partial.webp'),false);
 });

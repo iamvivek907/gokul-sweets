@@ -36,7 +36,7 @@ GET-17 adds staff login, GET-28 adds rider identity, and GET-40 handles producti
 
 ## Gokul Staff and Rider on iPhone
 
-The SwiftUI DEV apps in `mobile/ios/` have the same connectivity check and separate DEV bundle IDs as the Android builds. They require iOS 16 or later. Native sign-in, staff orders, rider assignments, background location, and push notifications are future feature work across both platforms.
+The SwiftUI DEV apps in `mobile/ios/` have separate DEV bundle IDs and require iOS 16 or later. Staff and Rider now use their versioned backend workspaces and device approvals; see [Sprint 3 setup and notification configuration](../docs/sprint-3-native-staff.md). Continuous background rider location is future feature work.
 
 1. On a Mac with Xcode, run `brew install xcodegen`, then `cd mobile/ios && xcodegen generate && open GokulDev.xcodeproj`.
 2. Select **GokulStaff** or **GokulRider** and an iPhone simulator. Press **Run**. Verify both apps display distinct names and can coexist.

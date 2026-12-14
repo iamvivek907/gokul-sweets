@@ -6,6 +6,7 @@ apply from: rootProject.file('app-config.gradle')
 
 android {
     namespace 'in.gokulsweets.rider'
+    buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId 'in.gokulsweets.rider'
     }

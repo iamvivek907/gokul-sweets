@@ -1,5 +1,5 @@
 const VERSION =
-    "v3";
+    "v4";
 
 const PUSH_DEDUPE_CACHE = "gokul-push-dedupe-v1";
 const ORDER_PUSH_BINDING_CACHE = "gokul-order-push-binding-v1";
@@ -45,7 +45,7 @@ self.addEventListener(
                 })
         );
 
-        self.skipWaiting();
+        // Existing checkout tabs keep their worker until the last one closes.
     }
 );
 
@@ -72,7 +72,7 @@ self.addEventListener(
                             cacheNames
                                 .filter(
                                     cacheName =>
-                                        !allowedCaches.includes(
+                                        cacheName.startsWith("gokul-") && !allowedCaches.includes(
                                             cacheName
                                         )
                                 )

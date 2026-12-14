@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.notification.WebPushTransport;
+import com.gokulsweets.restaurant.security.StaffDeviceSessions;
 import com.gokulsweets.restaurant.security.StaffSessionService;
 import com.gokulsweets.restaurant.staff.StaffUser;
 
@@ -31,15 +32,16 @@ import java.util.concurrent.TimeUnit;
 @SpringBootTest(
         properties = {
             "gokul.features.staff-order-alerts=true",
-                    "gokul.notifications.staff.scheduler-enabled=false",
+            "gokul.staff-device-sessions.enabled=true",
+            "gokul.notifications.staff.scheduler-enabled=false",
             "gokul.environment-isolation.environment=DEV",
-                    "gokul.environment-isolation.enabled=true",
+            "gokul.environment-isolation.enabled=true",
             "gokul.web.environment-cors-enabled=true",
-                    "gokul.environment-isolation.api-origin=https://api-staff-alerts-ci.example.invalid",
+            "gokul.environment-isolation.api-origin=https://api-staff-alerts-ci.example.invalid",
             "phonepe.redirect-url=https://dev.gokulsweets.in/checkout",
-                    "phonepe.webhook-url=https://api-staff-alerts-ci.example.invalid/api/payments/webhooks/phonepe",
+            "phonepe.webhook-url=https://api-staff-alerts-ci.example.invalid/api/payments/webhooks/phonepe",
             "phonepe.webhook-checksum-key-id=staff-alert-test",
-                    "cloudflare.r2.bucket-name=gokul-staff-alert-test",
+            "cloudflare.r2.bucket-name=gokul-staff-alert-test",
             "cloudflare.r2.public-url=https://images-staff-alert-ci.example.invalid"
         })
 @Transactional
@@ -54,6 +56,7 @@ class StaffOrderAlertsIntegrationTest {
     @MockitoSpyBean StaffOrderAlerts alerts;
     @Autowired StaffAlertDispatcher dispatcher;
     @Autowired StaffPushSubscriptions subscriptions;
+    @Autowired StaffDeviceSessions devices;
     @MockitoSpyBean StaffSessionService sessions;
     @Autowired org.springframework.security.crypto.password.PasswordEncoder passwords;
     @Autowired PlatformTransactionManager manager;
@@ -130,6 +133,58 @@ VALUES (?, ?, ?, 'Test', '9876543210', 'NORMAL', 'CONFIRMED', CURRENT_TIMESTAMP)
                                                 generator.generateKeyPair().getPublic())
                                         .getQ()
                                         .getEncoded(false));
+    }
+
+    @Test
+    void nativePushLeasesOnlyLiveBranchDevicesAndDeduplicatesDelivery() {
+        UUID id = UUID.randomUUID();
+        String token =
+                java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+        jdbc.update(
+                """
+INSERT INTO staff_device_sessions(id, token_hash, staff_id, parent_session_hash, branch_id, role_id, expires_at)
+VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
+""",
+                id,
+                StaffSessionService.hash(token),
+                staff,
+                StaffSessionService.hash(cookie),
+                branch,
+                role);
+        NativePushTransport nativeTransport = mock(NativePushTransport.class);
+        when(nativeTransport.configured("ANDROID")).thenReturn(true);
+        when(nativeTransport.send(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(NativePushTransport.Result.SENT);
+        var nativePush = new NativeStaffPush(devices, alerts, nativeTransport, jdbc);
+        try {
+            String bearer = "Bearer " + token;
+            nativePush.register(bearer, "ANDROID", "native-token-" + UUID.randomUUID());
+            alerts.paymentConfirmed(payment);
+            // Model the production order transaction beginning after device enrollment.
+            jdbc.update(
+                    "UPDATE staff_order_alerts SET created_at=clock_timestamp() WHERE order_id=?",
+                    order);
+            nativePush.dispatch();
+            nativePush.dispatch();
+            verify(nativeTransport, times(1))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("NEW_ORDER"));
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT state FROM staff_native_push_outbox WHERE session_id=?"
+                                            + " AND kind='NEW_ORDER'",
+                                    String.class,
+                                    id))
+                    .isEqualTo("SENT");
+            nativePush.test(bearer);
+            nativePush.dispatch();
+            assertThat(nativePush.health(bearer).testState()).isEqualTo("SENT");
+            devices.signOut(bearer);
+            nativePush.dispatch();
+            verify(nativeTransport, times(1))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("TEST"));
+        } finally {
+            nativePush.close();
+        }
     }
 
     private String issueFor(long staffId) {

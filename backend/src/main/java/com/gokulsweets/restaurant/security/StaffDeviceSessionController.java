@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 /** Keeps native verification and renewal separate from credential issuance in the staff portal. */
@@ -24,6 +25,19 @@ import java.util.UUID;
 public class StaffDeviceSessionController {
 
     private final StaffDeviceSessions sessions;
+
+    /** Returns the current account’s active devices in its selected authorized branch. */
+    @GetMapping("/api/admin/auth/device-sessions")
+    public ResponseEntity<List<StaffDeviceSessions.Device>> list(@RequestParam long branchId) {
+        final long started = MethodTiming.start(StaffDeviceSessionController.class, "list(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(sessions.list(branchId));
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessionController.class, "list(long)");
+        }
+    }
 
     /**
      * Creates a device under the authenticated web account and selected branch.

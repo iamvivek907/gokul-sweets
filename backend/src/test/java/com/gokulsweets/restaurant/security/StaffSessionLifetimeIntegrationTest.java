@@ -2,9 +2,12 @@ package com.gokulsweets.restaurant.security;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.gokulsweets.restaurant.delivery.RiderDevices;
+import com.gokulsweets.restaurant.order.acceptance.OrderAcceptance.Command;
 import com.gokulsweets.restaurant.order.acceptance.OrderAcceptance.Decision;
 import com.gokulsweets.restaurant.order.acceptance.StaffDeviceOrderQueueController;
 import com.gokulsweets.restaurant.staff.*;
+import com.gokulsweets.restaurant.staff.notification.NativeStaffPush;
 
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,7 +26,8 @@ import java.util.*;
         properties = {
             "spring.datasource.hikari.maximum-pool-size=3",
             "spring.datasource.hikari.minimum-idle=0",
-            "gokul.staff-device-sessions.enabled=true"
+            "gokul.staff-device-sessions.enabled=true",
+            "gokul.rider-devices.enabled=true"
         })
 @Import(StaffSessionLifetimeIntegrationTest.TimeConfiguration.class)
 @org.springframework.test.annotation.DirtiesContext(
@@ -32,6 +36,8 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired StaffSessionService sessions;
     @Autowired StaffDeviceSessions devices;
     @Autowired StaffDeviceOrderQueueController deviceQueue;
+    @Autowired RiderDevices riderDevices;
+    @Autowired NativeStaffPush nativePush;
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     StaffAuthorizationService deviceAuthorization;
@@ -265,6 +271,103 @@ class StaffSessionLifetimeIntegrationTest {
         devices.revoke(phone.device().id());
         assertThatThrownBy(() -> deviceQueue.queue(bearer))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void nativeDecisionReplaysOneActorAndCannotCrossBranches() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        var browser = sessions.issue(owner);
+        String order = "NATIVE-" + UUID.randomUUID();
+        String other = "NATIVE-" + UUID.randomUUID();
+        long branch = queueFixture(owner.getId(), order);
+        queueFixture(owner.getId(), other);
+        var phone = devices.issue(branch, browser.token());
+        var key = UUID.randomUUID();
+        String bearer = "Bearer " + phone.token();
+        var command = new Command("ACCEPT", "");
+        assertThat(devices.list(branch))
+                .extracting(StaffDeviceSessions.Device::id)
+                .contains(phone.device().id());
+        assertThatThrownBy(() -> deviceQueue.decision(bearer, other))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(deviceQueue.decide(bearer, order, key, command).getBody().state())
+                .isEqualTo("ACCEPTED");
+        assertThat(deviceQueue.decide(bearer, order, key, command).getBody().state())
+                .isEqualTo("ACCEPTED");
+        assertThat(deviceQueue.decision(bearer, order).getBody().state()).isEqualTo("ACCEPTED");
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT count(*) FROM paid_order_acceptance_decisions d JOIN orders o ON o.id=d.order_id
+WHERE o.order_number=?
+""",
+                                Integer.class,
+                                order))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void pushRegistrationMovesBetweenDevicesAndNeverReturnsProviderToken() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        var browser = sessions.issue(owner);
+        long branch = queueFixture(owner.getId(), "NATIVE-" + UUID.randomUUID());
+        String first = "Bearer " + devices.issue(branch, browser.token()).token();
+        String second = "Bearer " + devices.issue(branch, browser.token()).token();
+        String token = "test-token-" + UUID.randomUUID();
+        nativePush.register(first, "ANDROID", token);
+        assertThat(nativePush.health(first).registered()).isTrue();
+        nativePush.register(second, "ANDROID", token);
+        assertThat(nativePush.health(first).registered()).isFalse();
+        assertThat(nativePush.health(second).registered()).isTrue();
+        nativePush.remove(second);
+        assertThat(nativePush.health(second).registered()).isFalse();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void approvedRidersHaveIndependentPresenceAndReplacementCredentials() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        long branch = queueFixture(owner.getId(), "NATIVE-" + UUID.randomUUID());
+        long first =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'First') RETURNING id",
+                        Long.class,
+                        branch);
+        long second =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Second') RETURNING id",
+                        Long.class,
+                        branch);
+        String bearer = "Bearer " + riderDevices.enroll(branch, first).token();
+        String other = "Bearer " + riderDevices.enroll(branch, second).token();
+        riderDevices.shift(bearer, "ACTIVE");
+        assertThat(riderDevices.workspace(bearer).shift()).isEqualTo("ACTIVE");
+        assertThat(riderDevices.workspace(other).shift()).isEqualTo("OFF_DUTY");
+        jdbc.update(
+                "UPDATE rider_devices SET last_seen=clock_timestamp()-interval '3 minutes' WHERE"
+                        + " rider_id=?",
+                first);
+        assertThat(riderDevices.workspace(bearer).shift()).isEqualTo("STALE");
+        riderDevices.shift(bearer, "PAUSED");
+        assertThat(riderDevices.workspace(bearer).shift()).isEqualTo("PAUSED");
+        String replacement = "Bearer " + riderDevices.enroll(branch, first).token();
+        assertThat(riderDevices.workspace(replacement).shift()).isEqualTo("OFF_DUTY");
+        assertThatThrownBy(() -> riderDevices.workspace(bearer))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        riderDevices.revoke(branch, first, true);
+        assertThatThrownBy(() -> riderDevices.workspace(replacement))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(riderDevices.workspace(other).riderId()).isEqualTo(second);
+        assertThat(riderDevices.roster(branch))
+                .extracting(RiderDevices.Roster::presence)
+                .contains("SUSPENDED", "OFF_DUTY");
     }
 
     private long queueFixture(long staffId, String orderNumber) {

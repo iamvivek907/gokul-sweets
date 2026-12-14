@@ -364,6 +364,63 @@ ON CONFLICT(order_id) DO NOTHING
         final long started =
                 MethodTiming.start(OrderAcceptance.class, "decide(String,UUID,Command)");
         try {
+            return decide(number, requestKey, command, null, null);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "decide(String,UUID,Command)");
+        }
+    }
+
+    /** Applies a device decision using the same locking, auditing and idempotency as the desk. */
+    @Transactional
+    public Decision deviceDecide(String bearer, String number, UUID requestKey, Command command) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
+        try {
+            return decide(number, requestKey, command, devices.verify(bearer), bearer);
+        } finally {
+            MethodTiming.finish(
+                    started, OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
+        }
+    }
+
+    /** Loads an authoritative branch-scoped decision after an interrupted submission. */
+    @Transactional(readOnly = true)
+    public Decision deviceDecision(String bearer, String number) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "deviceDecision(String,String)");
+        try {
+            var device = devices.verify(bearer);
+            long id =
+                    jdbc
+                            .queryForList(
+                                    """
+                                    SELECT id FROM orders WHERE branch_id=? AND order_number=?
+                                    """,
+                                    Long.class,
+                                    device.branchId(),
+                                    number)
+                            .stream()
+                            .findFirst()
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            return load(id);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "deviceDecision(String,String)");
+        }
+    }
+
+    /** Applies one validated command in an existing transaction to the locked order. */
+    private Decision decide(
+            String number,
+            UUID requestKey,
+            Command command,
+            StaffDeviceSessions.Device device,
+            String bearer) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class,
+                        "decide(String,UUID,Command,StaffDeviceSessions.Device,String)");
+        try {
             if (requestKey == null
                     || command == null
                     || !("ACCEPT".equals(command.action()) || "DECLINE".equals(command.action()))) {
@@ -379,12 +436,21 @@ ON CONFLICT(order_id) DO NOTHING
             var order =
                     orders.findForUpdate(number)
                             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-            authorization.requireBranchAccess(order.getBranch().getId());
-            authorization.requirePermission(
+            var permission =
                     "ACCEPT".equals(command.action())
                             ? PermissionName.ORDER_START_PREPARATION
-                            : PermissionName.ORDER_CANCEL);
-            long actor = authorization.getCurrentStaff().getId();
+                            : PermissionName.ORDER_CANCEL;
+            long actor;
+            if (device == null) {
+                authorization.requireBranchAccess(order.getBranch().getId());
+                authorization.requirePermission(permission);
+                actor = authorization.getCurrentStaff().getId();
+            } else {
+                if (device.branchId() != order.getBranch().getId()) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                }
+                actor = devices.verify(bearer, permission).staffId();
+            }
             long id = order.getId();
             var keys =
                     jdbc.queryForList(
@@ -434,7 +500,10 @@ WHERE a.order_id=? AND a.state='PENDING' AND a.deadline>clock_timestamp()
             }
             return load(id);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "decide(String,UUID,Command)");
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "decide(String,UUID,Command,StaffDeviceSessions.Device,String)");
         }
     }
 

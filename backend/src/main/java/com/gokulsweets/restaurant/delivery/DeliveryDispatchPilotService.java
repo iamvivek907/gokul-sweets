@@ -312,6 +312,18 @@ WHERE r.id = ? AND r.branch_id = ? AND r.active AND a.window_id = ? AND a.availa
                             Date.valueOf(LocalDate.now(inventoryClock)));
             if (riders.isEmpty())
                 throw new IllegalStateException("Rider is unavailable for this window.");
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+                            SELECT EXISTS (SELECT 1 FROM rider_devices WHERE rider_id=? AND
+                                (revoked OR expires_at<=clock_timestamp() OR shift<>'ACTIVE'
+                                    OR last_seen<=clock_timestamp()-interval '2 minutes'))
+                            """,
+                            Boolean.class,
+                            riderId))) {
+                throw new IllegalStateException(
+                        "The approved rider device must be on an active shift.");
+            }
             if (jdbc.queryForObject(
                             """
 SELECT count(*) FROM delivery_pilot_assignments a JOIN orders o ON o.id = a.order_id

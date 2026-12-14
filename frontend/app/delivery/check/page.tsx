@@ -1,4 +1,7 @@
 "use client";
+
+import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
+import {checkoutConflict} from "@/lib/checkoutFulfillment";
 import {T} from "@/lib/language";
 
 
@@ -587,6 +590,8 @@ export default function DeliveryCheckPage() {
                 setCheckoutMessage("Review the delivery price again to start a new reservation.");
                 return;
             }
+            const conflict = checkoutConflict("delivery");
+            if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
                 cartFingerprint: submitted.fingerprint, draftDigest};
             setRecovery(attempt);
@@ -638,6 +643,7 @@ export default function DeliveryCheckPage() {
     const showCheckout = !!(!recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
 
     return <AppShell showSocialPopup={false}>
+        <FulfillmentNavigation mode="delivery" available />
         <div className={styles.page}>
             <div className={styles.frame}>
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>

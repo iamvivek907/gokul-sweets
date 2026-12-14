@@ -1,4 +1,5 @@
 "use client";
+import {checkoutConflict, mobilePickupAttemptKey as ATTEMPT, readPickupAttempt, type PickupAttempt as Attempt} from "@/lib/checkoutFulfillment";
 import BrandLoading from "@/components/common/BrandLoading";
 import MenuDiscoverySheet from "@/components/menu/MenuDiscoverySheet";
 import WeightSelectorSheet from "@/components/menu/WeightSelectorSheet";
@@ -47,12 +48,10 @@ import type {AvailableRebateResponse} from "@/types/rebate";
 import type {PickupSelection} from "@/types/pickup";
 
 const quoteExpired=(expiresAt:string)=>Date.parse(expiresAt)<=Date.now();
-const ATTEMPT="gokul-mobile-order-attempt";
 const MobileBillSummary=dynamic(()=>import("./MobileBillSummary"));
 const MobilePickupDialog=dynamic(()=>import("./MobilePickupDialog"));
 const OfferChoiceDialog=dynamic(()=>import("./OfferChoiceDialog"));
 const money=(n:number)=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR"}).format(n);
-type Attempt={offerCode?:string|null;request:CreateOrderRequest;key:string;cart:string;branch:string;pickup:string;expected:number};
 type Preview={quote:CheckoutQuote;offers:AvailableRebateResponse[];spendTargets?:AvailableRebateResponse[];paymentFee?:number;paymentFeeTax?:number;rewards?:RewardWallet|null;rewardDiscount?:number;totalBeforeOffer?:number;selectedOffer?:AvailableRebateResponse|null};
 
 function pickupOptions(value:CartAvailability):PickupSelection[]{
@@ -106,7 +105,7 @@ export default function MobileCheckout(){
  const locked=useRef(false);
  const [attempt,setAttempt]=useState<Attempt|null>(null);
  const [attemptLoaded,setAttemptLoaded]=useState(false);
- useEffect(()=>{let alive=true;queueMicrotask(()=>{if(!alive)return;try{const value=JSON.parse(sessionStorage.getItem(ATTEMPT)??"null") as Attempt|null;if(value?.key&&value.request&&typeof value.expected==="number")setAttempt(value);}catch{/* No saved attempt. */}setAttemptLoaded(true);});return()=>{alive=false;};},[]);
+ useEffect(()=>{let alive=true;queueMicrotask(()=>{if(!alive)return;setAttempt(readPickupAttempt());setAttemptLoaded(true);});return()=>{alive=false;};},[]);
  useEffect(()=>{
   const resume=()=>{if(document.visibilityState!=="visible"||!handoff)return;setHandoff(false);window.scrollTo({left:0,top:0,behavior:"instant"});};
   window.addEventListener("pageshow",resume);document.addEventListener("visibilitychange",resume);
@@ -247,6 +246,7 @@ export default function MobileCheckout(){
    if(!saved&&(pickupSnapshot!==getPickupSlotSnapshot()||cartSnapshot!==getCartSnapshot()||branchSnapshot!==getStoredBranchSnapshot()))throw new Error("Your cart, branch or pickup changed elsewhere. Review checkout before payment.");
    const value=saved??{request:{...request!,quoteToken:preview!.quote.token},key:crypto.randomUUID(),cart:getCartSnapshot(),branch:getStoredBranchSnapshot(),pickup:getPickupSlotSnapshot(),expected:total!,offerCode};
    if(!saved&&(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()))throw new Error("Your cart, branch or pickup changed elsewhere. Review the saved checkout before payment.");
+   const conflict=checkoutConflict("pickup");if(conflict)throw new Error(conflict);
    sessionStorage.setItem(ATTEMPT,JSON.stringify(value));setAttempt(value);
    postingOrder=true;const order=await createOrder(value.request,value.key,AbortSignal.timeout(20000));orderCreated=true;createdOrderNumber=order.orderNumber;
    const fingerprint=createCartFingerprint(parseCart(value.cart).items);

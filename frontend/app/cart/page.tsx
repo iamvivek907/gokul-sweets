@@ -1,4 +1,6 @@
 "use client";
+
+import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
 import {standaloneCartItems} from "@/lib/cartMeals";
 import MealCartSummary from "@/components/meal/MealCartSummary";
 import BrandLoading from "@/components/common/BrandLoading";
@@ -157,6 +159,7 @@ function CartContent() {
 
     return (
         <AppShell>
+            <FulfillmentNavigation mode="pickup" available={features?.deliveryLocalityCheck === true} />
             <section
                 className="
                     mx-auto
