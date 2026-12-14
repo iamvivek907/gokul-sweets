@@ -199,6 +199,7 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/staff/push",
                                                     "/api/mobile/v1/staff/trips",
                                                     "/api/mobile/v1/rider/workspace",
+                                                    "/api/mobile/v1/rider/push",
                                                     "/api/mobile/v1/rider/trips",
                                                     "/api/mobile/v1/staff/order-acceptance",
                                                     "/api/mobile/v1/staff/order-acceptance/{number}")
@@ -217,10 +218,13 @@ public class SecurityConfig {
                                                     HttpMethod.DELETE,
                                                     "/api/mobile/v1/staff/session",
                                                     "/api/mobile/v1/staff/push",
-                                                    "/api/mobile/v1/rider/session")
+                                                    "/api/mobile/v1/rider/session",
+                                                    "/api/mobile/v1/rider/push")
                                             .permitAll()
                                             .requestMatchers(
-                                                    HttpMethod.PUT, "/api/mobile/v1/staff/push")
+                                                    HttpMethod.PUT,
+                                                    "/api/mobile/v1/staff/push",
+                                                    "/api/mobile/v1/rider/push")
                                             .permitAll()
                                             .requestMatchers("/api/print-agent/**")
                                             .permitAll()

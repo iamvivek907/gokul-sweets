@@ -63,6 +63,23 @@ public class TripOptimizer {
                 MethodTiming.start(
                         TripOptimizer.class, "optimize(List<Order>,List<Rider>,Matrix,long)");
         try {
+            return optimize(orders, riders, matrix, now, Set.of());
+        } finally {
+            MethodTiming.finish(
+                    started, TripOptimizer.class, "optimize(List<Order>,List<Rider>,Matrix,long)");
+        }
+    }
+
+    /**
+     * Solves the fleet snapshot with mandatory previously committed orders for a replacement offer.
+     */
+    public Plan optimize(
+            List<Order> orders, List<Rider> riders, Matrix matrix, long now, Set<Long> mandatory) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "optimize(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
+        try {
             if (orders.size() > 12 || riders.size() > 20)
                 throw new IllegalArgumentException("Planning horizon exceeds configured bound.");
             Map<Integer, Solution> solutions = new HashMap<>();
@@ -87,9 +104,16 @@ public class TripOptimizer {
                     }
                 solutions = next;
             }
-            int best = 0;
+            int required = 0;
+            for (int i = 0; i < orders.size(); i++)
+                if (mandatory.contains(orders.get(i).id())) required |= 1 << i;
+            if (Integer.bitCount(required) != mandatory.size())
+                return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
+            int best = -1;
             for (int mask : solutions.keySet()) {
-                if (Integer.bitCount(mask) > Integer.bitCount(best)
+                if ((mask & required) != required) continue;
+                if (best < 0
+                        || Integer.bitCount(mask) > Integer.bitCount(best)
                         || (Integer.bitCount(mask) == Integer.bitCount(best)
                                 && (urgency(orders, mask) > urgency(orders, best)
                                         || (urgency(orders, mask) == urgency(orders, best)
@@ -108,13 +132,17 @@ public class TripOptimizer {
                                                                         < 0.000001
                                                                 && mask < best)))))) best = mask;
             }
+            if (best < 0)
+                return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
             List<Long> unserved = new ArrayList<>();
             for (int i = 0; i < orders.size(); i++)
                 if ((best & (1 << i)) == 0) unserved.add(orders.get(i).id());
             return new Plan(solutions.get(best).trips(), List.copyOf(unserved), count);
         } finally {
             MethodTiming.finish(
-                    started, TripOptimizer.class, "optimize(List<Order>,List<Rider>,Matrix,long)");
+                    started,
+                    TripOptimizer.class,
+                    "optimize(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
         }
     }
 

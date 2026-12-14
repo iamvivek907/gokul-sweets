@@ -1,7 +1,5 @@
 package com.gokulsweets.restaurant.delivery;
 
-import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
-import com.gokulsweets.restaurant.loyalty.LoyaltyService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
@@ -23,9 +21,7 @@ public class RiderTripCompletion {
     private final RiderDevices devices;
     private final DeliveryTrips trips;
     private final OrderRepository orders;
-    private final DeliveryDispatchPilotService pilot;
-    private final CustomerNotificationInbox notifications;
-    private final LoyaltyService loyalty;
+    private final DeliveryCompletionEffects effects;
     private final JdbcTemplate jdbc;
 
     /**
@@ -79,9 +75,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t O
             if (orders.transitionStatus(
                             orderId, OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERED)
                     == 1) {
-                loyalty.reconcile(orderId);
-                notifications.orderReady(orderId);
-                pilot.recordTransition(orderId, "DELIVERED");
+                effects.finish(orderId, numbers.getFirst(), "RIDER:" + rider.riderId());
             }
         } finally {
             MethodTiming.finish(started, RiderTripCompletion.class, "complete(String,UUID,long)");

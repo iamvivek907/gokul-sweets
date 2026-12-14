@@ -1,9 +1,12 @@
 import SwiftUI
 import CoreLocation
+import UserNotifications
 
 /// Own assignments and active shift controls for an approved rider device.
 @MainActor
 struct RiderWorkspaceView: View {
+    @ObservedObject var push: RiderPush
+    @State private var lastPushSync=Date.distantPast
     private struct Workspace: Decodable {
         let name: String
         let branchId: Int64
@@ -22,6 +25,8 @@ struct RiderWorkspaceView: View {
         let id: String
         let state: String
         let departure: Int64
+        let expiresAt: Int64
+        let revisionOf: String?
         let metres: Int64
         let payout: Double?
         let stops: [Stop]
@@ -47,6 +52,7 @@ struct RiderWorkspaceView: View {
     @State private var revision = 0
     @State private var status = "Enter the credential approved by your branch supervisor."
     @State private var updateAvailable = false
+    @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
 
     var body: some View {
@@ -76,6 +82,8 @@ struct RiderWorkspaceView: View {
                         Section("\(workspace.name) · Branch \(workspace.branchId)") {
                             Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
                             Button("Enable location for matching") { position.enable() }
+                            Button("Enable delivery alerts") { Task { status=await push.enable() } }
+                            Text(push.health).font(.footnote).foregroundStyle(.secondary)
                             Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
                             Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
                             Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
@@ -104,6 +112,8 @@ struct RiderWorkspaceView: View {
                                     }
                                 }
                                 if trip.state == "OFFERED" {
+                                    if trip.revisionOf != nil {Text("Revised offer — review all stops and payout").font(.headline)}
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in Text("Respond within \(max(0,trip.expiresAt-Int64(context.date.timeIntervalSince1970))) seconds").font(.footnote) }
                                     Button("Accept trip") { Task { await tripAction("rider/trips/\(trip.id)/decision",body:["accept":"true"]) } }
                                         .buttonStyle(.borderedProminent).disabled(busy)
                                     Button("Decline trip",role:.destructive) { Task { await tripAction("rider/trips/\(trip.id)/decision",body:["accept":"false"]) } }.disabled(busy)
@@ -156,12 +166,13 @@ struct RiderWorkspaceView: View {
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
             if entered != DeviceAccess.read() { DeviceAccess.save(entered) }
             workspace = result
+            if Date().timeIntervalSince(lastPushSync)>60 {lastPushSync=Date();Task{await push.sync()}}
             activeShift = result.shift == "ACTIVE"
             if activeShift {
                 position.start()
                 if let fix=position.latest, Date().timeIntervalSince(fix.timestamp)<120, fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=100 {
                     _ = try? await DeviceAPI.request("rider/location",method:"POST",token:entered,
-                        body:["latitude":String(fix.coordinate.latitude),"longitude":String(fix.coordinate.longitude)])
+                        body:["latitude":String(fix.coordinate.latitude),"longitude":String(fix.coordinate.longitude),"sampledAtMillis":String(Int64(fix.timestamp.timeIntervalSince1970*1000)),"accuracy":String(fix.horizontalAccuracy)])
                 }
             } else { position.stop() }
             if let tripData=try? await DeviceAPI.request("rider/trips",token:entered),
@@ -170,7 +181,7 @@ struct RiderWorkspaceView: View {
                 trips=live.trips
             } else {trips=[]}
             status = "Device approved"
-            if command == nil { updateAvailable = await DeviceAPI.updateAvailable() }
+            if Date().timeIntervalSince(lastUpdateCheck)>300 {lastUpdateCheck=Date();updateAvailable = await DeviceAPI.updateAvailable() }
         } catch {
             guard !Task.isCancelled, phase == .active, revision == requestRevision,
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
@@ -206,6 +217,8 @@ struct RiderWorkspaceView: View {
         let old = DeviceAccess.read()
         revision += 1
         DeviceAccess.clear()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        lastPushSync=Date.distantPast
         token = ""
         workspace = nil
         trips = []

@@ -5,13 +5,15 @@ import UIKit
 struct GokulDevApp: App {
 #if GOKUL_STAFF
     @UIApplicationDelegateAdaptor(StaffPush.self) private var push
+#else
+    @UIApplicationDelegateAdaptor(RiderPush.self) private var push
 #endif
     var body: some Scene {
         WindowGroup {
 #if GOKUL_STAFF
             StaffQueueView(push: push)
 #else
-            RiderWorkspaceView()
+            RiderWorkspaceView(push: push)
 #endif
         }
     }

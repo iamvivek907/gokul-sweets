@@ -47,6 +47,9 @@ public class NativePushTransport {
     @Value("${gokul.staff-native-push.apns-topic:in.gokulsweets.staff.dev}")
     private String apnsTopic;
 
+    @Value("${gokul.rider-push.apns-topic:in.gokulsweets.rider.dev}")
+    private String riderTopic;
+
     @Value("${gokul.staff-native-push.apns-sandbox:true}")
     private boolean apnsSandbox;
 
@@ -98,8 +101,20 @@ public class NativePushTransport {
                                         ? "New paid order"
                                         : "Order response required";
                 return "ANDROID".equals(platform)
-                        ? android(token, id, category, title)
-                        : ios(token, id, category, title);
+                        ? android(
+                                token,
+                                id,
+                                category,
+                                title,
+                                "queue",
+                                Instant.now().getEpochSecond() + 90)
+                        : ios(
+                                token,
+                                id,
+                                category,
+                                title,
+                                "queue",
+                                Instant.now().getEpochSecond() + 90);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return Result.RETRY;
@@ -113,12 +128,40 @@ public class NativePushTransport {
         }
     }
 
+    /** Sends a generic offer alert to the rider app, expiring at the original offer deadline. */
+    Result sendRider(String platform, String token, String id, long expiresAt) {
+        final long started =
+                MethodTiming.start(
+                        NativePushTransport.class, "sendRider(String,String,String,long)");
+        try {
+            try {
+
+                if (!configured(platform) || expiresAt <= Instant.now().getEpochSecond())
+                    return Result.RETRY;
+                return "ANDROID".equals(platform)
+                        ? android(
+                                token, id, "rider_offers", "New delivery offer", "rider", expiresAt)
+                        : ios(token, id, "rider_offers", "New delivery offer", "rider", expiresAt);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return Result.RETRY;
+            } catch (Exception unavailable) {
+                return Result.RETRY;
+            }
+        } finally {
+            MethodTiming.finish(
+                    started, NativePushTransport.class, "sendRider(String,String,String,long)");
+        }
+    }
+
     /** Submits an Android data notification for locally deduplicated channel delivery. */
-    private Result android(String token, String id, String category, String title)
+    private Result android(
+            String token, String id, String category, String title, String route, long expiresAt)
             throws Exception {
         final long started =
                 MethodTiming.start(
-                        NativePushTransport.class, "android(String,String,String,String)");
+                        NativePushTransport.class,
+                        "android(String,String,String,String,String,long)");
         try {
             var access = google();
             var payload =
@@ -128,7 +171,12 @@ public class NativePushTransport {
                                     "token",
                                     token,
                                     "android",
-                                    Map.of("priority", "HIGH", "ttl", "90s"),
+                                    Map.of(
+                                            "priority",
+                                            "HIGH",
+                                            "ttl",
+                                            Math.max(0, expiresAt - Instant.now().getEpochSecond())
+                                                    + "s"),
                                     "data",
                                     Map.of(
                                             "id",
@@ -138,7 +186,9 @@ public class NativePushTransport {
                                             "title",
                                             title,
                                             "route",
-                                            "queue")));
+                                            route,
+                                            "expiresAt",
+                                            Long.toString(expiresAt))));
             var request =
                     HttpRequest.newBuilder(
                                     URI.create(
@@ -159,14 +209,19 @@ public class NativePushTransport {
             return Result.RETRY;
         } finally {
             MethodTiming.finish(
-                    started, NativePushTransport.class, "android(String,String,String,String)");
+                    started,
+                    NativePushTransport.class,
+                    "android(String,String,String,String,String,long)");
         }
     }
 
     /** Submits an APNs alert with a bounded expiry and stable collapse identifier. */
-    private Result ios(String token, String id, String category, String title) throws Exception {
+    private Result ios(
+            String token, String id, String category, String title, String route, long expiresAt)
+            throws Exception {
         final long started =
-                MethodTiming.start(NativePushTransport.class, "ios(String,String,String,String)");
+                MethodTiming.start(
+                        NativePushTransport.class, "ios(String,String,String,String,String,long)");
         try {
             var payload =
                     Map.of(
@@ -177,23 +232,25 @@ public class NativePushTransport {
                                             "title",
                                             title,
                                             "body",
-                                            "Open Gokul Staff to check the queue."),
+                                            "rider".equals(route)
+                                                    ? "Open Gokul Rider to review the offer."
+                                                    : "Open Gokul Staff to check the queue."),
                                     "sound",
-                                    category + ".wav",
+                                    "rider".equals(route) ? "default" : category + ".wav",
                                     "category",
                                     category),
                             "route",
-                            "queue");
+                            route,
+                            "expiresAt",
+                            expiresAt);
             String host = apnsSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
             var request =
                     HttpRequest.newBuilder(URI.create("https://" + host + "/3/device/" + token))
                             .header("authorization", "bearer " + apple().bearer())
-                            .header("apns-topic", apnsTopic)
+                            .header("apns-topic", "rider".equals(route) ? riderTopic : apnsTopic)
                             .header("apns-push-type", "alert")
                             .header("apns-collapse-id", id)
-                            .header(
-                                    "apns-expiration",
-                                    Long.toString(Instant.now().getEpochSecond() + 90))
+                            .header("apns-expiration", Long.toString(expiresAt))
                             .header("Content-Type", "application/json")
                             .timeout(Duration.ofSeconds(4))
                             .POST(
@@ -208,7 +265,9 @@ public class NativePushTransport {
             return Result.RETRY;
         } finally {
             MethodTiming.finish(
-                    started, NativePushTransport.class, "ios(String,String,String,String)");
+                    started,
+                    NativePushTransport.class,
+                    "ios(String,String,String,String,String,long)");
         }
     }
 

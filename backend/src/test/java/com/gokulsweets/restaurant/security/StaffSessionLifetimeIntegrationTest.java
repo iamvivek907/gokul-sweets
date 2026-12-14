@@ -42,15 +42,19 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired StaffDeviceSessions devices;
     @Autowired StaffDeviceOrderQueueController deviceQueue;
     @Autowired RiderDevices riderDevices;
+    @Autowired com.gokulsweets.restaurant.delivery.RiderTripCompletion completion;
     @Autowired DeliveryTrips deliveryTrips;
     @Autowired DeliveryDispatchPilotService pilot;
     @Autowired NativeStaffPush nativePush;
+    @Autowired com.gokulsweets.restaurant.staff.notification.RiderOfferPush riderPush;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     StaffAuthorizationService deviceAuthorization;
 
     @Autowired StaffUserRepository staffUsers;
     @Autowired JdbcTemplate jdbc;
+    @Autowired jakarta.persistence.EntityManager entities;
     @Autowired MutableClock clock;
 
     @TestConfiguration
@@ -385,6 +389,85 @@ WHERE o.order_number=?
     @Test
     @org.springframework.transaction.annotation.Transactional
     void groupedTripReservesAllOrdersAndBlocksDispatchAfterRiderLogout() {
+        var fixture = tripFixture(3);
+        long branch = fixture.branch(), window = fixture.window(), rider = fixture.rider();
+        String token = fixture.token();
+        List<Long> ids = fixture.ids();
+        long sample = System.currentTimeMillis();
+        riderDevices.location(token, 26.8, 84.1, sample, 10);
+        riderDevices.location(token, 27.0, 85.0, sample - 1000, 10);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT latitude FROM rider_devices WHERE rider_id=?",
+                                Double.class,
+                                rider))
+                .isEqualTo(26.8);
+        assertThatThrownBy(() -> riderDevices.location(token, 26.8, 84.1, sample - 121000, 10))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var proposal = deliveryTrips.preview(branch);
+        assertThat(proposal.plan().trips()).hasSize(1);
+        assertThat(proposal.plan().trips().getFirst().stops()).hasSize(3);
+        var offered = deliveryTrips.offer(branch);
+        assertThat(offered).hasSize(1);
+        assertThat(deliveryTrips.offer(branch)).isEmpty();
+        deliveryTrips.release(branch, offered.getFirst(), false);
+        assertThat(deliveryTrips.riderTrips(token))
+                .extracting(DeliveryTrips.TripView::state)
+                .containsExactly("OFFERED");
+        deliveryTrips.decide(token, offered.getFirst(), true);
+        deliveryTrips.decide(token, offered.getFirst(), true);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?",
+                                Integer.class,
+                                offered.getFirst()))
+                .isEqualTo(3);
+        assertThatThrownBy(() -> pilot.requireAssignment(ids.getFirst()))
+                .isInstanceOf(IllegalStateException.class);
+        pilot.requireAssignment(ids.getFirst(), offered.getFirst());
+        riderDevices.signOut(token);
+        assertThatThrownBy(() -> riderDevices.shift(token, "ACTIVE"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> pilot.requireAssignment(ids.getFirst()))
+                .isInstanceOf(IllegalStateException.class);
+        deliveryTrips.release(branch, offered.getFirst(), false);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " active",
+                                Integer.class,
+                                offered.getFirst()))
+                .isZero();
+        long fallback =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Fallback') RETURNING id",
+                        Long.class,
+                        branch);
+        jdbc.update(
+                "INSERT INTO delivery_rider_availability(rider_id,window_id,available) VALUES"
+                        + " (?,?,true)",
+                fallback,
+                window);
+        pilot.assign(branch, ids.getFirst(), fallback);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT trip_id FROM delivery_pilot_assignments WHERE order_id=?",
+                                UUID.class,
+                                ids.getFirst()))
+                .isNull();
+        pilot.requireAssignment(ids.getFirst());
+    }
+
+    private record TripFixture(
+            long branch,
+            long window,
+            long rider,
+            String token,
+            LocalDateTime local,
+            List<Long> ids) {}
+
+    private TripFixture tripFixture(int count) {
         var owner = user("OWNER_ADMIN");
         org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
         long branch =
@@ -407,7 +490,7 @@ VALUES (?,'Trip test','274407','00:00','23:59',true,false) RETURNING id
                 jdbc.queryForObject(
                         """
 INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,reserved_count,paused)
-VALUES (?,?,?,?,5,3,false) RETURNING id
+VALUES (?,?,?,?,40,30,false) RETURNING id
 """,
                         Long.class,
                         zone,
@@ -415,38 +498,7 @@ VALUES (?,?,?,?,5,3,false) RETURNING id
                         local.toLocalTime().minusMinutes(1),
                         local.toLocalTime().plusMinutes(50));
         List<Long> ids = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            String hold = UUID.randomUUID().toString();
-            jdbc.update(
-                    "INSERT INTO"
-                        + " delivery_rider_holds(hold_key,window_id,request_fingerprint,state,expires_at)"
-                        + " VALUES (?,?,repeat('0',64),'COMMITTED',clock_timestamp()+interval '1"
-                        + " hour')",
-                    hold,
-                    window);
-            long id =
-                    jdbc.queryForObject(
-                            """
-INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
-    reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
-    delivery_address_line,delivery_locality,delivery_postal_code,updated_at)
-VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Test address','Test','274407',?)
-RETURNING id
-""",
-                            Long.class,
-                            "TRIP-" + UUID.randomUUID(),
-                            branch,
-                            local.plusMinutes(15),
-                            window,
-                            hold,
-                            local);
-            ids.add(id);
-            jdbc.update(
-                    "INSERT INTO delivery_order_points(order_id,latitude,longitude) VALUES"
-                            + " (?,26.801,?)",
-                    id,
-                    84.101 + i * 0.0001);
-        }
+        for (int i = 0; i < count; i++) ids.add(tripOrder(branch, window, local, i));
         long rider =
                 jdbc.queryForObject(
                         "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'Trip"
@@ -460,39 +512,326 @@ RETURNING id
                 window);
         String token = "Bearer " + riderDevices.enroll(branch, rider).token();
         riderDevices.shift(token, "ACTIVE");
-        riderDevices.location(token, 26.8, 84.1);
-        var proposal = deliveryTrips.preview(branch);
-        assertThat(proposal.plan().trips()).hasSize(1);
-        assertThat(proposal.plan().trips().getFirst().stops()).hasSize(3);
-        var offered = deliveryTrips.offer(branch);
-        assertThat(offered).hasSize(1);
-        assertThat(deliveryTrips.offer(branch)).isEmpty();
-        deliveryTrips.release(branch, offered.getFirst(), false);
-        assertThat(deliveryTrips.riderTrips(token))
-                .extracting(DeliveryTrips.TripView::state)
-                .containsExactly("OFFERED");
-        deliveryTrips.decide(token, offered.getFirst(), true);
-        deliveryTrips.decide(token, offered.getFirst(), true);
+        long sample = System.currentTimeMillis();
+        riderDevices.location(token, 26.8, 84.1, sample, 10);
+        return new TripFixture(branch, window, rider, token, local, ids);
+    }
+
+    private long tripOrder(long branch, long window, LocalDateTime local, int index) {
+        String hold = UUID.randomUUID().toString();
+        jdbc.update(
+                "INSERT INTO"
+                    + " delivery_rider_holds(hold_key,window_id,request_fingerprint,state,expires_at)"
+                    + " VALUES (?,?,repeat('0',64),'COMMITTED',clock_timestamp()+interval '1"
+                    + " hour')",
+                hold,
+                window);
+        long id =
+                jdbc.queryForObject(
+                        """
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,delivery_address_line,delivery_locality,delivery_postal_code,updated_at)
+VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Test address','Test','274407',?) RETURNING id
+""",
+                        Long.class,
+                        "TRIP-" + UUID.randomUUID(),
+                        branch,
+                        local.plusMinutes(15),
+                        window,
+                        hold,
+                        local);
+        jdbc.update(
+                "INSERT INTO delivery_order_points(order_id,latitude,longitude) VALUES"
+                        + " (?,26.801,?)",
+                id,
+                84.101 + index * 0.0001);
+        return id;
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void rollingRevisionIncludesLaterOrdersAndRetiresOldOffer() {
+        var fixture = tripFixture(1);
+        long id = fixture.ids().getFirst();
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                fixture.local().plusMinutes(15),
+                id);
+        UUID first = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), first, true);
+        for (int index = 1; index < 3; index++) {
+            long next = tripOrder(fixture.branch(), fixture.window(), fixture.local(), index);
+            jdbc.update(
+                    "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                    fixture.local().plusMinutes(20),
+                    next);
+        }
+        var offers = deliveryTrips.offer(fixture.branch());
+        assertThat(offers).hasSize(1);
+        UUID revised = offers.getFirst();
         assertThat(
                         jdbc.queryForObject(
-                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?",
-                                Integer.class,
-                                offered.getFirst()))
-                .isEqualTo(3);
-        pilot.requireAssignment(ids.getFirst());
-        riderDevices.signOut(token);
-        assertThatThrownBy(() -> riderDevices.shift(token, "ACTIVE"))
+                                "SELECT state FROM delivery_trips WHERE id=?", String.class, first))
+                .isEqualTo("CANCELLED");
+        var view = deliveryTrips.riderTrips(fixture.token()).getFirst();
+        assertThat(view.revisionOf()).isEqualTo(first);
+        assertThat(view.stops()).hasSize(3);
+        assertThatThrownBy(() -> deliveryTrips.decide(fixture.token(), first, true))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        assertThatThrownBy(() -> pilot.requireAssignment(ids.getFirst()))
-                .isInstanceOf(IllegalStateException.class);
-        deliveryTrips.release(branch, offered.getFirst(), false);
+        deliveryTrips.decide(fixture.token(), revised, true);
         assertThat(
                         jdbc.queryForObject(
-                                "SELECT count(*) FROM delivery_trip_stops WHERE trip_id=? AND"
-                                        + " active",
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?"
+                                        + " AND state='ASSIGNED'",
                                 Integer.class,
-                                offered.getFirst()))
-                .isZero();
+                                revised))
+                .isEqualTo(3);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void overdueOrdersDoNotStarveNewOnes() {
+        var fixture = tripFixture(13);
+        for (long id : fixture.ids().subList(0, 12))
+            jdbc.update(
+                    "UPDATE orders SET updated_at=? WHERE id=?", fixture.local().minusHours(1), id);
+        var preview = deliveryTrips.preview(fixture.branch());
+        assertThat(preview.attention()).containsAll(fixture.ids().subList(0, 12));
+        assertThat(preview.plan().trips()).hasSize(1);
+        assertThat(preview.plan().trips().getFirst().stops())
+                .extracting(com.gokulsweets.restaurant.delivery.TripOptimizer.Stop::orderId)
+                .containsExactly(fixture.ids().getLast());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void riderPushRegistrationIsPrivateAndRevokedOnReapproval() {
+        var fixture = tripFixture(1);
+        String token = "provider-token-" + UUID.randomUUID();
+        riderPush.register(fixture.token(), "ANDROID", token);
+        assertThat(riderPush.health(fixture.token()).registered()).isTrue();
+        UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
+        riderPush.dispatch();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                Integer.class,
+                                offer))
+                .isEqualTo(1);
+        riderDevices.signOut(fixture.token());
+        assertThatThrownBy(() -> riderPush.health(fixture.token()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        String replacement =
+                "Bearer " + riderDevices.enroll(fixture.branch(), fixture.rider()).token();
+        assertThat(riderPush.health(replacement).registered()).isFalse();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void riderCompletionFulfilsInventoryOnlyOnce() {
+        var fixture = tripFixture(1);
+        long id = fixture.ids().getFirst();
+        String number =
+                jdbc.queryForObject("SELECT order_number FROM orders WHERE id=?", String.class, id);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories(code,name) VALUES (?,'Trip category') RETURNING id",
+                        Long.class,
+                        "TRIP-" + UUID.randomUUID());
+        long product =
+                jdbc.queryForObject(
+                        "INSERT INTO products(code,category_id,name,base_price) VALUES (?,?,'Trip"
+                                + " product',100) RETURNING id",
+                        Long.class,
+                        "TRIP-" + UUID.randomUUID(),
+                        category);
+        long branchProduct =
+                jdbc.queryForObject(
+                        "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?) RETURNING"
+                                + " id",
+                        Long.class,
+                        fixture.branch(),
+                        product);
+        long allocation =
+                jdbc.queryForObject(
+                        """
+INSERT INTO inventory_daily_allocations(branch_product_id,service_date,status,inventory_unit,approved_quantity,ready_quantity,committed_quantity,created_at,updated_at)
+VALUES (?,?,'APPROVED','PIECE',10,10,2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id
+""",
+                        Long.class,
+                        branchProduct,
+                        fixture.local().toLocalDate());
+        jdbc.update(
+                """
+INSERT INTO inventory_reservations(allocation_id,reservation_key,order_number,quantity,status,created_at,updated_at)
+VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+""",
+                allocation,
+                UUID.randomUUID().toString(),
+                number);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        deliveryTrips.lockForDispatch(fixture.branch(), trip);
+        pilot.requireAssignment(id, trip);
+        jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", id);
+        pilot.recordTransition(id, "DISPATCHED");
+        completion.complete(fixture.token(), trip, id);
+        completion.complete(fixture.token(), trip, id);
+        // The test holds the outer transaction; production request completion flushes on commit.
+        entities.flush();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM inventory_reservations WHERE order_number=?",
+                                String.class,
+                                number))
+                .isEqualTo("FULFILLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT fulfilled_quantity FROM inventory_daily_allocations WHERE"
+                                        + " id=?",
+                                java.math.BigDecimal.class,
+                                allocation))
+                .isEqualByComparingTo("2");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
+                .isEqualTo("COMPLETED");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void etaAndLastStopCompletionUseSameLockOrder() throws Exception {
+        var fixture = tripFixture(3);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        jdbc.update("UPDATE delivery_trips SET state='IN_PROGRESS' WHERE id=?", trip);
+        jdbc.update(
+                "UPDATE delivery_pilot_assignments SET state='DISPATCHED' WHERE trip_id=?", trip);
+        // Commit only the randomized fixture so the independent DB transactions see each other.
+        org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+        org.springframework.test.context.transaction.TestTransaction.end();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var completionStarted = new java.util.concurrent.CountDownLatch(1);
+        long first = fixture.ids().getFirst(),
+                second = fixture.ids().get(1),
+                third = fixture.ids().getLast();
+        try {
+            var eta =
+                    pool.submit(
+                            () ->
+                                    transactions.executeWithoutResult(
+                                            status -> {
+                                                jdbc.queryForList(
+                                                        "SELECT id FROM delivery_trips WHERE id=?"
+                                                                + " FOR UPDATE",
+                                                        UUID.class,
+                                                        trip);
+                                                locked.countDown();
+                                                try {
+                                                    if (!completionStarted.await(
+                                                            5,
+                                                            java.util.concurrent.TimeUnit.SECONDS))
+                                                        throw new IllegalStateException(
+                                                                "Completion did not start");
+                                                    Thread.sleep(150);
+                                                } catch (InterruptedException e) {
+                                                    Thread.currentThread().interrupt();
+                                                    throw new IllegalStateException(e);
+                                                }
+                                                jdbc.update(
+                                                        "UPDATE delivery_trip_stops SET"
+                                                                + " eta=clock_timestamp() WHERE"
+                                                                + " trip_id=? AND active",
+                                                        trip);
+                                            }));
+            var completion =
+                    pool.submit(
+                            () -> {
+                                try {
+                                    if (!locked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                                        throw new IllegalStateException("ETA lock did not start");
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new IllegalStateException(e);
+                                }
+                                transactions.executeWithoutResult(
+                                        status -> {
+                                            jdbc.queryForList(
+                                                    "SELECT id FROM orders WHERE id=? FOR UPDATE",
+                                                    Long.class,
+                                                    first);
+                                            completionStarted.countDown();
+                                            pilot.recordTransition(first, "DELIVERED");
+                                        });
+                            });
+            eta.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            completion.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            var finalStops = new java.util.concurrent.CountDownLatch(2);
+            var completions = new ArrayList<java.util.concurrent.Future<?>>();
+            for (long stop : List.of(second, third)) {
+                completions.add(
+                        pool.submit(
+                                () ->
+                                        transactions.executeWithoutResult(
+                                                status -> {
+                                                    jdbc.queryForList(
+                                                            "SELECT id FROM orders WHERE id=? FOR"
+                                                                    + " UPDATE",
+                                                            Long.class,
+                                                            stop);
+                                                    finalStops.countDown();
+                                                    try {
+                                                        if (!finalStops.await(
+                                                                5,
+                                                                java.util.concurrent.TimeUnit
+                                                                        .SECONDS))
+                                                            throw new IllegalStateException(
+                                                                    "Second stop did not start");
+                                                    } catch (InterruptedException e) {
+                                                        Thread.currentThread().interrupt();
+                                                        throw new IllegalStateException(e);
+                                                    }
+                                                    pilot.recordTransition(stop, "DELIVERED");
+                                                })));
+            }
+            for (var future : completions) future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT state FROM delivery_trips WHERE id=?",
+                                    String.class,
+                                    trip))
+                    .isEqualTo("COMPLETED");
+        } finally {
+            pool.shutdownNow();
+            transactions.executeWithoutResult(
+                    status -> {
+                        jdbc.update("DELETE FROM delivery_trip_events WHERE trip_id=?", trip);
+                        jdbc.update("DELETE FROM delivery_pilot_assignments WHERE trip_id=?", trip);
+                        jdbc.update("DELETE FROM delivery_trip_stops WHERE trip_id=?", trip);
+                        jdbc.update("DELETE FROM delivery_trips WHERE id=?", trip);
+                        for (long order : fixture.ids()) {
+                            String hold =
+                                    jdbc.queryForObject(
+                                            "SELECT delivery_hold_key FROM orders WHERE id=?",
+                                            String.class,
+                                            order);
+                            jdbc.update("DELETE FROM orders WHERE id=?", order);
+                            jdbc.update("DELETE FROM delivery_rider_holds WHERE hold_key=?", hold);
+                        }
+                        jdbc.update(
+                                "DELETE FROM delivery_rider_availability WHERE rider_id=?",
+                                fixture.rider());
+                        jdbc.update("DELETE FROM rider_devices WHERE rider_id=?", fixture.rider());
+                        jdbc.update(
+                                "DELETE FROM delivery_pilot_riders WHERE id=?", fixture.rider());
+                        jdbc.update(
+                                "DELETE FROM delivery_capacity_windows WHERE id=?",
+                                fixture.window());
+                        jdbc.update(
+                                "DELETE FROM delivery_zones WHERE branch_id=?", fixture.branch());
+                        jdbc.update("DELETE FROM branches WHERE id=?", fixture.branch());
+                    });
+        }
     }
 
     @Test

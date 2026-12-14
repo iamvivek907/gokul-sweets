@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Map;
+import java.util.UUID;
 
 /** Coordinates admin order workflow operations. */
 @Service
@@ -71,6 +72,7 @@ public class AdminOrderWorkflowService {
     private final PickupCodeService pickupCodes;
 
     private final com.gokulsweets.restaurant.loyalty.LoyaltyService loyalty;
+    private final com.gokulsweets.restaurant.delivery.DeliveryCompletionEffects deliveryCompletion;
 
     /*
      * =========================================================
@@ -110,10 +112,43 @@ public class AdminOrderWorkflowService {
     @Transactional(noRollbackFor = PickupCodeRejectedException.class)
     public AdminOrderDetailResponse transitionStatus(
             String orderNumber, OrderStatus targetStatus, String pickupCode) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         AdminOrderWorkflowService.class,
                         "transitionStatus(String,OrderStatus,String)");
+        try {
+            return transitionStatus(orderNumber, targetStatus, pickupCode, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderWorkflowService.class,
+                    "transitionStatus(String,OrderStatus,String)");
+        }
+    }
+
+    /** Called only by the locked whole-trip pickup transaction. */
+    @Transactional
+    public AdminOrderDetailResponse transitionGroupedDispatch(String orderNumber, UUID tripId) {
+        final long started =
+                MethodTiming.start(
+                        AdminOrderWorkflowService.class, "transitionGroupedDispatch(String,UUID)");
+        try {
+            return transitionStatus(orderNumber, OrderStatus.OUT_FOR_DELIVERY, null, tripId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderWorkflowService.class,
+                    "transitionGroupedDispatch(String,UUID)");
+        }
+    }
+
+    /** Applies one transition with an optional explicitly scoped grouped dispatch. */
+    private AdminOrderDetailResponse transitionStatus(
+            String orderNumber, OrderStatus targetStatus, String pickupCode, UUID tripId) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        AdminOrderWorkflowService.class,
+                        "transitionStatus(String,OrderStatus,String,UUID)");
         try {
             Order order =
                     orderRepository
@@ -175,8 +210,10 @@ public class AdminOrderWorkflowService {
             if (targetStatus == OrderStatus.READY_FOR_PICKUP)
                 bulkReadiness.requireReady(order.getId());
             if (order.getFulfillmentType() == FulfillmentType.DELIVERY
-                    && targetStatus == OrderStatus.OUT_FOR_DELIVERY)
-                dispatch.requireAssignment(order.getId());
+                    && targetStatus == OrderStatus.OUT_FOR_DELIVERY) {
+                if (tripId == null) dispatch.requireAssignment(order.getId());
+                else dispatch.requireAssignment(order.getId(), tripId);
+            }
             /*
              * =====================================================
              * PREPARATION ELIGIBILITY
@@ -202,16 +239,18 @@ public class AdminOrderWorkflowService {
              * CONCURRENT UPDATE
              * =====================================================
              */
-            if (updatedRows == 1
-                    && (targetStatus == OrderStatus.PICKED_UP
-                            || targetStatus == OrderStatus.DELIVERED))
-                loyalty.reconcile(order.getId());
-            if (updatedRows == 1) notifications.orderReady(order.getId());
-            if (updatedRows == 1 && order.getFulfillmentType() == FulfillmentType.DELIVERY) {
-                if (targetStatus == OrderStatus.OUT_FOR_DELIVERY)
-                    dispatch.recordTransition(order.getId(), "DISPATCHED");
-                if (targetStatus == OrderStatus.DELIVERED)
-                    dispatch.recordTransition(order.getId(), "DELIVERED");
+            if (updatedRows == 1) {
+                if (targetStatus == OrderStatus.DELIVERED) {
+                    deliveryCompletion.finish(
+                            order.getId(),
+                            orderNumber,
+                            "STAFF:" + staffAuthorizationService.getCurrentStaff().getId());
+                } else {
+                    if (targetStatus == OrderStatus.PICKED_UP) loyalty.reconcile(order.getId());
+                    notifications.orderReady(order.getId());
+                    if (targetStatus == OrderStatus.OUT_FOR_DELIVERY)
+                        dispatch.recordTransition(order.getId(), "DISPATCHED");
+                }
             }
             if (updatedRows == 0) {
                 Order latest = orderRepository.findById(order.getId()).orElseThrow();
@@ -251,7 +290,7 @@ public class AdminOrderWorkflowService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     AdminOrderWorkflowService.class,
-                    "transitionStatus(String,OrderStatus,String)");
+                    "transitionStatus(String,OrderStatus,String,UUID)");
         }
     }
 

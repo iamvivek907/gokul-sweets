@@ -1,6 +1,7 @@
 "use client";
 
 import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
+import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict} from "@/lib/checkoutFulfillment";
 import {T} from "@/lib/language";
@@ -600,7 +601,7 @@ export default function DeliveryCheckPage() {
             if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
                 cartFingerprint: submitted.fingerprint, draftDigest};
-            await claimCheckout("delivery",attempt.idempotencyKey);
+            await claimCheckout("delivery",attempt.idempotencyKey,{releaseKey:attempt.releaseKey,proof:attempt.proof,recoverable:true});
             setRecovery(attempt);
             checkoutAttempt.current = attempt;
             saveDeliveryCheckoutAttempt(attempt);
@@ -674,6 +675,7 @@ export default function DeliveryCheckPage() {
                     </section>
                 )}
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
+                <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
                 <p className={styles.intro}>Tell us your area to prepare a delivery check. Pickup is still available at your selected branch.</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>

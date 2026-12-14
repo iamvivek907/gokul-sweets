@@ -45,3 +45,14 @@ The SwiftUI DEV apps in `mobile/ios/` have separate DEV bundle IDs and require i
 5. For installation without a Mac connection, sign and upload each build to its own App Store Connect app record using your Apple Developer Program team, then invite testers through TestFlight. The two targets include distinct AppIcon assets. GitHub's **Verify iOS apps** workflow checks their unsigned simulator builds and packaged icons. Before inviting testers, archive each scheme using the device destination and validate it in Xcode Organizer with your Apple team.
 
 See [Apple's guide to running on a simulator or device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) and [TestFlight](https://developer.apple.com/testflight/).
+
+### Rider delivery offers (build 3)
+
+The rider app has its own FCM application identifiers and APNs topic. Configure the
+`GOKUL_RIDER_FCM_APP_ID`, `GOKUL_RIDER_FCM_API_KEY`, `GOKUL_RIDER_FCM_PROJECT_ID`, and
+`GOKUL_RIDER_FCM_SENDER_ID` build variables for the registered Rider DEV application.
+The iOS Rider target has the APNs entitlement; a signed provisioning profile with
+Push Notifications enabled is required. Use the Rider **Enable delivery alerts**
+action and verify a real offer arrives while locked, with sound, appropriate expiry
+and correct navigation. With notifications disabled/unconfigured the app retains
+foreground polling; matching still requires a recent GPS fix and active shift.

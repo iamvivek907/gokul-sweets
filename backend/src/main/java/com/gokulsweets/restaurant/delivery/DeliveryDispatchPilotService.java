@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Pilot dispatch: single order per rider/window, with database enforced capacity and branch
@@ -32,6 +33,11 @@ public class DeliveryDispatchPilotService {
     private final JdbcTemplate jdbc;
 
     private final Clock inventoryClock;
+    private final DeliveryTrips trips;
+
+    @org.springframework.beans.factory.annotation.Value(
+            "${gokul.delivery.trips.max-ready-hold-minutes:10}")
+    private int maxReadyHoldMinutes = 10;
 
     /**
      * Immutable board row data contract.
@@ -209,6 +215,12 @@ ORDER BY w.service_date, w.starts_at, o.id
                         DeliveryDispatchPilotService.class, "availability(long,long,long,boolean)");
         try {
             requireBranch(branchId);
+            // Serialize change of availability with offer reservation and acceptance.
+            jdbc.queryForList(
+                    "SELECT id FROM delivery_pilot_riders WHERE id=? AND branch_id=? FOR UPDATE",
+                    Long.class,
+                    riderId,
+                    branchId);
             if (jdbc.queryForObject(
                                     "SELECT count(*) FROM delivery_pilot_riders WHERE id = ? AND"
                                             + " branch_id = ? AND active",
@@ -356,7 +368,7 @@ WHERE o.branch_id = ? AND a.window_id = ? AND a.state IN ('ASSIGNED', 'DISPATCHE
                             """
 INSERT INTO delivery_pilot_assignments(order_id, rider_id, window_id, state)
 VALUES (?, ?, ?, 'ASSIGNED') ON CONFLICT (order_id) DO UPDATE SET
-    rider_id = EXCLUDED.rider_id, state = 'ASSIGNED', outcome = NULL,
+    rider_id = EXCLUDED.rider_id, window_id=EXCLUDED.window_id, trip_id=NULL, state = 'ASSIGNED', outcome = NULL,
     updated_at = CURRENT_TIMESTAMP
 WHERE delivery_pilot_assignments.state = 'EXCEPTION'
 """,
@@ -381,8 +393,24 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
      * @param orderId the order id
      */
     public void requireAssignment(long orderId) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(DeliveryDispatchPilotService.class, "requireAssignment(long)");
+        try {
+            requireAssignment(orderId, null);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryDispatchPilotService.class, "requireAssignment(long)");
+        }
+    }
+
+    /**
+     * Checks the current assignment and requires the explicit locked grouped pickup route for
+     * grouped stops.
+     */
+    public void requireAssignment(long orderId, UUID expectedTrip) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class, "requireAssignment(long,UUID)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
             var rider =
@@ -406,28 +434,45 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND
                                     rider.getFirst()))) {
                 throw new IllegalStateException("Assign an available rider before dispatch.");
             }
+            var tripIds =
+                    jdbc.queryForList(
+                            "SELECT trip_id FROM delivery_pilot_assignments WHERE order_id=? AND"
+                                    + " state='ASSIGNED' AND trip_id IS NOT NULL",
+                            UUID.class,
+                            orderId);
+            if ((!tripIds.isEmpty() && !tripIds.getFirst().equals(expectedTrip))
+                    || (tripIds.isEmpty() && expectedTrip != null))
+                throw new IllegalStateException(
+                        "Use Confirm all pickups for the currently assigned trip.");
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
 SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t ON t.id=a.trip_id
 WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
  EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
-   WHERE s.trip_id=t.id AND s.active AND o.order_status NOT IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY','DELIVERED'))
+   LEFT JOIN delivery_pilot_assignments a2 ON a2.order_id=o.id
+   JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id JOIN delivery_zones z ON z.id=w.zone_id
+   WHERE s.trip_id=t.id AND s.active AND (o.order_status NOT IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY','DELIVERED')
+    OR a2.trip_id IS DISTINCT FROM t.id OR a2.rider_id IS DISTINCT FROM t.rider_id OR a2.state NOT IN ('ASSIGNED','DISPATCHED')
+    OR NOT z.active OR w.paused OR z.rider_paused))
  OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.id<>t.id AND prev.state='IN_PROGRESS')
                      OR (t.state='ACCEPTED' AND EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
                         JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE s.trip_id=t.id AND s.active
-                        AND s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
-                             ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')))))
+                        AND (s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
+                             ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')
+                        OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()))))))
+
 """,
                             Boolean.class,
-                            orderId)))
+                            orderId,
+                            (double) (Math.max(2, Math.min(60, maxReadyHoldMinutes)) * 60L))))
                 throw new IllegalStateException(
                         "All group orders must be ready and the previous trip completed.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
-                    "requireAssignment(long)");
+                    "requireAssignment(long,UUID)");
         }
     }
 
@@ -444,6 +489,7 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                         DeliveryDispatchPilotService.class, "recordTransition(long,String)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
+            lockTripForCompletion(orderId);
             jdbc.update(
                     "UPDATE delivery_pilot_assignments SET state = ?, updated_at ="
                             + " CURRENT_TIMESTAMP WHERE order_id = ?",
@@ -473,6 +519,28 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
                     "recordTransition(long,String)");
+        }
+    }
+
+    /**
+     * Locks the assigned trip before touching any stop or assignment row, using the same order as
+     * ETA refresh.
+     */
+    public void lockTripForCompletion(long orderId) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class, "lockTripForCompletion(long)");
+        try {
+            jdbc.queryForList(
+                    """
+SELECT t.id FROM delivery_trips t JOIN delivery_pilot_assignments a ON a.trip_id=t.id
+WHERE a.order_id=? FOR UPDATE OF t
+""",
+                    UUID.class,
+                    orderId);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryDispatchPilotService.class, "lockTripForCompletion(long)");
         }
     }
 
@@ -515,6 +583,20 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
                     || detail.isBlank()
                     || detail.length() > 300)
                 throw new IllegalArgumentException("Choose a reason and explain the issue.");
+            if ("RIDER_NO_SHOW".equals(reason)) {
+                var grouped =
+                        jdbc.queryForList(
+                                """
+SELECT t.id FROM delivery_trips t JOIN delivery_pilot_assignments a ON a.trip_id=t.id
+JOIN orders o ON o.id=a.order_id WHERE o.id=? AND o.branch_id=? AND o.order_status='READY_FOR_DELIVERY'
+AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
+""",
+                                UUID.class,
+                                orderId,
+                                branchId,
+                                branchId);
+                if (!grouped.isEmpty()) trips.cancel(branchId, grouped.getFirst());
+            }
             var statuses =
                     jdbc.query(
                             "SELECT order_status FROM orders WHERE id = ? AND branch_id = ? AND"
@@ -537,7 +619,8 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
             if (statuses.getFirst().equals("READY_FOR_DELIVERY") && reason.equals("RIDER_NO_SHOW"))
                 jdbc.update(
                         "UPDATE delivery_pilot_assignments SET state = 'EXCEPTION', outcome = ?,"
-                                + " updated_at = CURRENT_TIMESTAMP WHERE order_id = ?",
+                            + " updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND trip_id IS"
+                            + " NULL",
                         reason,
                         orderId);
         } finally {

@@ -1,14 +1,12 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
-import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.order.service.AdminOrderWorkflowService;
 
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -22,12 +20,12 @@ public class DeliveryTripController {
     private final DeliveryTrips trips;
     private final RiderDevices devices;
     private final AdminOrderWorkflowService workflow;
-    private final JdbcTemplate jdbc;
     private final RiderTripCompletion completion;
     private final com.gokulsweets.restaurant.security.StaffDeviceSessions staffDevices;
 
     /** Rider's current foreground coordinate. */
-    public record Location(double latitude, double longitude) {}
+    public record Location(
+            double latitude, double longitude, long sampledAtMillis, double accuracy) {}
 
     /** Rider response to one offer. */
     public record Decision(Boolean accept) {}
@@ -84,38 +82,11 @@ public class DeliveryTripController {
         final long started =
                 MethodTiming.start(DeliveryTripController.class, "dispatch(long,UUID)");
         try {
-            var trip =
-                    trips.board(branchId).stream()
-                            .filter(t -> t.id().equals(tripId))
-                            .findFirst()
-                            .orElseThrow(
-                                    () ->
-                                            new org.springframework.web.server
-                                                    .ResponseStatusException(
-                                                    org.springframework.http.HttpStatus.NOT_FOUND));
-            if (!"ACCEPTED".equals(trip.state()) && !"IN_PROGRESS".equals(trip.state()))
-                throw new org.springframework.web.server.ResponseStatusException(
-                        org.springframework.http.HttpStatus.CONFLICT);
-            var stops =
-                    trip.stops().stream()
-                            .sorted(
-                                    java.util.Comparator.comparingLong(
-                                            DeliveryTrips.StopView::orderId))
-                            .toList();
-            for (var stop : stops)
-                jdbc.queryForList(
-                        "SELECT id FROM orders WHERE id=? FOR UPDATE", Long.class, stop.orderId());
-            if (stops.stream()
-                    .anyMatch(
-                            stop ->
-                                    !List.of("READY_FOR_DELIVERY", "OUT_FOR_DELIVERY", "DELIVERED")
-                                            .contains(stop.state())))
-                throw new org.springframework.web.server.ResponseStatusException(
-                        org.springframework.http.HttpStatus.CONFLICT,
-                        "All trip stops must be ready.");
-            for (var stop : stops)
+            var stops = trips.lockForDispatch(branchId, tripId);
+            for (var stop : stops) {
                 if ("READY_FOR_DELIVERY".equals(stop.state()))
-                    workflow.transitionStatus(stop.orderNumber(), OrderStatus.OUT_FOR_DELIVERY);
+                    workflow.transitionGroupedDispatch(stop.orderNumber(), tripId);
+            }
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(started, DeliveryTripController.class, "dispatch(long,UUID)");
@@ -164,7 +135,12 @@ public class DeliveryTripController {
         final long started =
                 MethodTiming.start(DeliveryTripController.class, "location(String,Location)");
         try {
-            devices.location(bearer, location.latitude(), location.longitude());
+            devices.location(
+                    bearer,
+                    location.latitude(),
+                    location.longitude(),
+                    location.sampledAtMillis(),
+                    location.accuracy());
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(started, DeliveryTripController.class, "location(String,Location)");

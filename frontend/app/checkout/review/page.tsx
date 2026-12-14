@@ -1,4 +1,5 @@
 "use client";
+import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, readPickupAttempt, mobilePickupAttemptKey, type PickupAttempt} from "@/lib/checkoutFulfillment";
 import {getStoredBranchSnapshot} from "@/lib/branchStorage";
@@ -1191,7 +1192,7 @@ try {
                 cart: getCartSnapshot(), branch: getStoredBranchSnapshot(),
                 pickup: getPickupSlotSnapshot(), expected: Number(acceptedQuote?.quote.totalAmount ?? 0)
             };
-            await claimCheckout("pickup",draft.key);
+            await claimCheckout("pickup",draft.key,{recoverable:identityPolicy.guestCheckoutEnabled===false});
             sessionStorage.setItem(mobilePickupAttemptKey, JSON.stringify(draft));
             const response = await createOrder(createRequest, draft.key, AbortSignal.timeout(20000));
 
@@ -2421,6 +2422,7 @@ try {
                             >
                                 {pickupRecovery ? "That time no longer gives us enough time to prepare every item. Choose another available time below." : orderError}
                             </p>
+                            <CheckoutRecoveryAction message={orderError} onRecovered={()=>{setOrderError(null);idempotencyKeyRef.current=null;}}/>
 
                         </div>
 

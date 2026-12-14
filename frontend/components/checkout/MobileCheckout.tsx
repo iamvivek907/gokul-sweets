@@ -1,4 +1,5 @@
 "use client";
+import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, mobilePickupAttemptKey as ATTEMPT, readPickupAttempt, type PickupAttempt as Attempt} from "@/lib/checkoutFulfillment";
 import BrandLoading from "@/components/common/BrandLoading";
@@ -248,7 +249,7 @@ export default function MobileCheckout(){
    const value=saved??{request:{...request!,quoteToken:preview!.quote.token},key:crypto.randomUUID(),cart:getCartSnapshot(),branch:getStoredBranchSnapshot(),pickup:getPickupSlotSnapshot(),expected:total!,offerCode};
    if(!saved&&(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()))throw new Error("Your cart, branch or pickup changed elsewhere. Review the saved checkout before payment.");
    const conflict=checkoutConflict("pickup");if(conflict)throw new Error(conflict);
-   await claimCheckout("pickup",value.key);
+   await claimCheckout("pickup",value.key,{recoverable:true});
    sessionStorage.setItem(ATTEMPT,JSON.stringify(value));setAttempt(value);
    postingOrder=true;const order=await createOrder(value.request,value.key,AbortSignal.timeout(20000));orderCreated=true;createdOrderNumber=order.orderNumber;
    const fingerprint=createCartFingerprint(parseCart(value.cart).items);
@@ -345,6 +346,7 @@ export default function MobileCheckout(){
    setWeightEdit(null);
   }}/>}
   {error&&<p role="alert" className="mobile-checkout-error"><T text={error}/></p>}
+  <CheckoutRecoveryAction message={error} onRecovered={()=>setError("")}/>
   {attempt&&<p role="status"><T text="This checkout is saved for a safe retry. Its items and pickup are locked until the order is recovered." /></p>}
 
   {!pending&&<p id="mobile-payment-requirements" className="sr-only">{!contact?<T text="Verify your phone to continue."/>:!branchReviewed&&!attempt?<T text="Confirm your pickup branch to continue."/>:pickupNeedsChoice||pickupNeedsConfirmation?<T text="Choose and confirm a pickup date and time to enable payment."/>:<T text="Your price and pickup are verified before payment."/>}</p>}

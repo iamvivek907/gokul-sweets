@@ -42,11 +42,19 @@ public class DeliveryTrips {
     @Value("${gokul.delivery.trips.predictive-hold:false}")
     private boolean predictive;
 
+    @Value("${gokul.delivery.trips.predictive-wait-minutes:2}")
+    private int predictiveWaitMinutes;
+
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
     /** Planned trip and reason that estimates cannot be automatically offered. */
     public record Proposal(
-            TripOptimizer.Plan plan, boolean roadBased, boolean canOffer, List<Long> deferred) {}
+            TripOptimizer.Plan plan,
+            boolean roadBased,
+            boolean canOffer,
+            List<Long> deferred,
+            List<Long> attention,
+            boolean revisionPossible) {}
 
     /** A live trip displayed by the branch desk and rider workspace. */
     public record TripView(
@@ -60,7 +68,8 @@ public class DeliveryTrips {
             double cost,
             double payout,
             long expiresAt,
-            List<StopView> stops) {}
+            List<StopView> stops,
+            UUID revisionOf) {}
 
     /** Order reference and authorized destination for a trip stop. */
     public record StopView(
@@ -130,7 +139,7 @@ public class DeliveryTrips {
         final long started = MethodTiming.start(DeliveryTrips.class, "preview(long)");
         try {
             authorize(branch, false);
-            return plan(branch);
+            return plan(branch, null);
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "preview(long)");
         }
@@ -152,20 +161,25 @@ public class DeliveryTrips {
         final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long)");
         try {
             requireEnabled();
-            var proposal = plan(branch);
+            var revisions = reviseBranch(branch);
+            var proposal = plan(branch, null);
+            if (!proposal.canOffer() && !revisions.isEmpty()) return revisions;
             if (!proposal.canOffer())
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Road routing is unavailable; verify route estimates before offering.");
-            return transactions.execute(status -> reserve(branch, proposal.plan().trips()));
+            var offered = transactions.execute(status -> reserve(branch, proposal.plan().trips()));
+            var result = new ArrayList<>(revisions);
+            result.addAll(offered);
+            return List.copyOf(result);
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
         }
     }
 
     /** Produces a rolling planning horizon with conservative readiness and live availability. */
-    private Proposal plan(long branch) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "plan(long)");
+    private Proposal plan(long branch, UUID replacement) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID)");
         try {
             long now = Instant.now().getEpochSecond();
             var origin =
@@ -179,7 +193,30 @@ SELECT latitude,longitude FROM branches WHERE id=? AND active AND latitude IS NO
                             branch);
             if (origin.isEmpty())
                 return new Proposal(
-                        new TripOptimizer.Plan(List.of(), List.of(), 0), false, false, List.of());
+                        new TripOptimizer.Plan(List.of(), List.of(), 0),
+                        false,
+                        false,
+                        List.of(),
+                        List.of(),
+                        false);
+            long holdSeconds = Math.max(2, Math.min(60, holdMinutes)) * 60L;
+            var attention =
+                    jdbc.queryForList(
+                            """
+SELECT o.id FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+LEFT JOIN delivery_order_points p ON p.order_id=o.id
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
+WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
+AND (a.order_id IS NULL OR a.state='ACCEPTED')
+AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
+AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments x WHERE x.order_id=o.id AND x.state IN ('ASSIGNED','DISPATCHED','DELIVERED'))
+AND (p.order_id IS NULL OR (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata' <=clock_timestamp()
+ OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()+interval '2 minutes'))
+ORDER BY w.service_date,w.ends_at,o.id LIMIT 100
+""",
+                            Long.class,
+                            branch,
+                            (double) holdSeconds);
             var orders =
                     jdbc.query(
                             """
@@ -196,9 +233,11 @@ WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DE
   AND (a.order_id IS NULL OR a.state='ACCEPTED')
   AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
   AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes'
-  AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
-  AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a2 WHERE a2.order_id=o.id AND a2.state IN ('ASSIGNED','DISPATCHED','DELIVERED'))
-ORDER BY w.service_date,w.ends_at,o.id LIMIT 12
+  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()+interval '2 minutes'
+  AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=clock_timestamp()+interval '2 minutes')
+  AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active AND s.trip_id IS DISTINCT FROM ?::uuid)
+  AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a2 WHERE a2.order_id=o.id AND a2.state IN ('ASSIGNED','DISPATCHED','DELIVERED') AND (?::uuid IS NULL OR a2.trip_id IS DISTINCT FROM ?::uuid))
+ORDER BY EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.trip_id=?::uuid) DESC,w.service_date,w.ends_at,o.id LIMIT 12
 """,
                             (rs, row) ->
                                     new Candidate(
@@ -211,7 +250,12 @@ ORDER BY w.service_date,w.ends_at,o.id LIMIT 12
                                             new DispatchTravelMatrix.Point(
                                                     rs.getDouble(5), rs.getDouble(6)),
                                             rs.getString(4)),
-                            branch);
+                            branch,
+                            (double) holdSeconds,
+                            replacement,
+                            replacement,
+                            replacement,
+                            replacement);
             var riders =
                     jdbc.query(
                             """
@@ -222,8 +266,9 @@ COALESCE((SELECT sum(t.estimated_payout) FROM delivery_trips t WHERE t.rider_id=
 FROM delivery_pilot_riders r JOIN rider_devices d ON d.rider_id=r.id
 WHERE r.branch_id=? AND r.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
 AND d.shift='ACTIVE' AND d.last_seen>clock_timestamp()-interval '2 minutes'
-AND d.location_at>clock_timestamp()-interval '2 minutes'
-AND NOT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('OFFERED','ACCEPTED'))
+AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
+AND (?::uuid IS NULL OR r.id=(SELECT rider_id FROM delivery_trips WHERE id=?::uuid AND state='ACCEPTED'))
+AND NOT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('OFFERED','ACCEPTED') AND t.id IS DISTINCT FROM ?::uuid)
 AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.rider_id=r.id AND a.trip_id IS NULL AND a.state IN ('ASSIGNED','DISPATCHED'))
 ORDER BY r.id LIMIT 20
 """,
@@ -234,11 +279,14 @@ ORDER BY r.id LIMIT 20
                                             rs.getObject(3, Double.class),
                                             rs.getObject(4, Long.class),
                                             rs.getDouble(5)),
-                            branch);
+                            branch,
+                            replacement,
+                            replacement,
+                            replacement);
             // Predict only short discretionary waits, and never extend the absolute ready-hold
             // limit.
             List<Long> deferred = new ArrayList<>();
-            if (predictive) {
+            if (predictive && replacement == null) {
                 var retained = new ArrayList<Candidate>();
                 for (var order : orders) {
                     boolean alone =
@@ -248,10 +296,15 @@ ORDER BY r.id LIMIT 20
                                                     other.id() != order.id()
                                                             && other.zone() == order.zone());
                     boolean likely = false;
+                    long forecastWait =
+                            Math.min(
+                                    Math.max(0, predictiveWaitMinutes) * 60L,
+                                    Math.max(0, holdSeconds - 180));
                     if (alone
-                            && order.state().equals("READY_FOR_DELIVERY")
-                            && now - order.ready() < 120
-                            && order.deadline() - now > 1800) {
+                            && forecastWait > 0
+                            && now < order.ready() + forecastWait
+                            && order.deadline() - Math.max(now, order.ready())
+                                    > forecastWait + 1800) {
                         Integer history =
                                 jdbc.queryForObject(
                                         """
@@ -327,13 +380,178 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                                 r.earnings()));
             }
             var matrix = routing.compute(points);
+            var mandatory =
+                    replacement == null
+                            ? Set.<Long>of()
+                            : new HashSet<>(
+                                    jdbc.queryForList(
+                                            "SELECT order_id FROM delivery_trip_stops WHERE"
+                                                    + " trip_id=? AND active",
+                                            Long.class,
+                                            replacement));
             return new Proposal(
-                    optimizer.optimize(inputs, available, matrix.matrix(), now),
+                    optimizer.optimize(inputs, available, matrix.matrix(), now, mandatory),
                     matrix.roadBased(),
                     matrix.canOffer(),
-                    List.copyOf(deferred));
+                    List.copyOf(deferred),
+                    List.copyOf(attention),
+                    replacement == null && hasRevisionCandidates(branch));
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "plan(long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID)");
+        }
+    }
+
+    /** Indicates that accepted trips may be expanded through an explicit new offer. */
+    private boolean hasRevisionCandidates(long branch) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "hasRevisionCandidates(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.branch_id=? AND t.state='ACCEPTED'
+AND t.depart_at>clock_timestamp()+interval '60 seconds'
+AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)<3)
+""",
+                            Boolean.class,
+                            branch));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "hasRevisionCandidates(long)");
+        }
+    }
+
+    /**
+     * Considers expanding accepted, uncollected trips before assigning their compatible new orders
+     * elsewhere.
+     */
+    private List<UUID> reviseBranch(long branch) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "reviseBranch(long)");
+        try {
+            var candidates =
+                    jdbc.queryForList(
+                            """
+SELECT t.id FROM delivery_trips t WHERE t.branch_id=? AND t.state='ACCEPTED'
+AND t.depart_at>clock_timestamp()+interval '60 seconds'
+AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)<3
+AND EXISTS(SELECT 1 FROM orders o JOIN delivery_order_points p ON p.order_id=o.id
+  JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+  WHERE o.branch_id=t.branch_id AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
+  AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
+  AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state IN ('ASSIGNED','DISPATCHED','DELIVERED'))
+  AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes')
+ORDER BY t.depart_at LIMIT 5
+""",
+                            UUID.class,
+                            branch);
+            var revisions = new ArrayList<UUID>();
+            for (UUID old : candidates) {
+                var proposal = plan(branch, old);
+                if (!proposal.canOffer() || proposal.plan().trips().size() != 1) continue;
+                var next = proposal.plan().trips().getFirst();
+                var oldOrders =
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " active",
+                                Long.class,
+                                old);
+                var added =
+                        new HashSet<>(
+                                next.stops().stream().map(TripOptimizer.Stop::orderId).toList());
+                added.removeAll(oldOrders);
+                if (oldOrders.isEmpty() || added.isEmpty()) continue;
+                // Compare with the remaining fleet's normal plan. Never break an unrelated
+                // multi-stop route merely to expand this rider's existing commitment.
+                var baseline = plan(branch, null);
+                if (!baseline.canOffer()) continue;
+                double alternativeCost = 0;
+                boolean mixed = false;
+                var covered = new HashSet<Long>();
+                for (var alternative : baseline.plan().trips()) {
+                    var ids =
+                            alternative.stops().stream().map(TripOptimizer.Stop::orderId).toList();
+                    if (ids.stream().noneMatch(added::contains)) continue;
+                    if (!added.containsAll(ids)) {
+                        mixed = true;
+                        break;
+                    }
+                    covered.addAll(ids);
+                    alternativeCost += alternative.cost();
+                }
+                if (mixed) continue;
+                double oldCost =
+                        jdbc.queryForObject(
+                                "SELECT estimated_cost FROM delivery_trips WHERE id=?",
+                                Double.class,
+                                old);
+                if (covered.containsAll(added) && next.cost() - oldCost >= alternativeCost)
+                    continue;
+                var revised =
+                        transactions.execute(
+                                status -> {
+                                    // Same global lock ordering as reserve/cancel/dispatch.
+                                    jdbc.query(
+                                            "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                                            rs -> {},
+                                            "dispatch-trip:" + branch);
+                                    var oldIds =
+                                            jdbc.queryForList(
+                                                    "SELECT order_id FROM delivery_trip_stops WHERE"
+                                                        + " trip_id=? AND active ORDER BY order_id",
+                                                    Long.class,
+                                                    old);
+                                    var nextIds =
+                                            next.stops().stream()
+                                                    .map(TripOptimizer.Stop::orderId)
+                                                    .sorted()
+                                                    .toList();
+                                    if (oldIds.isEmpty()
+                                            || nextIds.size() <= oldIds.size()
+                                            || !nextIds.containsAll(oldIds)) return List.<UUID>of();
+                                    for (long id : nextIds)
+                                        jdbc.queryForList(
+                                                "SELECT id FROM orders WHERE id=? FOR UPDATE",
+                                                Long.class,
+                                                id);
+                                    jdbc.queryForList(
+                                            "SELECT id FROM delivery_pilot_riders WHERE id=? FOR"
+                                                    + " UPDATE",
+                                            Long.class,
+                                            next.riderId());
+                                    var oldState =
+                                            jdbc.queryForList(
+                                                    """
+SELECT id FROM delivery_trips WHERE id=? AND branch_id=? AND rider_id=? AND state='ACCEPTED'
+AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
+""",
+                                                    UUID.class,
+                                                    old,
+                                                    branch,
+                                                    next.riderId());
+                                    if (oldState.isEmpty()) return List.<UUID>of();
+                                    // Never silently alter a committed itinerary; supersede with a
+                                    // distinct offer requiring rider consent.
+                                    release(branch, old, true, false);
+                                    var offers = reserve(branch, List.of(next));
+                                    if (offers.isEmpty()) {
+                                        status.setRollbackOnly();
+                                        return List.<UUID>of();
+                                    }
+                                    jdbc.update(
+                                            "UPDATE delivery_trips SET revision_of=? WHERE id=?",
+                                            old,
+                                            offers.getFirst());
+                                    jdbc.update(
+                                            "INSERT INTO delivery_trip_events(trip_id,kind,detail)"
+                                                    + " VALUES (?,'REVISED',?)",
+                                            offers.getFirst(),
+                                            "Trip expands a previously accepted itinerary; rider"
+                                                    + " confirmation required.");
+                                    return offers;
+                                });
+                revisions.addAll(revised);
+            }
+            return List.copyOf(revisions);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "reviseBranch(long)");
         }
     }
 
@@ -380,10 +598,13 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                                 """
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND shift='ACTIVE'
   AND expires_at>clock_timestamp() AND last_seen>clock_timestamp()-interval '2 minutes'
-  AND location_at>clock_timestamp()-interval '2 minutes')
+  AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=? AND prev.state='IN_PROGRESS' AND prev.return_at+interval '2 minutes'>to_timestamp(?))
 """,
                                 Boolean.class,
-                                plan.riderId()))) continue;
+                                plan.riderId(),
+                                plan.riderId(),
+                                plan.departure()))) continue;
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 """
@@ -406,6 +627,7 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=to_timestamp(?)
  AND (o.estimated_ready_at IS NULL OR o.order_status='READY_FOR_DELIVERY'
       OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?))
+ AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=to_timestamp(?))
  AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
  AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state<>'EXCEPTION'))
 """,
@@ -414,6 +636,8 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
                                     stop.orderId(),
                                     branch,
                                     stop.eta(),
+                                    plan.departure(),
+                                    (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L),
                                     plan.departure()))) {
                         valid = false;
                         break;
@@ -461,6 +685,85 @@ VALUES (?,?,?,'OFFERED',clock_timestamp()+interval '45 seconds',to_timestamp(?),
         }
     }
 
+    /**
+     * Locks the exact trip membership and re-reads it after locks, never dispatching a replacement
+     * trip.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public List<StopView> lockForDispatch(long branch, UUID trip) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "lockForDispatch(long,UUID)");
+        try {
+            authorize(branch, true);
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT s.order_id FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
+WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
+""",
+                            Long.class,
+                            trip,
+                            branch);
+            if (ids.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            for (long id : ids)
+                jdbc.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE", Long.class, id);
+            jdbc.queryForList(
+                    """
+SELECT r.id FROM delivery_pilot_riders r JOIN delivery_trips t ON t.rider_id=r.id
+WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
+""",
+                    Long.class,
+                    trip,
+                    branch);
+            var states =
+                    jdbc.queryForList(
+                            "SELECT state FROM delivery_trips WHERE id=? AND branch_id=? FOR"
+                                    + " UPDATE",
+                            String.class,
+                            trip,
+                            branch);
+            if (states.isEmpty()
+                    || !List.of("ACCEPTED", "IN_PROGRESS", "COMPLETED").contains(states.getFirst()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Trip was replaced or released. Refresh the desk.");
+            if ("COMPLETED".equals(states.getFirst()) || "IN_PROGRESS".equals(states.getFirst())) {
+                if (Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                """
+SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
+WHERE s.trip_id=? AND o.order_status NOT IN ('OUT_FOR_DELIVERY','DELIVERED'))
+""",
+                                Boolean.class,
+                                trip)))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Trip needs supervisor recovery.");
+                return List.of();
+            }
+            var stops =
+                    jdbc.query(
+                            """
+SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint
+FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AND s.active AND o.branch_id=? ORDER BY o.id
+""",
+                            (rs, row) ->
+                                    new StopView(
+                                            rs.getLong(1),
+                                            rs.getString(2),
+                                            rs.getString(3),
+                                            rs.getInt(4),
+                                            rs.getLong(5),
+                                            ""),
+                            trip,
+                            branch);
+            if (stops.size() != ids.size()
+                    || stops.stream().anyMatch(s -> !"READY_FOR_DELIVERY".equals(s.state())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "All trip stops must be ready.");
+            return stops;
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "lockForDispatch(long,UUID)");
+        }
+    }
+
     /** Reads trip details for the selected branch, without exposing other branches. */
     public List<TripView> board(long branch) {
         final long started = MethodTiming.start(DeliveryTrips.class, "board(long)");
@@ -491,7 +794,7 @@ VALUES (?,?,?,'OFFERED',clock_timestamp()+interval '45 seconds',to_timestamp(?),
             return jdbc.query(
                     """
 SELECT t.id,t.rider_id,r.display_name,t.state,extract(epoch FROM t.depart_at)::bigint,extract(epoch FROM t.return_at)::bigint,
-t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint
+t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
 WHERE t.branch_id=? AND (?::bigint IS NULL OR t.rider_id=?) AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
 AND (t.state<>'OFFERED' OR t.offer_expires_at>clock_timestamp())
@@ -526,7 +829,8 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getString(6)),
                                             rider,
                                             rs.getObject(1, UUID.class),
-                                            branch)),
+                                            branch),
+                                    rs.getObject(11, UUID.class)),
                     branch,
                     rider,
                     rider);
@@ -599,8 +903,13 @@ INSERT INTO delivery_pilot_assignments(order_id,rider_id,window_id,state,trip_id
 SELECT o.id,?,o.delivery_window_id,'ASSIGNED',? FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 JOIN delivery_zones z ON z.id=w.zone_id JOIN delivery_rider_availability v ON v.window_id=w.id AND v.rider_id=? AND v.available
 JOIN delivery_trip_stops s ON s.order_id=o.id AND s.trip_id=? AND s.active
+JOIN delivery_trips t ON t.id=s.trip_id
 WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
   AND z.active AND NOT z.rider_paused AND NOT w.paused
+  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)
+  AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=GREATEST(t.depart_at,clock_timestamp()))
+  AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at>t.depart_at+interval '2 minutes')
+  AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
 ON CONFLICT(order_id) DO UPDATE SET rider_id=excluded.rider_id,window_id=excluded.window_id,state='ASSIGNED',trip_id=excluded.trip_id,outcome=NULL,updated_at=CURRENT_TIMESTAMP
 WHERE delivery_pilot_assignments.state='EXCEPTION'
 """,
@@ -609,7 +918,8 @@ WHERE delivery_pilot_assignments.state='EXCEPTION'
                                 rider.riderId(),
                                 trip,
                                 id,
-                                rider.branchId());
+                                rider.branchId(),
+                                (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L));
                 if (changed != 1)
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "Order changed; refresh trip.");
@@ -652,6 +962,17 @@ UPDATE delivery_trip_stops SET active=false WHERE trip_id IN (SELECT id FROM exp
     @Transactional
     public void release(long branch, UUID trip, boolean forced) {
         final long started = MethodTiming.start(DeliveryTrips.class, "release(long,UUID,boolean)");
+        try {
+            release(branch, trip, forced, forced);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "release(long,UUID,boolean)");
+        }
+    }
+
+    /** Releases uncollected stops under ordered locks; automated revisions have no staff actor. */
+    private void release(long branch, UUID trip, boolean forced, boolean staffInitiated) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "release(long,UUID,boolean,boolean)");
         try {
             var orderIds =
                     jdbc.queryForList(
@@ -697,9 +1018,15 @@ SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.ride
    JOIN delivery_pilot_riders r ON r.id=t.rider_id WHERE t.id=? AND
    (NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.shift<>'ACTIVE' OR d.expires_at<=clock_timestamp()
      OR d.last_seen<=clock_timestamp()-interval '2 minutes'
+     OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS'
+        AND prev.return_at+interval '2 minutes'>t.depart_at+interval '2 minutes')
      OR EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
            WHERE s.trip_id=t.id AND (o.order_status NOT IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
-             OR o.branch_id<>t.branch_id))))
+             OR o.branch_id<>t.branch_id
+             OR NOT EXISTS(SELECT 1 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id=w.zone_id
+                  JOIN delivery_rider_availability v ON v.window_id=w.id AND v.rider_id=t.rider_id AND v.available
+                  WHERE w.id=o.delivery_window_id AND NOT w.paused AND z.active AND NOT z.rider_paused)
+             OR (t.state='ACCEPTED' AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.trip_id=t.id AND a.rider_id=t.rider_id AND a.state='ASSIGNED'))))))
 """,
                                     Boolean.class,
                                     trip));
@@ -713,11 +1040,15 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
   WHERE t.id=? AND s.active AND ((o.order_status<>'READY_FOR_DELIVERY' AND
      (clock_timestamp()>t.depart_at+interval '3 minutes' OR
        (o.estimated_ready_at IS NOT NULL AND o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'>t.depart_at)))
-   OR s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
+   OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<
+       GREATEST(clock_timestamp(),t.depart_at,COALESCE((SELECT max(p.return_at)+interval '2 minutes' FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),t.depart_at)))
+   OR s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at,
+       COALESCE((SELECT max(p.return_at)+interval '2 minutes'-t.depart_at FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),interval '0 seconds'))>
     ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')))
 """,
                                         Boolean.class,
-                                        trip));
+                                        trip,
+                                        (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L)));
             if (!forced && !invalid) return;
             jdbc.update(
                     "UPDATE delivery_trips SET state='CANCELLED',updated_at=clock_timestamp() WHERE"
@@ -739,7 +1070,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
                         + " WHERE trip_id=? AND state='ASSIGNED'",
                     trip);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "release(long,UUID,boolean)");
+            MethodTiming.finish(started, DeliveryTrips.class, "release(long,UUID,boolean,boolean)");
         }
     }
 
@@ -786,7 +1117,8 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
                                                                             s.sequence(),
                                                                             s.eta(),
                                                                             ""))
-                                                    .toList()))
+                                                    .toList(),
+                                            t.revisionOf()))
                     .toList();
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "staffBoard(long)");
@@ -805,7 +1137,8 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
                             """
 SELECT t.id,d.latitude,d.longitude,b.latitude,b.longitude FROM delivery_trips t
 JOIN rider_devices d ON d.rider_id=t.rider_id JOIN branches b ON b.id=t.branch_id
-WHERE t.branch_id=? AND t.state='IN_PROGRESS' AND d.location_at>clock_timestamp()-interval '2 minutes'
+WHERE t.branch_id=? AND t.state='IN_PROGRESS' AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
+AND NOT d.revoked AND d.expires_at>clock_timestamp()
 AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND b.latitude IS NOT NULL AND b.longitude IS NOT NULL
 """,
                             (rs, row) ->

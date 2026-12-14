@@ -78,10 +78,11 @@ CASE WHEN NOT r.active THEN 'SUSPENDED'
                     """
 INSERT INTO rider_devices(rider_id,token_hash,expires_at) VALUES (?,?,clock_timestamp()+interval '14 days')
 ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,
-expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL
+expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
 """,
                     rider,
                     hash(token));
+            jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
             return new Enrollment(token);
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "enroll(long,long)");
@@ -137,10 +138,11 @@ WHERE r.branch_id=? ORDER BY r.display_name,r.id
                     """
 INSERT INTO rider_devices(rider_id,token_hash,expires_at,revoked)
 VALUES (?,?,clock_timestamp(),true)
-ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL
+ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
 """,
                     rider,
                     hash(java.util.UUID.randomUUID().toString()));
+            jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
             if (suspend)
                 jdbc.update("UPDATE delivery_pilot_riders SET active=false WHERE id=?", rider);
         } finally {
@@ -194,7 +196,9 @@ ORDER BY a.assigned_at LIMIT 50
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             }
             jdbc.update(
-                    "UPDATE rider_devices SET shift=?,last_seen=clock_timestamp() WHERE rider_id=?",
+                    "UPDATE rider_devices SET"
+                        + " shift=?,shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
+                        + " WHERE rider_id=?",
                     command,
                     rider.id());
         } finally {
@@ -294,8 +298,12 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
                     ids.getFirst());
             jdbc.update(
                     "UPDATE rider_devices SET"
-                        + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL"
+                        + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
                         + " WHERE token_hash=?",
+                    digest);
+            jdbc.update(
+                    "DELETE FROM rider_push_devices WHERE rider_id=? AND credential_hash=?",
+                    ids.getFirst(),
                     digest);
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "signOut(String)");
@@ -316,9 +324,10 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
                     == 1) {
                 jdbc.update(
                         "UPDATE rider_devices SET"
-                            + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL"
+                            + " revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
                             + " WHERE rider_id=?",
                         rider);
+                jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
                 jdbc.update(
                         "INSERT INTO rider_management_audit(rider_id,actor_id,action) VALUES"
                                 + " (?,?,'REACTIVATED')",
@@ -332,14 +341,25 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
 
     /** Records current foreground rider location only while authorized and on an active shift. */
     @Transactional
-    public void location(String bearer, double latitude, double longitude) {
+    public void location(
+            String bearer,
+            double latitude,
+            double longitude,
+            long sampledAtMillis,
+            double accuracy) {
         final long started =
-                MethodTiming.start(RiderDevices.class, "location(String,double,double)");
+                MethodTiming.start(
+                        RiderDevices.class, "location(String,double,double,long,double)");
         try {
             if (!Double.isFinite(latitude)
                     || !Double.isFinite(longitude)
                     || Math.abs(latitude) > 90
-                    || Math.abs(longitude) > 180)
+                    || Math.abs(longitude) > 180
+                    || !Double.isFinite(accuracy)
+                    || accuracy < 0
+                    || accuracy > 100
+                    || sampledAtMillis < System.currentTimeMillis() - 120_000
+                    || sampledAtMillis > System.currentTimeMillis() + 5_000)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             var rider = identity(bearer);
             jdbc.queryForObject(
@@ -350,14 +370,23 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
             if (!"ACTIVE".equals(rider.presence()) && !"STALE".equals(rider.presence()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
             jdbc.update(
-                    "UPDATE rider_devices SET"
-                        + " latitude=?,longitude=?,location_at=clock_timestamp(),last_seen=clock_timestamp()"
-                        + " WHERE rider_id=?",
+                    """
+UPDATE rider_devices SET latitude=?,longitude=?,location_at=to_timestamp(?/1000.0),location_accuracy=?,last_seen=clock_timestamp()
+WHERE rider_id=? AND (location_at IS NULL OR location_at<to_timestamp(?/1000.0))
+AND to_timestamp(?/1000.0)>clock_timestamp()-interval '2 minutes' AND to_timestamp(?/1000.0)>=shift_started_at
+
+""",
                     latitude,
                     longitude,
-                    rider.id());
+                    sampledAtMillis,
+                    accuracy,
+                    rider.id(),
+                    sampledAtMillis,
+                    sampledAtMillis,
+                    sampledAtMillis);
         } finally {
-            MethodTiming.finish(started, RiderDevices.class, "location(String,double,double)");
+            MethodTiming.finish(
+                    started, RiderDevices.class, "location(String,double,double,long,double)");
         }
     }
 }

@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 /** Advertises a backwards-compatible mobile contract without interrupting active work. */
 @RestController
 public class MobileCompatibilityController {
-    @Value("${gokul.mobile.recommended-build:1}")
+    @Value("${gokul.mobile.recommended-build:3}")
     private int recommendedBuild;
 
     /** The currently supported API versions and the recommended app build. */

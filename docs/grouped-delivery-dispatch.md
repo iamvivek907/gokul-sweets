@@ -81,3 +81,68 @@ offers, repeated acceptance, grouped assignment, stale/revoked rider dispatch re
 release. Browser tests exercise shared checkout claims across windows. Real-device GPS,
 live routing, signed push, offline/locked-device behavior, actual delivery costs and kitchen
 rehearsal remain DEV release gates. Recalibrate planning coefficients against observed outcomes.
+
+## Review hardening and rolling revisions
+
+Uncollected accepted trips with at least 60 seconds before pickup may be expanded by a new,
+distinct offer identifier. The planner retains all previously accepted stops as mandatory,
+checks the latest deadlines and holding limit, and reserves the additional stops in the
+same transaction as superseding the old offer. The rider sees a revised-offer label,
+new stop list and estimated payout; stale accept/dispatch requests for the old offer
+cannot select the replacement. If a revision fails reservation revalidation the old
+accepted trip remains unchanged. If the rider declines or the revised offer expires,
+all uncollected orders return to the planning queue or supervisor fallback; no order
+is considered picked up before explicit acceptance and atomic desk dispatch.
+No changes to a collected trip are made automatically.
+
+For a known future order the optimizer can plan a later pickup subject to the promised
+deadline and configured maximum ready hold. Optional historical holding now supports a
+configurable discretionary horizon (`GOKUL_DELIVERY_TRIPS_PREDICTIVE_WAIT_MINUTES`, default 2);
+it requires sufficient delivery-window and ready-hold slack. Do not increase it just to
+group hot food. A late-arriving order cannot retroactively join a collected trip.
+Missing pins, expired deadlines and exhausted holding limits are reported separately from
+the bounded dispatch candidate set, so they do not starve new orders. Busy riders whose
+updated return prediction invalidates the future pickup are released and replanned;
+a small grace prevents oscillation. Manual rescue after trip release clears the old
+trip association and uses the normal authorized dispatch flow.
+
+The grouped pickup API locks current trip membership and validates every order. Legacy
+per-order handoff disallows a grouped assignment. Delivery completion uses a shared
+terminal-effects service for admin and rider, including inventory fulfilment, loyalty,
+customer notification and trip completion. The lock order is orders (ascending IDs),
+rider where applicable, trip, assignment/stop; ETA refresh locks trip then stops and
+never takes order/rider locks. Concurrent final stops serialize on their trip. GPS matches
+use the actual sample timestamp and accuracy (100 m or better), reject aged/out-of-order
+samples, and clear location on duty changes; the fix must be from the current shift.
+
+### Rider alerts
+
+Rider push is independent of staff alert queues. Android uses a high-priority delivery-offer
+notification channel with vibration, expiry and a deep link to the approved workspace.
+iOS uses APNs with the rider app topic and default sound. The durable outbox leases
+unexpired offers, checks the live rider credential and sends generic notifications (no
+address, pay or order information). Foreground polling reconciles the server state and
+displays the offer deadline, including after tapping a notification. Server presence
+and recent GPS still gate new assignments: locked/background phones do not continuously
+publish location in this release. An offline/stale rider receives no new assignment,
+and expired offers are released. A separate background-location rollout requires physical
+Android/iPhone testing and explicit location permission.
+
+Register the Rider DEV Android app (`in.gokulsweets.rider.dev`) in the same authorized
+Firebase project as the existing FCM service account. Set the public build identifiers
+`GOKUL_RIDER_FCM_APP_ID`, `GOKUL_RIDER_FCM_API_KEY`, `GOKUL_RIDER_FCM_PROJECT_ID` and
+`GOKUL_RIDER_FCM_SENDER_ID` as repository variables or local build environment variables.
+Set `GOKUL_RIDER_PUSH_APNS_TOPIC` to the signed rider app bundle identifier; use the existing
+secure APNs key/team configuration with push enabled for that app and the correct
+sandbox/production environment. Builds without provider identifiers remain usable for
+foreground polling, but do not claim push is configured. Physically test locked phones,
+decline, expiry, background-to-foreground transitions, sound permission, device replacement
+and provider token rotation before enabling automatic dispatch.
+
+Checkout recovery stores only an opaque claim (and delivery release proof) in IndexedDB.
+The explicit recovery action verifies pickup ownership against the current account and
+atomically finds or retires an unconfirmed idempotency key. A recovered pending order
+is recorded before releasing the claim; a different verified account cannot read or retire
+an existing account-bound key. Delivery uses the original signed release capability and
+existing recovery endpoint. Older guest claims retain the bounded legacy expiry; verified
+checkout claims support explicit recovery after closing the original tab.

@@ -108,4 +108,43 @@ class TripOptimizerTest {
         assertThat(optimizer.optimize(orders(2400, now + 3600), riders, disconnected, now).trips())
                 .isEmpty();
     }
+
+    @Test
+    void staggeredArrivalRequiresPreviouslyAcceptedOrderInRevisedOffer() {
+        var initial =
+                optimizer.optimize(
+                        List.of(orders(2400, now + 3600).getFirst()), riders(1, 3), matrix(), now);
+        assertThat(initial.trips()).hasSize(1);
+        var later =
+                orders(2400, now + 3600).stream()
+                        .filter(o -> Set.of(1L, 4L, 5L).contains(o.id()))
+                        .toList();
+        var revised = optimizer.optimize(later, riders(1, 3), matrix(), now + 900, Set.of(1L));
+        assertThat(revised.trips()).hasSize(1);
+        assertThat(revised.trips().getFirst().stops())
+                .extracting(TripOptimizer.Stop::orderId)
+                .containsExactlyInAnyOrder(1L, 4L, 5L);
+        var unsafe =
+                orders(600, now + 1000).stream()
+                        .filter(o -> Set.of(1L, 4L, 5L).contains(o.id()))
+                        .toList();
+        assertThat(
+                        optimizer
+                                .optimize(unsafe, riders(1, 3), matrix(), now + 900, Set.of(1L))
+                                .trips())
+                .isEmpty();
+    }
+
+    @Test
+    void delayedRiderLosesSelectionToEarlierReturningRider() {
+        var order = List.of(new TripOptimizer.Order(4, now + 1800, now + 3600, 1200, 1, 4));
+        var riders =
+                List.of(
+                        new TripOptimizer.Rider(1, now + 3100, 0, 3, Set.of(4L), 0),
+                        new TripOptimizer.Rider(2, now + 1750, 0, 3, Set.of(4L), 0),
+                        new TripOptimizer.Rider(3, now + 2400, 0, 3, Set.of(4L), 0));
+        assertThat(optimizer.optimize(order, riders, matrix(), now).trips())
+                .extracting(TripOptimizer.Trip::riderId)
+                .containsExactly(2L);
+    }
 }

@@ -1,7 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <application android:label="Gokul Rider DEV" android:theme="@style/Theme.Gokul" android:usesCleartextTraffic="false" android:allowBackup="false">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:name="in.gokulsweets.rider.RiderApplication" android:label="Gokul Rider DEV" android:theme="@style/Theme.Gokul" android:usesCleartextTraffic="false" android:allowBackup="false">
+        <service android:name="in.gokulsweets.rider.RiderNotifications" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter></service>
         <activity android:name="in.gokulsweets.rider.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

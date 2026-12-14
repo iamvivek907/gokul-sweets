@@ -26,10 +26,16 @@ try {
     const key=winner===first?"attempt-one":"attempt-two";
     const mode=winner===first?"pickup":"delivery";
     await winner.evaluate(({mode,key})=>window.checkoutClaim.claimCheckout(mode,key),{mode,key});
-    await winner.evaluate(key=>window.checkoutClaim.releaseCheckout(key),key);
+    await winner.close();
+    const orphaned=await loser.evaluate(()=>window.checkoutClaim.readCheckoutClaim());
+    assert.equal(orphaned.key,key);
+    assert.equal(orphaned.mode,mode);
+    assert.equal(Object.hasOwn(orphaned,"customerPhone"),false);
+    await assert.rejects(loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","new-before-recovery")),/unresolved checkout/);
+    await loser.evaluate(key=>window.checkoutClaim.releaseCheckout(key),key);
     await loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","next-attempt"));
     await loser.evaluate(()=>{localStorage.setItem("gokul-pending-order",JSON.stringify({orderNumber:"GOKUL-1"}));return window.checkoutClaim.releaseCheckout("next-attempt");});
-    await assert.rejects(first.evaluate(()=>window.checkoutClaim.claimCheckout("delivery","new-attempt")),/existing payment/);
+    await assert.rejects(loser.evaluate(()=>window.checkoutClaim.claimCheckout("delivery","new-attempt")),/existing payment/);
     await context.close();
     console.log("Cross-tab checkout claim and payment recovery passed.");
 } finally {await browser.close();}

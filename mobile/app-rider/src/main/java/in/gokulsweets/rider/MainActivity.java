@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private EditText credential;
     private TextView status;
     private TextView jobs;
+    private TextView alertHealth;
     private LinearLayout tripCards;
     private volatile Location position;
     private final LocationListener locationListener = fix -> position = fix;
@@ -46,6 +47,9 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean foreground;
     private boolean onShift;
+    private long lastPushSync;
+    private long lastUpdateCheck;
+    private boolean updateAvailable;
     private int revision;
     private final Runnable poll =
             new Runnable() {
@@ -93,10 +97,12 @@ public final class MainActivity extends Activity {
         content.addView(credential);
         action(content, "Sign in / Refresh", () -> refresh(null));
         action(content, "Enable location for matching", this::enableLocation);
+        action(content, "Enable delivery alerts", this::enableAlerts);
         action(content, "Start shift", () -> refresh("ACTIVE"));
         action(content, "Pause shift", () -> refresh("PAUSED"));
         action(content, "End shift", () -> refresh("OFF_DUTY"));
         action(content, "Sign out", this::signOut);
+        alertHealth=new TextView(this);alertHealth.setText("Delivery alerts: check registration after signing in.");alertHealth.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);content.addView(alertHealth);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("Enter the credential approved by your branch supervisor.");
@@ -123,7 +129,8 @@ public final class MainActivity extends Activity {
                         tripCards.removeAllViews();
                         if (!text.toString().trim().equals(vault.read())) {
                             String previous = vault.read();
-                            vault.clear();
+                            vault.clear();lastPushSync=0;
+                            getSystemService(android.app.NotificationManager.class).cancelAll();
                             onShift = false;
                             if (!previous.isEmpty())
                                 worker.execute(
@@ -175,7 +182,7 @@ public final class MainActivity extends Activity {
                 () -> {
                     JSONObject result = null;
                     boolean expired = false;
-                    boolean update = false;
+                    boolean update = updateAvailable;
                     org.json.JSONArray tripRows = null;
                     try {
                         if (command != null)
@@ -199,7 +206,7 @@ public final class MainActivity extends Activity {
                                         token,
                                         new JSONObject()
                                                 .put("latitude", fix.getLatitude())
-                                                .put("longitude", fix.getLongitude()),
+                                                .put("longitude", fix.getLongitude()).put("sampledAtMillis",fix.getTime()).put("accuracy",fix.getAccuracy()),
                                         null);
                             } catch (Exception ignored) {
                                 /* A stale fix will not qualify for automatic matching. */
@@ -212,7 +219,8 @@ public final class MainActivity extends Activity {
                         } catch (Exception ignored) {
                             /* Older compatible API may not offer grouped trips. */
                         }
-                        if (command == null) {
+                        if (System.currentTimeMillis()-lastUpdateCheck>300_000) {
+                            lastUpdateCheck=System.currentTimeMillis();
                             try {
                                 update =
                                         PrivateApi.request("compatibility", "GET", null, null, null)
@@ -255,9 +263,11 @@ public final class MainActivity extends Activity {
                                     if (!token.equals(vault.read())) vault.save(token);
                                     String shift = workspace.optString("shift");
                                     onShift = "ACTIVE".equals(shift);
+                                    if (System.currentTimeMillis()-lastPushSync>60_000) {lastPushSync=System.currentTimeMillis();syncAlerts(false);}
                                     if (onShift) startLocation();
                                     else stopLocation();
                                     renderTrips(currentTrips, token);
+                                    updateAvailable=needsUpdate;
                                     status.setText(
                                             workspace.optString("name")
                                                     + " · Branch "
@@ -288,6 +298,37 @@ public final class MainActivity extends Activity {
                 });
     }
 
+    private void enableAlerts() {
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},22);return;
+        }
+        syncAlerts(true);
+    }
+
+    /** Registers the currently approved phone; never persists provider credentials in the UI. */
+    private void syncAlerts(boolean report) {
+        String token=vault.read();
+        if(token.isEmpty()) {if(report)alertHealth.setText("Sign in before enabling delivery alerts.");return;}
+        boolean allowed=getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()&&
+            (android.os.Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED);
+        if(!allowed){
+            worker.execute(()->{try{PrivateApi.request("rider/push","DELETE",token,null,null);}catch(Exception ignored){}});
+            alertHealth.setText("Delivery alerts disabled. Allow notifications in Android settings.");
+            return;
+        }
+        if(com.google.firebase.FirebaseApp.getApps(this).isEmpty()){alertHealth.setText("Delivery alerts require a configured Firebase build. Keep the app open.");return;}
+        com.google.firebase.messaging.FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task->{
+            if(!task.isSuccessful()||!token.equals(vault.read())||isDestroyed())return;
+            worker.execute(()->{
+                try{
+                    PrivateApi.request("rider/push","PUT",token,new JSONObject().put("platform","ANDROID").put("token",task.getResult()),null);
+                    var health=PrivateApi.request("rider/push","GET",token,null,null);
+                    runOnUiThread(()->{if(token.equals(vault.read()))alertHealth.setText(health.optBoolean("configured")?"Delivery alerts registered. Keep your shift and location current.":"Push provider is not configured. Keep the app open.");});
+                }catch(Exception ignored){runOnUiThread(()->{if(token.equals(vault.read()))alertHealth.setText("Delivery alerts could not be registered. Retry or keep the app open.");});}
+            });
+        });
+    }
+
     private void enableLocation() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -305,6 +346,7 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == 21 && foreground && onShift) startLocation();
+        if(code==22&&foreground) syncAlerts(true);
     }
 
     private void startLocation() {
@@ -355,6 +397,7 @@ public final class MainActivity extends Activity {
             title.setText(
                     (stops == null ? 0 : stops.length()) + " stops · " + state.replace('_', ' '));
             card.addView(title);
+            if(!trip.isNull("revisionOf")){var revisionLabel=new TextView(this);revisionLabel.setText("Revised offer — review all stops and payout");card.addView(revisionLabel);}
             var summary = new TextView(this);
             summary.setText(
                     String.format(
@@ -368,6 +411,11 @@ public final class MainActivity extends Activity {
                                                     "h:mm a", java.util.Locale.ENGLISH)),
                             trip.optDouble("payout", 0)));
             card.addView(summary);
+            if ("OFFERED".equals(state)) {
+                var expiry=new TextView(this);
+                expiry.setText("Respond within "+Math.max(0,trip.optLong("expiresAt")-System.currentTimeMillis()/1000)+" seconds");
+                card.addView(expiry);
+            }
             if (stops != null)
                 for (int j = 0; j < stops.length(); j++) {
                     JSONObject stop = stops.optJSONObject(j);
@@ -452,6 +500,9 @@ public final class MainActivity extends Activity {
         String token = vault.read();
         ++revision;
         vault.clear();
+        lastPushSync=0;
+        alertHealth.setText("Delivery alerts: sign in to enable.");
+        getSystemService(android.app.NotificationManager.class).cancelAll();
         onShift = false;
         credential.setText("");
         jobs.setText("");

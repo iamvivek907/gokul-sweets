@@ -35,6 +35,15 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Build and lint both DEV apps
+        env:
+          GOKUL_FCM_APP_ID: ${{ vars.GOKUL_FCM_APP_ID }}
+          GOKUL_FCM_API_KEY: ${{ vars.GOKUL_FCM_API_KEY }}
+          GOKUL_FCM_PROJECT_ID: ${{ vars.GOKUL_FCM_PROJECT_ID }}
+          GOKUL_FCM_SENDER_ID: ${{ vars.GOKUL_FCM_SENDER_ID }}
+          GOKUL_RIDER_FCM_APP_ID: ${{ vars.GOKUL_RIDER_FCM_APP_ID }}
+          GOKUL_RIDER_FCM_API_KEY: ${{ vars.GOKUL_RIDER_FCM_API_KEY }}
+          GOKUL_RIDER_FCM_PROJECT_ID: ${{ vars.GOKUL_RIDER_FCM_PROJECT_ID }}
+          GOKUL_RIDER_FCM_SENDER_ID: ${{ vars.GOKUL_RIDER_FCM_SENDER_ID }}
         working-directory: mobile
         run: >-
           ./gradlew --no-daemon

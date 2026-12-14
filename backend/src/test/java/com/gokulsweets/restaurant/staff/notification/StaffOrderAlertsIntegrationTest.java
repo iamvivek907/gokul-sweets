@@ -47,6 +47,10 @@ import java.util.concurrent.TimeUnit;
 @Transactional
 class StaffOrderAlertsIntegrationTest {
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.gokulsweets.restaurant.order.service.PickupCheckoutRecovery recovery;
+
+    @Autowired
+    com.gokulsweets.restaurant.customer.identity.VerifiedCustomerSessionStore customerSessions;
 
     @Autowired
     com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox customerInbox;
@@ -64,6 +68,58 @@ class StaffOrderAlertsIntegrationTest {
     @MockitoBean StaffAlertEmail email;
     long role, branch, otherBranch, staff, otherStaff, order, slot, payment;
     String number, cookie, publicKey;
+
+    @Test
+    void pickupRecoveryReturnsOnlyOwnedOrderOrRetiresOrphanedKey() {
+        UUID owner = UUID.randomUUID(),
+                other = UUID.randomUUID(),
+                key = UUID.randomUUID(),
+                missing = UUID.randomUUID();
+        jdbc.update(
+                "INSERT INTO verified_customer_subjects(id,environment,verified_phone) VALUES"
+                        + " (?,'DEV','+919876543291'),(?,'DEV','+919876543292')",
+                owner,
+                other);
+        var now = java.time.Instant.now();
+        var token =
+                customerSessions
+                        .issue(
+                                com.gokulsweets.restaurant.customer.consent.ConsentEnvironment.DEV,
+                                owner,
+                                now)
+                        .token();
+        var otherToken =
+                customerSessions
+                        .issue(
+                                com.gokulsweets.restaurant.customer.consent.ConsentEnvironment.DEV,
+                                other,
+                                now)
+                        .token();
+        recovery.bind(key.toString(), "9876543291", token);
+        jdbc.update(
+                "INSERT INTO order_idempotency(idempotency_key,request_hash,order_id) VALUES"
+                        + " (?,repeat('1',64),?)",
+                key.toString(),
+                order);
+        jdbc.update(
+                "INSERT INTO verified_order_ownership(order_id,environment,verified_subject_id)"
+                        + " VALUES (?,'DEV',?)",
+                order,
+                owner);
+        assertThat(recovery.recover(key, token).orderNumber()).isEqualTo(number);
+        assertThatThrownBy(() -> recovery.recover(key, otherToken))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(recovery.recover(missing, token).retired()).isTrue();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT request_hash FROM order_idempotency WHERE"
+                                        + " idempotency_key=?",
+                                String.class,
+                                missing.toString()))
+                .isEqualTo("0".repeat(64));
+        assertThatThrownBy(() -> recovery.bind(missing.toString(), "9876543291", token))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
 
     @BeforeEach
     void setup() throws Exception {

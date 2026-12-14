@@ -65,6 +65,7 @@ public class OrderService {
     private final CheckoutQuoteService checkoutQuoteService;
 
     private final VerifiedOrderOwnership verifiedOrderOwnership;
+    private final PickupCheckoutRecovery pickupCheckoutRecovery;
 
     private final com.gokulsweets.restaurant.loyalty.LoyaltyService loyalty;
 
@@ -112,6 +113,7 @@ public class OrderService {
         try {
             long identityStarted = System.nanoTime();
             verifiedOrderOwnership.requireCheckoutIdentity(request.customerPhone(), identityToken);
+            pickupCheckoutRecovery.bind(idempotencyKey, request.customerPhone(), identityToken);
             long identityFinished = System.nanoTime();
             String requestHash = orderIdempotencyService.createRequestHash(request);
             OrderIdempotencyService.ClaimResult claim =
