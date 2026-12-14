@@ -1,4 +1,6 @@
 import {clearOrderPushBinding, readOrderPushBinding, setOrderPushBinding, switchOrderPushOwner} from "@/lib/orderPushBinding";
+import {clearPendingOrder} from "@/lib/pendingOrderStorage";
+import {clearPendingPayment} from "@/lib/pendingPaymentStorage";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {applicationServerKey, type AlertSettings} from "@/lib/notificationAlerts";
 export const PUSH_REGISTRATION_CHANGED = "gokul-push-registration-changed";
@@ -108,5 +110,10 @@ export async function logoutCustomerWithAlerts() {
     }
     const path = device ? `?deviceId=${encodeURIComponent(device)}` : "";
     await apiClient<void>(`/api/customer/identity/logout${path}`, {method: "POST", credentials: "include"});
+    // Personal draft and pending UI hints must not follow another customer. The account-scoped
+    // durable claim and all server orders remain available to their original owner.
+    sessionStorage.removeItem("gokul-mobile-order-attempt");
+    sessionStorage.removeItem("gokul-delivery-checkout-attempts");
+    clearPendingOrder();clearPendingPayment();
     await clearOrderPushBinding("customer", binding?.owner);
 }

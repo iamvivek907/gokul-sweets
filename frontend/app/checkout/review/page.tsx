@@ -1,4 +1,5 @@
 "use client";
+import {checkoutAccountScope,checkoutIdentityGeneration,verifiedCheckoutScope} from "@/lib/checkoutAccount";
 import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, readPickupAttempt, mobilePickupAttemptKey, type PickupAttempt} from "@/lib/checkoutFulfillment";
@@ -826,9 +827,13 @@ export default function ReviewPage() {
         if (conflict) {setOrderError(conflict); return;}
         submittingRef.current = true;
         setSubmitting(true);
+        const generation=checkoutIdentityGeneration();
+        const current=()=>checkoutIdentityGeneration()===generation;
         try {
-            await claimCheckout("pickup",saved.key);
+            await claimCheckout("pickup",saved.key,{scope:await checkoutAccountScope()},current);
+            if(!current())return;
             const result = await createOrder(saved.request, saved.key, AbortSignal.timeout(20000));
+            if(!current())return;
             if (result.orderStatus === "PENDING_PAYMENT") {
                 savePendingOrder({orderId: result.id, orderNumber: result.orderNumber,
                     orderStatus: result.orderStatus, branchId: result.branchId, pickupSlotId: result.pickupSlotId,
@@ -981,10 +986,14 @@ setOrderError(null);
 setInventoryIssue(null);
 setPickupRecovery(false);
 
+const generation=checkoutIdentityGeneration();
+const identityCurrent=()=>checkoutIdentityGeneration()===generation;
 try {
     const identityPolicy = await apiClient<{guestCheckoutEnabled?: boolean}>("/api/storefront/customer-identity", {signal: AbortSignal.timeout(5000)});
+    let checkoutScope:string|undefined;
     if (identityPolicy.guestCheckoutEnabled === false) {
-        const session = await apiClient<{authenticated: boolean; phone?: string}>("/api/customer/identity/me", {credentials: "include", signal: AbortSignal.timeout(5000)});
+        const session = await apiClient<{authenticated: boolean; phone?: string; checkoutScope?: string}>("/api/customer/identity/me", {credentials: "include", signal: AbortSignal.timeout(5000)});
+        checkoutScope=verifiedCheckoutScope(session);
         if (!session.authenticated || session.phone?.replace(/\D/g, "").slice(-10) !== customerPhone) {
             router.push("/checkout/customer");
             return;
@@ -1188,13 +1197,15 @@ try {
             const conflict = checkoutConflict("pickup");
             if (conflict) {setOrderError(conflict); return;}
             const draft: PickupAttempt = {
-                key: idempotencyKeyRef.current, request: createRequest,
+                key: idempotencyKeyRef.current, request: createRequest, identityGeneration:generation,
                 cart: getCartSnapshot(), branch: getStoredBranchSnapshot(),
                 pickup: getPickupSlotSnapshot(), expected: Number(acceptedQuote?.quote.totalAmount ?? 0)
             };
-            await claimCheckout("pickup",draft.key,{recoverable:identityPolicy.guestCheckoutEnabled===false});
+            await claimCheckout("pickup",draft.key,{recoverable:identityPolicy.guestCheckoutEnabled===false,scope:checkoutScope},identityCurrent);
+            if(!identityCurrent())return;
             sessionStorage.setItem(mobilePickupAttemptKey, JSON.stringify(draft));
             const response = await createOrder(createRequest, draft.key, AbortSignal.timeout(20000));
+            if(!identityCurrent())return;
 
 
             /*

@@ -176,6 +176,27 @@ public class DeliveryTripController {
         }
     }
 
+    /** Supervisor confirms actual handover and transfers undelivered packages. */
+    @PostMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/{tripId}/rescue")
+    public ResponseEntity<UUID> rescue(
+            @PathVariable long branchId,
+            @PathVariable UUID tripId,
+            @RequestBody DeliveryTrips.Rescue request) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTripController.class, "rescue(long,UUID,DeliveryTrips.Rescue)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(trips.rescue(branchId, tripId, request));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTripController.class,
+                    "rescue(long,UUID,DeliveryTrips.Rescue)");
+        }
+    }
+
     /** Reads minimal grouped pickup details for the verified staff device branch. */
     @GetMapping("/api/mobile/v1/staff/trips")
     public ResponseEntity<NativeTrips> staff(

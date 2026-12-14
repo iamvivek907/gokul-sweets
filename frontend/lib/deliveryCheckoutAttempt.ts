@@ -11,6 +11,7 @@ export interface DeliveryCheckoutAttempt {
     accountScope: string;
     cartFingerprint: string;
     draftDigest: string;
+    identityGeneration?: string;
 }
 
 async function digest(value: string): Promise<string> {
@@ -37,7 +38,9 @@ function readAttempts(): DeliveryCheckoutAttempt[] {
     try {
         const saved: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? "[]");
         if (!Array.isArray(saved)) return [];
-        return saved.filter(attempt => attempt && uuid.test(attempt.idempotencyKey)
+        let generation="";
+        try{generation=localStorage.getItem("gokul-customer-identity-revision")??"";}catch{/* Unavailable local storage. */}
+        return saved.filter(attempt => attempt && (attempt.identityGeneration===undefined||attempt.identityGeneration===generation) && uuid.test(attempt.idempotencyKey)
             && uuid.test(attempt.releaseKey) && typeof attempt.proof === "string"
             && typeof attempt.accountScope === "string"
             && typeof attempt.cartFingerprint === "string" && /^[0-9a-f]{64}$/.test(attempt.draftDigest));
@@ -54,7 +57,9 @@ export function readDeliveryCheckoutAttempt(accountScope?: string): DeliveryChec
 export function saveDeliveryCheckoutAttempt(attempt: DeliveryCheckoutAttempt): void {
     try {
         const retained = readAttempts().filter(saved => saved.accountScope !== attempt.accountScope);
-        sessionStorage.setItem(storageKey, JSON.stringify([attempt, ...retained].slice(0, 8)));
+        let identityGeneration="";
+        try{identityGeneration=localStorage.getItem("gokul-customer-identity-revision")??"";}catch{/* Unavailable local storage. */}
+        sessionStorage.setItem(storageKey, JSON.stringify([{...attempt,identityGeneration}, ...retained].slice(0, 8)));
     } catch { /* use in-memory retry */ }
 }
 

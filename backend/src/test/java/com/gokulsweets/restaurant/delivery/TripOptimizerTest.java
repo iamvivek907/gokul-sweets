@@ -147,4 +147,15 @@ class TripOptimizerTest {
                 .extracting(TripOptimizer.Trip::riderId)
                 .containsExactly(2L);
     }
+
+    @Test
+    void scheduledWindowNeverArrivesEarly() {
+        var order = new TripOptimizer.Order(1, now, now + 1800, now + 3000, 2400, 1, 1);
+        var result = optimizer.optimize(List.of(order), riders(1, 3), matrix(), now);
+        assertThat(result.trips().getFirst().stops().getFirst().eta())
+                .isGreaterThanOrEqualTo(now + 1800);
+        var cannotHold = new TripOptimizer.Order(1, now, now + 1800, now + 3000, 300, 1, 1);
+        assertThat(optimizer.optimize(List.of(cannotHold), riders(1, 3), matrix(), now).trips())
+                .isEmpty();
+    }
 }

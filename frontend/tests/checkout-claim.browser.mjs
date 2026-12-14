@@ -36,6 +36,16 @@ try {
     await loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","next-attempt"));
     await loser.evaluate(()=>{localStorage.setItem("gokul-pending-order",JSON.stringify({orderNumber:"GOKUL-1"}));return window.checkoutClaim.releaseCheckout("next-attempt");});
     await assert.rejects(loser.evaluate(()=>window.checkoutClaim.claimCheckout("delivery","new-attempt")),/existing payment/);
+    await loser.evaluate(()=>{localStorage.removeItem("gokul-pending-order");});
+    await loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","account-a-attempt",{scope:"account-a",recoverable:true}));
+    await loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","account-b-attempt",{scope:"account-b",recoverable:true}));
+    assert.equal((await loser.evaluate(()=>window.checkoutClaim.readCheckoutClaim("account-a"))).key,"account-a-attempt");
+    assert.equal((await loser.evaluate(()=>window.checkoutClaim.readCheckoutClaim("account-b"))).key,"account-b-attempt");
+    assert.equal(await loser.evaluate(()=>window.checkoutClaim.finishCheckoutRecovery("account-a","account-a-attempt",()=>false,()=>{throw Error("stale recovery applied");})),false);
+    assert.equal((await loser.evaluate(()=>window.checkoutClaim.readCheckoutClaim("account-a"))).key,"account-a-attempt");
+    assert.equal(await loser.evaluate(()=>window.checkoutClaim.finishCheckoutRecovery("account-b","account-b-attempt",()=>true,()=>{})),true);
+    assert.equal(await loser.evaluate(()=>window.checkoutClaim.readCheckoutClaim("account-b")),null);
+    await assert.rejects(loser.evaluate(()=>window.checkoutClaim.claimCheckout("pickup","stale-attempt",{scope:"account-b"},()=>false)),/account changed/);
     await context.close();
     console.log("Cross-tab checkout claim and payment recovery passed.");
 } finally {await browser.close();}

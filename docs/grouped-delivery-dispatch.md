@@ -87,11 +87,11 @@ rehearsal remain DEV release gates. Recalibrate planning coefficients against ob
 Uncollected accepted trips with at least 60 seconds before pickup may be expanded by a new,
 distinct offer identifier. The planner retains all previously accepted stops as mandatory,
 checks the latest deadlines and holding limit, and reserves the additional stops in the
-same transaction as superseding the old offer. The rider sees a revised-offer label,
-new stop list and estimated payout; stale accept/dispatch requests for the old offer
-cannot select the replacement. If a revision fails reservation revalidation the old
+pending revision without cancelling the accepted trip. The rider sees a revised-offer label,
+new stop list and estimated payout. Acceptance transfers the reservations atomically;
+original-trip dispatch cancels the pending revision. If a revision fails reservation revalidation the old
 accepted trip remains unchanged. If the rider declines or the revised offer expires,
-all uncollected orders return to the planning queue or supervisor fallback; no order
+only newly proposed stops return to the queue; original assignments remain accepted. No order
 is considered picked up before explicit acceptance and atomic desk dispatch.
 No changes to a collected trip are made automatically.
 
@@ -103,8 +103,10 @@ group hot food. A late-arriving order cannot retroactively join a collected trip
 Missing pins, expired deadlines and exhausted holding limits are reported separately from
 the bounded dispatch candidate set, so they do not starve new orders. Busy riders whose
 updated return prediction invalidates the future pickup are released and replanned;
-a small grace prevents oscillation. Manual rescue after trip release clears the old
-trip association and uses the normal authorized dispatch flow.
+a small grace prevents oscillation. A supervisor can rescue an in-transit trip only after confirming physical custody transfer,
+selecting an available rider and recording reason, compensation and revised ETAs. Completed
+stops and inventory remain unchanged. The original trip is RESCUED, the remaining assignments
+move atomically, and the failed rider is paused. Delivery-window starts constrain planned arrivals.
 
 The grouped pickup API locks current trip membership and validates every order. Legacy
 per-order handoff disallows a grouped assignment. Delivery completion uses a shared

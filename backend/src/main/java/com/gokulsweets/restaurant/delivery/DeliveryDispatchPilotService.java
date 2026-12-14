@@ -312,10 +312,6 @@ FOR UPDATE
                             Boolean.class,
                             orderId)))
                 throw new IllegalStateException("Resolve the existing grouped trip first.");
-            jdbc.queryForObject(
-                    "SELECT id FROM delivery_capacity_windows WHERE id = ? FOR UPDATE",
-                    Long.class,
-                    windowId);
             var riders =
                     jdbc.query(
                             """
@@ -331,6 +327,10 @@ WHERE z.branch_id=r.branch_id AND z.active AND NOT z.rider_paused AND r.id = ? A
                             Date.valueOf(LocalDate.now(inventoryClock)));
             if (riders.isEmpty())
                 throw new IllegalStateException("Rider is unavailable for this window.");
+            jdbc.queryForObject(
+                    "SELECT id FROM delivery_capacity_windows WHERE id=? FOR NO KEY UPDATE",
+                    Long.class,
+                    windowId);
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND state"
@@ -460,6 +460,7 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                         JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE s.trip_id=t.id AND s.active
                         AND (s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
                              ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')
+                        OR s.eta- GREATEST(interval '0 seconds',t.depart_at-clock_timestamp()) < ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata')
                         OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()))))))
 
 """,

@@ -397,7 +397,7 @@ public final class MainActivity extends Activity {
             title.setText(
                     (stops == null ? 0 : stops.length()) + " stops · " + state.replace('_', ' '));
             card.addView(title);
-            if(!trip.isNull("revisionOf")){var revisionLabel=new TextView(this);revisionLabel.setText("Revised offer — review all stops and payout");card.addView(revisionLabel);}
+            if("OFFERED".equals(state)&&!trip.isNull("revisionOf")){var revisionLabel=new TextView(this);revisionLabel.setText("Revised offer — review stops and payout. Declining keeps your accepted trip.");card.addView(revisionLabel);}
             var summary = new TextView(this);
             summary.setText(
                     String.format(

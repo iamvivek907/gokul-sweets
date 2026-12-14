@@ -1,6 +1,7 @@
 "use client";
 
 import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
+import {verifiedCheckoutScope} from "@/lib/checkoutAccount";
 import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict} from "@/lib/checkoutFulfillment";
@@ -601,7 +602,8 @@ export default function DeliveryCheckPage() {
             if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
                 cartFingerprint: submitted.fingerprint, draftDigest};
-            await claimCheckout("delivery",attempt.idempotencyKey,{releaseKey:attempt.releaseKey,proof:attempt.proof,recoverable:true});
+            await claimCheckout("delivery",attempt.idempotencyKey,{releaseKey:attempt.releaseKey,proof:attempt.proof,recoverable:true,scope:identity?verifiedCheckoutScope(identity):undefined},stillCurrent);
+            if(!stillCurrent())return;
             setRecovery(attempt);
             checkoutAttempt.current = attempt;
             saveDeliveryCheckoutAttempt(attempt);

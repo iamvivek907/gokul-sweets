@@ -1,4 +1,5 @@
 "use client";
+import {checkoutIdentityGeneration,verifiedCheckoutScope} from "@/lib/checkoutAccount";
 import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict, mobilePickupAttemptKey as ATTEMPT, readPickupAttempt, type PickupAttempt as Attempt} from "@/lib/checkoutFulfillment";
@@ -240,8 +241,11 @@ export default function MobileCheckout(){
   if(!saved&&(!request||!preview||total===null||quoteExpired(preview.quote.expiresAt))){setRevision(v=>v+1);setError("Checking your current price before payment. Please review the refreshed total.");return;}
   locked.current=true;setBusy(true);setError("");
   let orderCreated=false;let postingOrder=false;let createdOrderNumber:string|null=null;
+  const identityGeneration=checkoutIdentityGeneration();
+  const identityCurrent=()=>checkoutIdentityGeneration()===identityGeneration;
   try{
-   const current=verifiedCheckoutContact(await apiClient<CustomerSession>("/api/customer/identity/me",{credentials:"include",signal:AbortSignal.timeout(5000)}));
+   const verified=await apiClient<CustomerSession>("/api/customer/identity/me",{credentials:"include",signal:AbortSignal.timeout(5000)});
+   const current=verifiedCheckoutContact(verified);
    const expectedPhone=saved?.request.customerPhone??request!.customerPhone;
    if(!current||current.phone!==expectedPhone){setSession({authenticated:false});setIdentityRevision(v=>v+1);throw new Error("Verify the order’s phone number before payment. Your cart is saved.");}
    if(!saved&&!pickupIsFresh(chosen!,new Date()))throw new Error("Your pickup time has passed. Choose another time. Your pickup hasn’t changed.");
@@ -249,9 +253,11 @@ export default function MobileCheckout(){
    const value=saved??{request:{...request!,quoteToken:preview!.quote.token},key:crypto.randomUUID(),cart:getCartSnapshot(),branch:getStoredBranchSnapshot(),pickup:getPickupSlotSnapshot(),expected:total!,offerCode};
    if(!saved&&(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()))throw new Error("Your cart, branch or pickup changed elsewhere. Review the saved checkout before payment.");
    const conflict=checkoutConflict("pickup");if(conflict)throw new Error(conflict);
-   await claimCheckout("pickup",value.key,{recoverable:true});
-   sessionStorage.setItem(ATTEMPT,JSON.stringify(value));setAttempt(value);
+   await claimCheckout("pickup",value.key,{recoverable:true,scope:verifiedCheckoutScope(verified)},identityCurrent);
+   if(!identityCurrent())return;
+   sessionStorage.setItem(ATTEMPT,JSON.stringify({...value,identityGeneration}));setAttempt(value);
    postingOrder=true;const order=await createOrder(value.request,value.key,AbortSignal.timeout(20000));orderCreated=true;createdOrderNumber=order.orderNumber;
+   if(!identityCurrent())return;
    const fingerprint=createCartFingerprint(parseCart(value.cart).items);
    savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:order.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
    await releaseCheckout(value.key);sessionStorage.removeItem(ATTEMPT);setAttempt(null);

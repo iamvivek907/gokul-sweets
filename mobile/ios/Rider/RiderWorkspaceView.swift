@@ -112,7 +112,7 @@ struct RiderWorkspaceView: View {
                                     }
                                 }
                                 if trip.state == "OFFERED" {
-                                    if trip.revisionOf != nil {Text("Revised offer — review all stops and payout").font(.headline)}
+                                    if trip.revisionOf != nil {Text("Revised offer — review stops and payout. Declining keeps your accepted trip.").font(.headline)}
                                     TimelineView(.periodic(from: .now, by: 1)) { context in Text("Respond within \(max(0,trip.expiresAt-Int64(context.date.timeIntervalSince1970))) seconds").font(.footnote) }
                                     Button("Accept trip") { Task { await tripAction("rider/trips/\(trip.id)/decision",body:["accept":"true"]) } }
                                         .buttonStyle(.borderedProminent).disabled(busy)

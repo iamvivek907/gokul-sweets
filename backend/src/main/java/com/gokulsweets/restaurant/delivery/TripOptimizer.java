@@ -24,7 +24,18 @@ public class TripOptimizer {
 
     /** Times are UTC epoch seconds. Capacity is measured in package units. */
     public record Order(
-            long id, long ready, long deadline, long holdSeconds, int units, int point) {}
+            long id,
+            long ready,
+            long earliest,
+            long deadline,
+            long holdSeconds,
+            int units,
+            int point) {
+        /** Compatibility constructor for immediate-delivery fixtures. */
+        public Order(long id, long ready, long deadline, long holdSeconds, int units, int point) {
+            this(id, ready, ready, deadline, holdSeconds, units, point);
+        }
+    }
 
     /** Available time and starting position account for a rider's committed trip. */
     public record Rider(
@@ -199,6 +210,22 @@ public class TripOptimizer {
         }
     }
 
+    /** Screens single-stop feasibility before the bounded combinatorial search. */
+    public boolean feasible(Order order, List<Rider> riders, Matrix matrix, long now) {
+        final long started =
+                MethodTiming.start(TripOptimizer.class, "feasible(Order,List<Rider>,Matrix,long)");
+        try {
+            return riders.stream()
+                    .anyMatch(
+                            r ->
+                                    r.eligible().contains(order.id())
+                                            && evaluate(List.of(order), r, matrix, now) != null);
+        } finally {
+            MethodTiming.finish(
+                    started, TripOptimizer.class, "feasible(Order,List<Rider>,Matrix,long)");
+        }
+    }
+
     /**
      * Evaluates travel, loading, deadlines, holding time, capacity, return and rider opportunity
      * cost.
@@ -215,6 +242,17 @@ public class TripOptimizer {
             long depart =
                     Math.max(arrival, orders.stream().mapToLong(Order::ready).max().orElse(now))
                             + 120;
+            // Choose a departure that respects every stop's earliest arrival without waiting in
+            // transit.
+            long elapsed = 0;
+            int previous = 0;
+            for (var order : orders) {
+                long leg = matrix.seconds()[previous][order.point()];
+                if (leg < 0) return null;
+                elapsed += leg + 90;
+                depart = Math.max(depart, order.earliest() - elapsed);
+                previous = order.point();
+            }
             long eta = depart;
             int current = 0;
             var stops = new ArrayList<Stop>();
@@ -225,7 +263,7 @@ public class TripOptimizer {
                 long metres = matrix.metres()[current][order.point()];
                 if (travel < 0 || metres < 0) return null;
                 eta += travel + 90;
-                if (eta > order.deadline()) return null;
+                if (eta < order.earliest() || eta > order.deadline()) return null;
                 customerWait += (eta - order.ready()) / 60.0;
                 stops.add(new Stop(order.id(), eta));
                 distance += metres;

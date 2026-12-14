@@ -27,7 +27,7 @@ type Msg91Window = Window & {initSendOTP?: (configuration: {
 
 export type PhoneVerificationAction = {start: () => void; available: boolean};
 
-export type CustomerSession = {authenticated: boolean; phone?: string; name?: string};
+export type CustomerSession = {authenticated: boolean; phone?: string; name?: string; checkoutScope?: string};
 
 let widgetLoad:Promise<Msg91Window>|null=null;
 async function loadWidget(): Promise<Msg91Window> {

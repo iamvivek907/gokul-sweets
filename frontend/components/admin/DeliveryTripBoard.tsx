@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
@@ -18,6 +18,7 @@ export default function DeliveryTripBoard({path,authorization,canDispatch}:{path
     const [proposal,setProposal]=useState<Proposal|null>(null);
     const [message,setMessage]=useState("");
     const [busy,setBusy]=useState(false);
+    const [rescueTrip,setRescueTrip]=useState<string|null>(null);
     const scope=useRef<AbortController|null>(null);
     const endpoint=path+"/trips";
 
@@ -57,6 +58,18 @@ export default function DeliveryTripBoard({path,authorization,canDispatch}:{path
         }catch(error){if(!c.signal.aborted)setMessage(error instanceof Error?error.message:"Could not update trips.");}
         finally{if(!c.signal.aborted)setBusy(false);}
     }
+    async function rescue(e:FormEvent<HTMLFormElement>,trip:Trip){
+        e.preventDefault();const c=scope.current;if(!c||c.signal.aborted||busy)return;
+        const data=new FormData(e.currentTarget);
+        const arrivalMinutes=trip.stops.filter(s=>s.state==="OUT_FOR_DELIVERY").map(s=>Number(data.get("eta-"+s.orderId)));
+        setBusy(true);setMessage("");
+        try{
+            const result=await adminFetch(endpoint+"/"+trip.id+"/rescue",authorization,{method:"POST",headers:{"Content-Type":"application/json"},signal:c.signal,body:JSON.stringify({replacementRiderId:Number(data.get("rider")),handoverConfirmed:data.get("handover")==="on",reason:String(data.get("reason")),originalCompensation:Number(data.get("original")),replacementCompensation:Number(data.get("replacement")),arrivalMinutes})});
+            if(!result.ok)throw new Error("Rescue was not confirmed. Check rider availability, permissions and remaining stops.");
+            if(!c.signal.aborted){setRescueTrip(null);setMessage("Package custody transferred. Replacement rider can confirm remaining deliveries.");}
+        }catch(error){if(!c.signal.aborted)setMessage(error instanceof Error?error.message:"Could not confirm rescue.");}
+        finally{if(!c.signal.aborted)setBusy(false);}
+    }
     if(trips===null)return null;
     return <section className="space-y-4 rounded-2xl border border-[#e8ded6] bg-[#fffaf5] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -73,7 +86,7 @@ export default function DeliveryTripBoard({path,authorization,canDispatch}:{path
                 <ol className="mt-2 list-decimal pl-5 text-sm">{trip.stops.map(stop=><li key={stop.orderId}>Order #{stop.orderId} · {ist(stop.eta)}</li>)}</ol>
             </div>)}
             {proposal.plan.unserved.length>0&&<p className="mt-3 text-sm font-medium text-[#7a1625]">{proposal.plan.unserved.length} orders need another rider or a later plan.</p>}
-            {proposal.attention?.length>0&&<p role="alert" className="mt-3 text-sm font-medium text-[#7a1625]">Orders need supervisor recovery (overdue, holding limit, or missing pin): {proposal.attention.map(id=>"#"+id).join(", ")}. Use the dispatch desk to resolve safely.</p>}
+            {proposal.attention?.length>0&&<p role="alert" className="mt-3 text-sm font-medium text-[#7a1625]">Orders need attention (overdue, holding limit, missing pin, or currently infeasible): {proposal.attention.map(id=>"#"+id).join(", ")}. Use the dispatch desk to resolve safely.</p>}
             {proposal.deferred.length>0&&<p className="text-sm">{proposal.deferred.length} orders have a short batching wait.</p>}
             {proposal.revisionPossible&&<p className="mt-2 text-sm">Accepted uncollected trips may be expanded if a safe revised offer is available; the rider must accept again.</p>}
             {!proposal.canOffer&&<p role="status" className="mt-3 text-sm">Road routing must be configured before automatically offering these trips.</p>}
@@ -83,13 +96,24 @@ export default function DeliveryTripBoard({path,authorization,canDispatch}:{path
         <div className="grid gap-3 lg:grid-cols-2">{trips.map(trip=><article key={trip.id} className="rounded-xl border border-[#e8ded6] bg-white p-4 shadow-sm">
             <div className="flex items-start justify-between gap-2"><div><h3 className="font-bold">{trip.rider} · {trip.stops.length} stops</h3><p className="text-sm text-stone-700">{(trip.metres/1000).toFixed(1)} km · {money(trip.payout)} est. payout</p></div><span className="rounded-full bg-[#f7ecdc] px-3 py-1 text-sm font-semibold capitalize text-[#7a1625]">{label(trip.state)}</span></div>
             <p className="mt-3 text-sm">Pickup {ist(trip.departure)} · Return {ist(trip.returnAt)} IST</p>
-            {trip.revisionOf&&<p className="text-sm font-semibold">Revised trip · rider reconfirmation required</p>}
+            {trip.revisionOf&&<p className="text-sm font-semibold">Revised trip · original remains assigned until rider accepts</p>}
             {trip.state==="OFFERED"&&<p className="text-sm">Response by {ist(trip.expiresAt)}</p>}
             <ol className="my-3 space-y-2">{trip.stops.map(stop=><li key={stop.orderId} className="flex gap-3 rounded-lg bg-stone-50 p-3">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#7a1625] font-bold text-white">{stop.sequence}</span>
                 <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)} · ETA {ist(stop.eta)}</p></div>
             </li>)}</ol>
             {canDispatch&&["OFFERED","ACCEPTED"].includes(trip.state)&&<button disabled={busy} onClick={()=>void action("cancel",trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Release trip</button>}
+            {canDispatch&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>
+            {rescueTrip===trip.id&&<form onSubmit={e=>void rescue(e,trip)} className="space-y-3 rounded-xl border border-stone-200 p-3 text-sm">
+                <p className="font-semibold">Transfer undelivered packages only after actual handover.</p>
+                <label className="block">Replacement rider ID<input required name="rider" type="number" min="1" className="mt-1 w-full rounded-lg border p-2"/></label>
+                <label className="block">Incident reason<input required name="reason" maxLength={240} className="mt-1 w-full rounded-lg border p-2"/></label>
+                {trip.stops.filter(s=>s.state==="OUT_FOR_DELIVERY").map(s=><label key={s.orderId} className="block">Order {s.orderNumber} · arrival in minutes<input required name={"eta-"+s.orderId} type="number" min="1" max="180" className="mt-1 w-full rounded-lg border p-2"/></label>)}
+                <label className="block">Original rider compensation (₹)<input required name="original" type="number" min="0" step=".01" className="mt-1 w-full rounded-lg border p-2"/></label>
+                <label className="block">Replacement rider compensation (₹)<input required name="replacement" type="number" min="0" step=".01" className="mt-1 w-full rounded-lg border p-2"/></label>
+                <label className="flex items-start gap-2"><input required name="handover" type="checkbox"/>I verified physical handover of all remaining packages and agreed compensation with both riders.</label>
+                <button disabled={busy} type="submit" className="min-h-11 w-full rounded-xl bg-[#7a1625] text-white font-semibold">Confirm rescue transfer</button>
+            </form>}</>}
             {canDispatch&&trip.state==="ACCEPTED"&&<button disabled={busy||trip.stops.some(stop=>stop.state!=="READY_FOR_DELIVERY")} onClick={()=>void action("dispatch",trip.id)} className="min-h-12 w-full rounded-xl bg-[#7a1625] font-semibold text-white disabled:opacity-50">Confirm all pickups</button>}
         </article>)}</div>
     </section>;

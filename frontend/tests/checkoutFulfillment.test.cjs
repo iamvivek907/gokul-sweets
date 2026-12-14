@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 function checkout() {
-    let pending = null, delivery = null;
+    let pending = null, delivery = null, generation="a";
     const storage = new Map();
     const exports = {};
     vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/checkoutFulfillment.ts", "utf8"), {
@@ -15,9 +15,10 @@ function checkout() {
         require: name => name.includes("deliveryCheckoutAttempt")
             ? {readDeliveryCheckoutAttempt: () => delivery}
             : {getPendingOrderSnapshot: () => pending, parsePendingOrder: value => value},
-        sessionStorage: {getItem: key => storage.get(key) ?? null}
+        localStorage:{getItem:()=>generation},
+        sessionStorage: {getItem: key => storage.get(key) ?? null,removeItem:key=>storage.delete(key)}
     });
-    return {api: exports, storage, pending: value => pending = value, delivery: value => delivery = value};
+    return {api: exports, storage, pending: value => pending = value, delivery: value => delivery = value,generation:value=>generation=value};
 }
 
 test("fulfilment changes preserve the unresolved reservation and payment", () => {
@@ -41,4 +42,14 @@ test("unusable saved attempt cannot create a recovery draft", () => {
     const {api, storage} = checkout();
     storage.set(api.mobilePickupAttemptKey, "invalid");
     assert.equal(api.readPickupAttempt(), null);
+});
+
+test("account change clears an old tab draft without blocking the new customer",()=>{
+ const f=checkout();
+ f.storage.set(f.api.mobilePickupAttemptKey,JSON.stringify({key:"a",request:{branchId:1},expected:250,identityGeneration:"a"}));
+ assert.equal(f.api.readPickupAttempt().key,"a");
+ f.generation("b");
+ assert.equal(f.api.readPickupAttempt(),null);
+ assert.equal(f.api.checkoutConflict("delivery"),null);
+ assert.equal(f.storage.has(f.api.mobilePickupAttemptKey),false);
 });
