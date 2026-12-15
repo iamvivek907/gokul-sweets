@@ -270,7 +270,9 @@ public class Order {
     protected void onCreate() {
         final long __gokulMethodStartedNanos = MethodTiming.start(Order.class, "onCreate()");
         try {
-            LocalDateTime now = ApplicationClock.legacyTimestampNow();
+            LocalDateTime now =
+                    ApplicationClock.legacyTimestampNow()
+                            .truncatedTo(java.time.temporal.ChronoUnit.MICROS);
             createdAt = now;
             updatedAt = now;
         } finally {
@@ -283,7 +285,15 @@ public class Order {
     protected void onUpdate() {
         final long __gokulMethodStartedNanos = MethodTiming.start(Order.class, "onUpdate()");
         try {
-            updatedAt = ApplicationClock.legacyTimestampNow();
+            LocalDateTime now =
+                    ApplicationClock.legacyTimestampNow()
+                            .truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+            updatedAt =
+                    updatedAt != null && !now.isAfter(updatedAt)
+                            ? updatedAt
+                                    .plusNanos(1000)
+                                    .truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+                            : now;
         } finally {
             MethodTiming.finish(__gokulMethodStartedNanos, Order.class, "onUpdate()");
         }

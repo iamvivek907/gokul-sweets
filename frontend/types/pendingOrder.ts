@@ -17,4 +17,6 @@ export interface PendingOrderSession {
     createdAt: string;
 
     cartFingerprint: string;
+    cartRevision?: string;
+    reviewedRevision?: string;
 }

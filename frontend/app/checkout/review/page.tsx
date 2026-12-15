@@ -15,7 +15,7 @@ import LinkFeedback from "@/components/common/LinkFeedback";
 import {usePickupClock} from "@/hooks/usePickupClock";
 import {pickupIsFresh} from "@/lib/pickupFreshness";
 import CheckoutAdjustmentDialog from "@/components/checkout/CheckoutAdjustmentDialog";
-import {getCartSnapshot,parseCart,saveCart} from "@/lib/cartStorage";
+import {getCartSnapshot,getCartRevision,ensureCartRevision,parseCart,saveCart} from "@/lib/cartStorage";
 import {savePickupSlot} from "@/lib/checkoutStorage";
 import CheckoutPaymentNotice from "@/components/checkout/CheckoutPaymentNotice";
 import CheckoutMobileAction from "@/components/checkout/CheckoutMobileAction";
@@ -802,7 +802,7 @@ export default function ReviewPage() {
         const reservationSnapshot=getPendingOrderSnapshot();
         const reserved = parsePendingOrder(reservationSnapshot);
         try {
-            const applied = await applyBestRebate(orderNumber);
+            const applied = await applyBestRebate(orderNumber,undefined,reserved?.reviewedRevision);
             if(checkoutIdentityGeneration()!==generation)return;
             const pending = parsePendingOrder(getPendingOrderSnapshot());
             if (pending?.orderNumber !== orderNumber || pending.cartFingerprint !== reserved?.cartFingerprint ||
@@ -811,7 +811,7 @@ export default function ReviewPage() {
                 setOrderError("Your cart or pickup changed in another tab. Review it before payment.");
                 return;
             }
-            savePendingOrder({...pending, totalAmount: applied.totalAmount},generation);
+            savePendingOrder({...pending, totalAmount: applied.totalAmount,reviewedRevision:applied.updatedAt??pending.reviewedRevision},generation);
             window.dispatchEvent(new Event("gokul-navigation-start"));
             router.push(`/checkout/payment/${encodeURIComponent(orderNumber)}`);
         } catch (error) {
@@ -846,8 +846,8 @@ export default function ReviewPage() {
                 savePendingOrder({orderId: result.id, orderNumber: result.orderNumber,
                     orderStatus: result.orderStatus, branchId: result.branchId, pickupSlotId: result.pickupSlotId,
                     totalAmount: result.totalAmount, reservationExpiresAt: result.reservationExpiresAt,
-                    createdAt: result.createdAt, cartFingerprint: createCartFingerprint(parseCart(saved.cart).items),
-                    offerRecheckRequired: true, priceReviewRequired: true},generation);
+                    createdAt: result.createdAt, cartFingerprint: createCartFingerprint(parseCart(saved.cart).items),cartRevision:getCartRevision(saved.cart),reviewedRevision:result.updatedAt,
+                    offerRecheckRequired: true, priceReviewRequired: true,...(result.updatedAt?{reservationRecheckRequired:true}:{})},generation);
                 if(!isPendingOrderCurrent(generation,result.orderNumber,true))return;
                 router.push(`/checkout/payment/${encodeURIComponent(result.orderNumber)}`);
             } else {
@@ -1003,7 +1003,7 @@ setPickupRecovery(false);
 
 const generation=checkoutIdentityGeneration();
 const identityCurrent=()=>checkoutIdentityGeneration()===generation;
-const cartAtStart=getCartSnapshot(), pickupAtStart=getPickupSlotSnapshot(), branchAtStart=getStoredBranchSnapshot();
+const cartAtStart=ensureCartRevision(), pickupAtStart=getPickupSlotSnapshot(), branchAtStart=getStoredBranchSnapshot();
 let reservationAtStart=getPendingOrderSnapshot();
 let expectedUpdatedAt:string|undefined;
 const checkoutUnchanged=()=>identityCurrent() && cartAtStart===getCartSnapshot() && pickupAtStart===getPickupSlotSnapshot()
@@ -1185,6 +1185,8 @@ try {
                         createdAt:
                             response.createdAt,
 
+                        cartRevision:getCartRevision(cartAtStart),
+                        reviewedRevision:response.updatedAt,
                         cartFingerprint:
                             createCartFingerprint(
                                 items
@@ -1296,16 +1298,16 @@ try {
                     createdAt:
                         response.createdAt,
 
-                    cartFingerprint:
-                        createCartFingerprint(
-                            items
-                        )
+                    cartFingerprint:createCartFingerprint(parseCart(draft.cart).items),
+                    cartRevision:getCartRevision(draft.cart),
+                    reviewedRevision:response.updatedAt
                 },generation);
                 if(!isPendingOrderCurrent(generation,response.orderNumber,true))return;
                 if(submittedKey) await releaseCheckout(submittedKey);
                 if(!isPendingOrderCurrent(generation,response.orderNumber,true))return;
                 sessionStorage.removeItem(mobilePickupAttemptKey);
                 if(idempotencyKeyRef.current===submittedKey)idempotencyKeyRef.current = null;
+                if(draft.cart!==getCartSnapshot()||draft.pickup!==getPickupSlotSnapshot()||draft.branch!==getStoredBranchSnapshot()){markReservationRecheck(generation,response.orderNumber);setOrderError("Your checkout changed. Review the reservation before payment.");return;}
                 await openPaymentWithBestOffer(response.orderNumber,generation);
                 return;
             }
@@ -2673,7 +2675,7 @@ try {
                     const generation=checkoutIdentityGeneration();
                     const customer=parseCustomerDetails(getCustomerSnapshot());
                     if(!customer)throw new Error("Check your contact details first.");
-                    const cartSnapshot=getCartSnapshot(),pickupSnapshot=getPickupSlotSnapshot(),reservationSnapshot=getPendingOrderSnapshot(),branchSnapshot=getStoredBranchSnapshot();
+                    const cartSnapshot=ensureCartRevision(),pickupSnapshot=getPickupSlotSnapshot(),reservationSnapshot=getPendingOrderSnapshot(),branchSnapshot=getStoredBranchSnapshot();
                     const unchanged=()=>cartSnapshot===getCartSnapshot()&&pickupSnapshot===getPickupSlotSnapshot()&&reservationSnapshot===getPendingOrderSnapshot()&&branchSnapshot===getStoredBranchSnapshot();
                     let expectedUpdatedAt:string|undefined;
                     const storedCart=parseCart(cartSnapshot);
@@ -2701,7 +2703,7 @@ try {
                         throw new CheckoutUpdateUncertainError("Your checkout changed in another window. Your latest cart is saved. Recheck the reservation before payment.");
                     }
                     saveCart(adjustedCart);savePickupSlot(changedPickup);
-                    if(updated&&pendingOrder)savePendingOrder({...pendingOrder,reservationRecheckRequired:false,priceReviewRequired:true,pickupSlotId:updated.pickupSlotId,totalAmount:updated.totalAmount,reservationExpiresAt:updated.reservationExpiresAt,cartFingerprint:createCartFingerprint(adjustedCart.items)},generation);
+                    if(updated&&pendingOrder)savePendingOrder({...pendingOrder,reservationRecheckRequired:false,priceReviewRequired:true,pickupSlotId:updated.pickupSlotId,totalAmount:updated.totalAmount,reservationExpiresAt:updated.reservationExpiresAt,cartFingerprint:createCartFingerprint(adjustedCart.items),cartRevision:getCartRevision(getCartSnapshot()),reviewedRevision:updated.updatedAt},generation);
                     setPriceRevision(value=>value+1);setAcceptedQuote(updated||!quote?null:{key:checkoutQuoteKey(request,number),quote});setInventoryIssue(null);setOrderError(null);
                 }}/> }
                 {!preparedOrderNumber && <CheckoutMobileAction label={priceChecking ? translate("Checking your total…") : submitting ? translate("Checking…") : quoteEnabled && visibleQuote ? translate(storefrontFeatures?.simplifiedCheckout ? "Continue to payment" : "Review & reserve") : translate("Check price & offers")} amount={visibleQuote ? Number(visibleQuote.quote.totalAmount) : undefined} disabled={priceChecking || submitting || addonBusy || pickupRecovery || (accessible && !online)} onContinue={()=>void handlePlaceOrder()} />}

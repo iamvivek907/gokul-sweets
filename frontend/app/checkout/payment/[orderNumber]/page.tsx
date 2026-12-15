@@ -3,7 +3,7 @@ import Link from "next/link";
 import {checkoutIdentityGeneration} from "@/lib/checkoutAccount";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {mergePaymentResponse, refreshKnownPayment} from "@/lib/paymentRecovery";
-import {getCartSnapshot,parseCart} from "@/lib/cartStorage";
+import {getCartSnapshot,getCartRevision,parseCart} from "@/lib/cartStorage";
 
 import BrandLoading from "@/components/common/BrandLoading";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
@@ -49,6 +49,8 @@ import {
 import {
     clearPendingOrder,
     isPendingOrderCurrent,
+    markReservationRecheck,
+    savePendingOrder,
     getPendingOrderSnapshot,
     getServerPendingOrderSnapshot,
     parsePendingOrder,
@@ -445,10 +447,14 @@ export default function PaymentPage() {
 
                 const liveOrder=parsePendingOrder(getPendingOrderSnapshot());
                 const livePayment=parsePendingPayment(getPendingPaymentSnapshot());
-                const fingerprint=liveOrder?.orderNumber===response.orderNumber
-                    ? liveOrder.cartFingerprint
-                    : livePayment?.orderNumber===response.orderNumber && livePayment.paymentId===response.paymentId
-                        ? livePayment.cartFingerprint : "";
+                const matchingPayment=livePayment?.orderNumber===response.orderNumber && livePayment.paymentId===response.paymentId?livePayment:null;
+                // Only transfer ownership from the reviewed reservation when the server
+                // confirms the same pending revision. Historical responses are read-only proof.
+                const matchingOrder=liveOrder?.orderNumber===response.orderNumber
+                    && response.paymentStatus==="PENDING"
+                    && (liveOrder.reviewedRevision===response.reviewedRevision)?liveOrder:null;
+                const proof=matchingPayment??matchingOrder;
+                const fingerprint=proof?.cartFingerprint??"";
                 if(checkoutCurrent(response.paymentId))savePendingPayment({
                     paymentId:
                         response.paymentId,
@@ -486,8 +492,9 @@ export default function PaymentPage() {
                     expiresAt:
                         response.expiresAt,
 
-                    cartFingerprint:
-                        fingerprint
+                    cartFingerprint:fingerprint,
+                    cartRevision:proof?.cartRevision,
+                    reviewedRevision:proof?.reviewedRevision??response.reviewedRevision
                 },accountGeneration.current);
 
 
@@ -758,6 +765,7 @@ export default function PaymentPage() {
                              */
 
                             if(pendingOrder.reservationRecheckRequired){
+                                if(deliveryOrder)throw new Error("Review the confirmed delivery reservation in My Orders before starting another checkout.");
                                 router.replace(`/checkout/offers/${encodeURIComponent(orderNumber)}`);
                                 return null;
                             }
@@ -777,6 +785,7 @@ export default function PaymentPage() {
                              */
 
                             if(pendingOrder.offerRecheckRequired||pendingOrder.priceReviewRequired){
+                                if(deliveryOrder)throw new Error("Review the confirmed delivery reservation in My Orders before payment.");
                                 router.replace(`/checkout/offers/${encodeURIComponent(orderNumber)}`);
                                 return null;
                             }
@@ -912,9 +921,28 @@ export default function PaymentPage() {
                              * Backend default provider controls selection.
                              */
 
-                            return createPayment({
-                                orderNumber
-                            });
+                            if(backendOrder.updatedAt && pendingOrder.reviewedRevision!==backendOrder.updatedAt){
+                                markReservationRecheck(accountGeneration.current,orderNumber);
+                                if(!deliveryOrder)router.replace(`/checkout/offers/${encodeURIComponent(orderNumber)}`);
+                                else throw new Error("Your delivery reservation changed. Review the confirmed order before starting payment.");
+                                return null;
+                            }
+                            if(pendingOrder.cartRevision && pendingOrder.cartRevision!==getCartRevision(getCartSnapshot())){
+                                markReservationRecheck(accountGeneration.current,orderNumber);
+                                throw new Error("Your cart was replaced. Review your reservation before payment.");
+                            }
+                            try{
+                                return await createPayment({orderNumber,expectedUpdatedAt:pendingOrder.reviewedRevision});
+                            }catch(error){
+                                if(accountCurrent() && error instanceof ApiError && error.status===409){
+                                    const latest=await getPaymentForOrder(orderNumber).catch(()=>null);
+                                    if(!accountCurrent())return null;
+                                    if(latest?.payment?.orderNumber===orderNumber)return refreshKnownPayment(latest.payment,paymentPollingV2);
+                                    markReservationRecheck(accountGeneration.current,orderNumber);
+                                    if(!deliveryOrder){router.replace(`/checkout/offers/${encodeURIComponent(orderNumber)}`);return null;}
+                                }
+                                throw error;
+                            }
                         }
                     )();
 
@@ -1334,7 +1362,7 @@ export default function PaymentPage() {
 
         const activeOrder=parsePendingOrder(getPendingOrderSnapshot());
         if (
-            cartChanged || (activeOrder?.orderNumber===orderNumber && activeOrder.reservationRecheckRequired)
+            cartChanged
         ) {
 
             setError(
@@ -1351,7 +1379,24 @@ export default function PaymentPage() {
         let gatewayInvoked = false;
         try {
             const cartBeforeCheck = getCartSnapshot();
-            const checkoutBeforeCheck = getPendingOrderSnapshot();
+            let checkoutBeforeCheck = getPendingOrderSnapshot();
+            if(activeOrder?.orderNumber===orderNumber && activeOrder.reservationRecheckRequired){
+                const frozen=await getCustomerOrder(orderNumber,AbortSignal.timeout(15000));
+                if(!paymentActionCurrent(payment.paymentId)||checkoutBeforeCheck!==getPendingOrderSnapshot()||cartBeforeCheck!==getCartSnapshot())return;
+                const stamp=activeOrder.reviewedRevision;
+                if(!stamp || frozen.updatedAt!==stamp || frozen.paymentStatus!=="PENDING"
+                    || frozen.orderStatus!=="PENDING_PAYMENT" || frozen.pickupSlotId!==activeOrder.pickupSlotId
+                    || Math.abs(Number(frozen.totalAmount)-payment.amount)>0.009
+                    || Math.abs(activeOrder.totalAmount-payment.amount)>0.009
+                    || (activeOrder.cartRevision && activeOrder.cartRevision!==getCartRevision(cartBeforeCheck))){
+                    setError("Review the confirmed order in My Orders before paying. If the reservation differs, cancel this payment and start again.");
+                    return;
+                }
+                // The rejected edit did not change the frozen order. Existing payment
+                // recovery does not reprice a reservation that is no longer mutable.
+                savePendingOrder({...activeOrder,reservationRecheckRequired:false,priceReviewRequired:false},accountGeneration.current);
+                checkoutBeforeCheck=getPendingOrderSnapshot();
+            }
             const current = await refreshKnownPayment(payment, paymentPollingV2, {allowTemporaryFallback: false});
             if(!paymentActionCurrent(payment.paymentId))return;
             applyPaymentResult(current);

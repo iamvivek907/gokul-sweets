@@ -142,7 +142,7 @@ export function saveCart(cart: CartState): string {
 
     cart=reconcileCartMeals(cart);
     if (cart.items.length && cart.branchId !== null) setMenuPickupMode(cart.branchId, false);
-    const snapshot = JSON.stringify(cart);
+    const snapshot = JSON.stringify({...cart,cartRevision:newCartRevision()});
     window.localStorage.setItem(CART_STORAGE_KEY, snapshot);
     window.dispatchEvent(new Event(CART_CHANGE_EVENT));
     return snapshot;
@@ -156,4 +156,28 @@ export function clearStoredCart(): void {
 
     window.localStorage.removeItem(CART_STORAGE_KEY);
     window.dispatchEvent(new Event(CART_CHANGE_EVENT));
+}
+
+/** An opaque cart version distinguishes equal-content baskets and every committed cart mutation. */
+function newCartRevision():string {
+    return globalThis.crypto?.randomUUID?.() ?? `cart-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** Read ownership from the captured raw cart, never infer it from matching contents. */
+export function getCartRevision(snapshot:string):string|undefined {
+    try {
+        const revision=JSON.parse(snapshot)?.cartRevision;
+        return typeof revision==="string" && revision.length>0 ? revision : undefined;
+    }catch{return undefined;}
+}
+
+/** Assign identity to a pre-upgrade cart at a deliberate checkout entry, before snapshots are taken. */
+export function ensureCartRevision():string {
+    const snapshot=getCartSnapshot();
+    if(!snapshot || getCartRevision(snapshot) || typeof window==="undefined")return snapshot;
+    if(!parseCart(snapshot).items.length)return snapshot;
+    const next=JSON.stringify({...JSON.parse(snapshot),cartRevision:newCartRevision()});
+    window.localStorage.setItem(CART_STORAGE_KEY,next);
+    window.dispatchEvent(new Event(CART_CHANGE_EVENT));
+    return next;
 }

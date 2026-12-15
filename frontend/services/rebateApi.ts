@@ -44,8 +44,8 @@ export async function getAvailableRebates(
 }
 
 /** The backend locks the order, preserves stronger selected offers and revalidates eligibility. */
-export async function applyBestRebate(orderNumber: string, signal:AbortSignal=AbortSignal.timeout(10000)): Promise<AppliedRebateResponse> {
-    return mutateRebate(`/api/orders/${encodeURIComponent(orderNumber)}/rebate/best`, {
+export async function applyBestRebate(orderNumber: string, signal:AbortSignal=AbortSignal.timeout(10000), reviewedRevision?:string): Promise<AppliedRebateResponse> {
+    return mutateRebate(`/api/orders/${encodeURIComponent(orderNumber)}/rebate/best${revisionQuery(reviewedRevision)}`, {
         method: "POST", credentials: "include", signal
     });
 }
@@ -74,7 +74,7 @@ export async function applyBestRebate(orderNumber: string, signal:AbortSignal=Ab
 export async function applyRebate(
     orderNumber: string,
     code: string,
-    signal:AbortSignal=AbortSignal.timeout(15000)
+    signal:AbortSignal=AbortSignal.timeout(15000), reviewedRevision?:string
 ): Promise<AppliedRebateResponse> {
 
     const request:
@@ -90,7 +90,7 @@ export async function applyRebate(
     return mutateRebate(
         `/api/orders/${encodeURIComponent(
             orderNumber
-        )}/rebate`,
+        )}/rebate${revisionQuery(reviewedRevision)}`,
         {
             method:
                 "POST",
@@ -119,13 +119,13 @@ export async function applyRebate(
  * amountBeforeRebate as the order total.
  */
 export async function removeRebate(
-    orderNumber: string, signal:AbortSignal=AbortSignal.timeout(15000)
+    orderNumber: string, signal:AbortSignal=AbortSignal.timeout(15000), reviewedRevision?:string
 ): Promise<AppliedRebateResponse> {
 
     return mutateRebate(
         `/api/orders/${encodeURIComponent(
             orderNumber
-        )}/rebate`,
+        )}/rebate${revisionQuery(reviewedRevision)}`,
         {
             method:
                 "DELETE",
@@ -142,3 +142,5 @@ async function mutateRebate(path:string,options:RequestInit):Promise<AppliedReba
   throw error;
  }
 }
+
+function revisionQuery(revision?:string):string{return revision?"?expectedUpdatedAt="+encodeURIComponent(revision):"";}

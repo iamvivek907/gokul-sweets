@@ -19,7 +19,7 @@ function fixture(){
   "@/lib/checkoutStorage":{clearPickupSlot(){}},
   "@/lib/menuPickupMode":{releaseCompletedMenuPickup:()=>false},
   "@/lib/cartFingerprint":{createCartFingerprint:()=> "NEW-CART"},
-  "@/lib/cartStorage":{clearStoredCart:()=>{cleared=true},getCartSnapshot:()=>"",parseCart:()=>({branchId:1,items:[{productId:99}]})},
+  "@/lib/cartStorage":{clearStoredCart:()=>{cleared=true},getCartSnapshot:()=>JSON.stringify({cartRevision:"NEW-INSTANCE"}),getCartRevision:s=>JSON.parse(s).cartRevision,parseCart:()=>({branchId:1,items:[{productId:99}]})},
   "@/lib/pendingOrderStorage":orders,"@/lib/pendingPaymentStorage":payments});
  function mount(){
   const env={...base,...orders,...payments,exports:{},accountCurrent:()=>storage.get("gokul-customer-identity-revision")==="a",accountGeneration:{current:"a"},orderNumber:"A",originalPaymentSnapshot:{current:payments.getPendingPaymentSnapshot()},useCallback:f=>f,initializedPaymentRef:{current:null},setPayment:p=>shown=p};
@@ -51,4 +51,17 @@ test("account switch suppresses stale historical data and storage writes",()=>{
  const f=fixture(),p=f.mount();f.storage.set("gokul-customer-identity-revision","b");
  f.payments.savePendingPayment(f.marker("B",2));const before=f.payments.getPendingPaymentSnapshot();p.persist(f.marker("A",1,"PAID"));
  assert.equal(f.shown,undefined);assert.equal(f.payments.getPendingPaymentSnapshot(),before);assert.equal(p.action(1),false);
+});
+
+test("equal contents from a new cart instance are not cleared by historical payment",()=>{
+ const f=fixture();f.payments.savePendingPayment({...f.marker("A",1,"PAID","NEW-CART"),cartRevision:"OLD-INSTANCE"});
+ f.mount().persist(f.marker("A",1,"PAID","NEW-CART"));
+ assert.equal(f.recovery.reconcilePaidCart("A",{orderNumber:"A",paymentStatus:"PAID",branchId:1,pickupSlotId:20}),false);
+ assert.equal(f.cleared,false);
+});
+test("matching original cart instance can still be cleared",()=>{
+ const f=fixture();f.payments.savePendingPayment({...f.marker("A",1,"PAID","NEW-CART"),cartRevision:"NEW-INSTANCE"});
+ f.mount().persist(f.marker("A",1,"PAID","NEW-CART"));
+ assert.equal(f.recovery.reconcilePaidCart("A",{orderNumber:"A",paymentStatus:"PAID",branchId:1,pickupSlotId:20}),true);
+ assert.equal(f.cleared,true);
 });

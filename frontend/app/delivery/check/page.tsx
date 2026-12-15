@@ -23,7 +23,7 @@ import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
 import {getStoredBranchSnapshot, parseStoredBranch} from "@/lib/branchStorage";
-import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
+import {getCartSnapshot,getCartRevision,ensureCartRevision, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
@@ -507,7 +507,7 @@ export default function DeliveryCheckPage() {
         savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
             branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
             totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint},generation);
+            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint,cartRevision:attempt.cartRevision,reviewedRevision:order.updatedAt},generation);
         if(!isPendingOrderCurrent(generation,order.orderNumber,true))return;
         clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
         void releaseCheckout(attempt.idempotencyKey);
@@ -568,7 +568,8 @@ export default function DeliveryCheckPage() {
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
         const submitted = accepted;
         const branchAtSubmission = parseStoredBranch(getStoredBranchSnapshot())?.id;
-        const cartAtSubmission = parseCart(getCartSnapshot());
+        const cartSnapshot=ensureCartRevision();
+        const cartAtSubmission = parseCart(cartSnapshot);
         if (submitted.draft.quote.branchId !== cartAtSubmission.branchId ||
             (branchAtSubmission && submitted.draft.quote.branchId !== branchAtSubmission) ||
             submitted.fingerprint !== createCartFingerprint(cartAtSubmission.items) ||
@@ -583,6 +584,7 @@ export default function DeliveryCheckPage() {
             return checkoutIdentityGeneration()===browserGeneration && !leftPage.current && revision.current === requestRevision
                 && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
                 && liveCart.branchId === submitted.draft.quote.branchId
+                && getCartSnapshot()===cartSnapshot
                 && createCartFingerprint(liveCart.items) === submitted.fingerprint;
         }
         startCheckoutAction(); setCheckoutMessage("");
@@ -594,7 +596,7 @@ export default function DeliveryCheckPage() {
             const saved = readDeliveryCheckoutAttempt(accountScope)
                 ?? (checkoutAttempt.current?.accountScope === accountScope ? checkoutAttempt.current : null)
                 ?? (recovery?.accountScope === accountScope ? recovery : null);
-            if (saved && saved.draftDigest !== draftDigest) {
+            if (saved && (saved.draftDigest !== draftDigest || (saved.cartRevision && saved.cartRevision!==getCartRevision(cartSnapshot)))) {
                 setRecovery(saved);
                 setCheckoutMessage("Check or release the previous delivery reservation before changing these details.");
                 return;
@@ -608,7 +610,7 @@ export default function DeliveryCheckPage() {
             const conflict = checkoutConflict("delivery");
             if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
-                cartFingerprint: submitted.fingerprint, draftDigest};
+                cartFingerprint: submitted.fingerprint,cartRevision:getCartRevision(cartSnapshot), draftDigest};
             await claimCheckout("delivery",attempt.idempotencyKey,{releaseKey:attempt.releaseKey,proof:attempt.proof,recoverable:true,scope:identity?verifiedCheckoutScope(identity):undefined},stillCurrent);
             if(!stillCurrent())return;
             setRecovery(attempt);

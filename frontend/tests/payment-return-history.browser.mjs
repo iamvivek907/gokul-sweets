@@ -121,8 +121,8 @@ try {
                 const slot={id:laterChoice?9:8,branchId:1,slotDate:laterChoice?'2026-10-11':'2026-10-10',startTime:'18:00:00',endTime:'19:00:00',active:true,remainingCapacity:10};
                 const raw=JSON.stringify({date:slot.slotDate,slot,pickupType:'NORMAL'});
                 localStorage.removeItem('gokul-pending-order');
-                localStorage.setItem('gokul-cart',JSON.stringify({branchId:1,items:[{product:{id:1,name:'Sweet',price:100,available:true,saleMode:'UNIT',categoryName:'Sweet'},quantity:1,weightGrams:null}]}));
-                localStorage.setItem('gokul-pending-payment',JSON.stringify({...payment,cartFingerprint:'1:UNIT:1:-'}));
+                localStorage.setItem('gokul-cart',JSON.stringify({branchId:1,cartRevision:'fixture-owned-cart',items:[{product:{id:1,name:'Sweet',price:100,available:true,saleMode:'UNIT',categoryName:'Sweet'},quantity:1,weightGrams:null}]}));
+                localStorage.setItem('gokul-pending-payment',JSON.stringify({...payment,cartFingerprint:'1:UNIT:1:-',cartRevision:'fixture-owned-cart'}));
                 localStorage.setItem('gokul-selected-pickup-slot',raw);
                 localStorage.setItem('gokul-pickup-intent',JSON.stringify({branchId:1,date:slot.slotDate}));
                 localStorage.setItem('gokul-menu-pickup-mode:v1',JSON.stringify({branchId:1,mode:'fixed',pickup:raw}));

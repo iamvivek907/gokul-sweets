@@ -10,6 +10,7 @@ export interface DeliveryCheckoutAttempt {
     proof: string;
     accountScope: string;
     cartFingerprint: string;
+    cartRevision?: string;
     draftDigest: string;
     identityGeneration?: string;
 }

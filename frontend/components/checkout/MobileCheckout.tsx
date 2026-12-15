@@ -26,7 +26,7 @@ import CustomerIdentityPanel,{type PhoneVerificationAction,type CustomerSession}
 import PickupAddOns from "./PickupAddOns";
 import {verifiedCheckoutContact} from "@/lib/checkoutIdentity";
 import {availabilityItems,checkCartAvailability,type CartAvailability} from "@/services/availabilityApi";
-import {getCartSnapshot,parseCart,saveCart,clearStoredCart} from "@/lib/cartStorage";
+import {getCartSnapshot,getCartRevision,ensureCartRevision,parseCart,saveCart,clearStoredCart} from "@/lib/cartStorage";
 import {getStoredBranchSnapshot} from "@/lib/branchStorage";
 import {getPickupSlotSnapshot,getServerPickupSlotSnapshot,subscribeToPickupSlot,parsePickupSlot,savePickupSlot,saveCustomerDetails} from "@/lib/checkoutStorage";
 import {getPendingOrderSnapshot,getServerPendingOrderSnapshot,subscribeToPendingOrder,parsePendingOrder,savePendingOrder} from "@/lib/pendingOrderStorage";
@@ -236,7 +236,7 @@ export default function MobileCheckout(){
   if(locked.current||addOnBusy||savingsBusy||pending)return;
   const saved=attempt;
   if(!saved&&(!pickupConfirmed||!chosen||!pickupIsFresh(chosen,new Date())||!validAvailability||getPickupSlotSnapshot()!==pickupValue)){setError("Your saved pickup cannot be used for this cart. Choose and confirm a pickup date and time before payment.");return;}
-  const pickupSnapshot=getPickupSlotSnapshot(),cartSnapshot=getCartSnapshot(),branchSnapshot=getStoredBranchSnapshot();
+  const pickupSnapshot=getPickupSlotSnapshot(),cartSnapshot=ensureCartRevision(),branchSnapshot=getStoredBranchSnapshot();
   if(!saved&&!branchReviewed){setError("Confirm the pickup branch before payment. Collect only from the branch shown here.");return;}
   if(!saved&&(!request||!preview||total===null||quoteExpired(preview.quote.expiresAt))){setRevision(v=>v+1);setError("Checking your current price before payment. Please review the refreshed total.");return;}
   locked.current=true;setBusy(true);setError("");
@@ -258,27 +258,34 @@ export default function MobileCheckout(){
    sessionStorage.setItem(ATTEMPT,JSON.stringify({...value,identityGeneration}));setAttempt(value);
    postingOrder=true;const order=await createOrder(value.request,value.key,AbortSignal.timeout(20000));orderCreated=true;createdOrderNumber=order.orderNumber;
    if(!identityCurrent())return;
-   const fingerprint=createCartFingerprint(parseCart(value.cart).items);
-   savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:order.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
+   const fingerprint=createCartFingerprint(parseCart(value.cart).items),cartRevision=getCartRevision(value.cart);
+   savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:order.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint,cartRevision,reviewedRevision:order.updatedAt});
    await releaseCheckout(value.key);if(!identityCurrent())return;sessionStorage.removeItem(ATTEMPT);setAttempt(null);
    localStorage.setItem(`gokul-mobile-checkout:${order.orderNumber}`,"1");
+   if(saved && order.updatedAt && order.orderStatus==="PENDING_PAYMENT"){
+    // An idempotency replay may return a revision changed while the response was lost.
+    // Review/reprice before initiating any payment from the recovered draft.
+    const marker=parsePendingOrder(getPendingOrderSnapshot());
+    if(marker?.orderNumber===order.orderNumber)savePendingOrder({...marker,reservationRecheckRequired:true,priceReviewRequired:true},identityGeneration);
+    router.replace(`/checkout/offers/${encodeURIComponent(order.orderNumber)}`);return;
+   }
    if(order.orderStatus!=="PENDING_PAYMENT") {router.replace(`/orders/${encodeURIComponent(order.orderNumber)}`);return;}
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot())throw new Error("Your checkout changed elsewhere. Review the existing order before payment.");
-   const applied=value.offerCode?await applyRebate(order.orderNumber,value.offerCode):await applyBestRebate(order.orderNumber);
+   const applied=value.offerCode?await applyRebate(order.orderNumber,value.offerCode,undefined,order.updatedAt):await applyBestRebate(order.orderNumber,undefined,order.updatedAt);
    if(!identityCurrent())return;
-   savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:applied.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint});
+   savePendingOrder({orderId:order.id,orderNumber:order.orderNumber,orderStatus:order.orderStatus,branchId:order.branchId,pickupSlotId:order.pickupSlotId,totalAmount:applied.totalAmount,reservationExpiresAt:order.reservationExpiresAt,createdAt:order.createdAt,cartFingerprint:fingerprint,cartRevision,reviewedRevision:applied.updatedAt??order.updatedAt});
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot())throw new Error("Your checkout changed elsewhere. Review the existing order before payment.");
    if(Math.abs(applied.totalAmount-value.expected)>0.009)throw new Error("Your total changed after the final offer check. Review the existing order’s updated total before paying.");
-   const payment=await createPayment({orderNumber:order.orderNumber},AbortSignal.timeout(20000));
+   const payment=await createPayment({orderNumber:order.orderNumber,expectedUpdatedAt:applied.updatedAt??order.updatedAt},AbortSignal.timeout(20000));
    if(!identityCurrent())return;
-   savePendingPayment({...payment,cartFingerprint:fingerprint});
+   savePendingPayment({...payment,cartFingerprint:fingerprint,cartRevision,reviewedRevision:applied.updatedAt??order.updatedAt});
    if(value.cart!==getCartSnapshot()||value.branch!==getStoredBranchSnapshot()||value.pickup!==getPickupSlotSnapshot()||Math.abs(payment.amount-value.expected)>0.009)throw new Error("Review your existing payment’s total and saved items before opening the gateway.");
    if(payment.paymentStatus!=="PENDING"){router.replace(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);return;}
    markPaymentGatewayOpened(payment.orderNumber,payment.paymentId);
    const outcome=await openPaymentCheckout(payment);
    if(!identityCurrent())return;
    if(payment.provider==="PHONEPE"&&payment.paymentUrl){setHandoff(true);return;}
-   if(outcome.kind==="updated")savePendingPayment({...outcome.payment,cartFingerprint:fingerprint});
+   if(outcome.kind==="updated")savePendingPayment({...outcome.payment,cartFingerprint:fingerprint,cartRevision,reviewedRevision:applied.updatedAt??order.updatedAt});
    router.replace(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
   }catch(failure){if(!identityCurrent())return;setError(failure instanceof Error?failure.message:"Payment could not be started. Your cart is saved.");
    if(failure instanceof CheckoutSavingsUncertainError){const reserved=parsePendingOrder(getPendingOrderSnapshot());if(reserved?.orderNumber===createdOrderNumber)savePendingOrder({...reserved,offerRecheckRequired:true,priceReviewRequired:true});}

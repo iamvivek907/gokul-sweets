@@ -113,7 +113,7 @@ for(const changed of [false,true])test(`paid cleanup ${changed?'preserves a newe
  map.set('gokul-selected-pickup-slot',pickup);map.set('gokul-pickup-intent',JSON.stringify({branchId:1,date:today}));
  cart.saveCart({branchId:1,items:changed?[{...items[0],quantity:2}]:items});
  const fingerprint=items=>JSON.stringify(items.map(item=>({id:item.product.id,quantity:item.quantity})));
- const pending={orderNumber:'paid-1',branchId:1,pickupSlotId:8,cartFingerprint:fingerprint(items)};
+ const pending={orderNumber:'paid-1',branchId:1,pickupSlotId:8,cartFingerprint:fingerprint(items),cartRevision:cart.getCartRevision(cart.getCartSnapshot())};
  const recovery=load('lib/paidCartRecovery.ts',path=>{
   if(path.includes('menuPickupMode'))return mode;
   if(path.includes('checkoutStorage'))return checkout;
@@ -136,7 +136,7 @@ test('item picker rejects an expired or replaced pickup, including a different d
  assert.equal(picker.pickerPickupMatches(raw,replacement,now()),false);
  assert.equal(picker.pickerPickupMatches('',replacement,now()),false);
 });
-for(const scenario of ['defer','paid','later-pickup','other-cart','other-checkout','not-paid','wrong-order'])test(`payment-only recovery: ${scenario}`,()=>{
+for(const scenario of ['defer','paid','later-pickup','other-cart','identical-new-cart','legacy-marker','other-checkout','not-paid','wrong-order'])test(`payment-only recovery: ${scenario}`,()=>{
  const {mode,map,cart,checkout,localStorage,window}=storage();
  const items=[{product:{id:1,saleMode:'UNIT',categoryName:'Breakfast'},quantity:1}];
  const fingerprint=items=>JSON.stringify(items.map(item=>({id:item.product.id,quantity:item.quantity})));
@@ -144,7 +144,9 @@ for(const scenario of ['defer','paid','later-pickup','other-cart','other-checkou
  const pickup=scenario==='later-pickup'?later:old;
  map.set('gokul-selected-pickup-slot',pickup);map.set('gokul-pickup-intent',JSON.stringify({branchId:1,date:scenario==='later-pickup'?tomorrow:today}));
  cart.saveCart({branchId:1,items:scenario==='other-cart'?[{...items[0],quantity:2}]:items});
- const payment={orderNumber:'paid-1',cartFingerprint:fingerprint(items)};map.set('payment',JSON.stringify(payment));
+ const payment={orderNumber:'paid-1',cartFingerprint:fingerprint(items),cartRevision:cart.getCartRevision(cart.getCartSnapshot())};if(scenario==='legacy-marker')delete payment.cartRevision;
+ if(scenario==='identical-new-cart'){cart.clearStoredCart();cart.saveCart({branchId:1,items});}
+ map.set('payment',JSON.stringify(payment));
  const recovery=load('lib/paidCartRecovery.ts',path=>{
   if(path.includes('menuPickupMode'))return mode;if(path.includes('checkoutStorage'))return checkout;
   if(path.includes('cartFingerprint'))return {createCartFingerprint:fingerprint};if(path.includes('cartStorage'))return cart;
@@ -155,7 +157,7 @@ for(const scenario of ['defer','paid','later-pickup','other-cart','other-checkou
  const result=recovery.reconcilePaidCart('paid-1',owner);
  if(scenario==='paid'){assert.equal(result,true);assert.equal(cart.parseCart(cart.getCartSnapshot()).items.length,0);assert.equal(map.get('gokul-selected-pickup-slot'),undefined);assert.equal(mode.isSoonestPickup(mode.getMenuPickupModeSnapshot(),1,'',false),true);}
  else if(scenario==='later-pickup'){assert.equal(result,true);assert.equal(map.get('gokul-selected-pickup-slot'),later);assert.equal(JSON.parse(map.get('gokul-pickup-intent')).date,tomorrow);}
- else {assert.equal(result,false);assert.equal(cart.parseCart(cart.getCartSnapshot()).items.length,1);assert.equal(map.get('gokul-selected-pickup-slot'),pickup);if(!['other-cart','other-checkout'].includes(scenario))assert.ok(map.has('payment'),'defer cleanup rather than discard the recovery fingerprint');}
+ else {assert.equal(result,false);assert.equal(cart.parseCart(cart.getCartSnapshot()).items.length,1);assert.equal(map.get('gokul-selected-pickup-slot'),pickup);if(!['other-cart','identical-new-cart','legacy-marker','other-checkout'].includes(scenario))assert.ok(map.has('payment'),'defer cleanup rather than discard the recovery fingerprint');}
 });
 
 test('a deleted confirmed slot can recover from its recognizable old fixed-mode snapshot',()=>{

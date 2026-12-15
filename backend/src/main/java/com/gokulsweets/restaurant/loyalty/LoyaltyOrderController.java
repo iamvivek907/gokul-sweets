@@ -67,13 +67,28 @@ public class LoyaltyOrderController {
                         "select(String,LoyaltyService.Selection,HttpServletRequest)");
         try {
             access.requireOrder(orderNumber, request);
+            String revision = request.getParameter("expectedUpdatedAt");
+            java.time.LocalDateTime expected = null;
+            if (revision != null) {
+                try {
+                    expected = java.time.LocalDateTime.parse(revision);
+                } catch (java.time.format.DateTimeParseException invalid) {
+                    throw new IllegalArgumentException("Invalid checkout revision.");
+                }
+            }
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
                     .body(
-                            checkout.select(
-                                    orderNumber,
-                                    selection.rewardCode(),
-                                    selection.policyVersion()));
+                            expected == null
+                                    ? checkout.select(
+                                            orderNumber,
+                                            selection.rewardCode(),
+                                            selection.policyVersion())
+                                    : checkout.selectReviewed(
+                                            orderNumber,
+                                            selection.rewardCode(),
+                                            selection.policyVersion(),
+                                            expected));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

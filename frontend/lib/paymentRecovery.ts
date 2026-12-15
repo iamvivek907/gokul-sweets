@@ -17,6 +17,7 @@ export function mergePaymentResponse(
     if (existing?.paymentId !== refreshed.paymentId || existing.provider !== refreshed.provider || existing.orderNumber !== refreshed.orderNumber) return refreshed;
     return {
         ...refreshed,
+        ...((refreshed.reviewedRevision??existing?.reviewedRevision)?{reviewedRevision:refreshed.reviewedRevision??existing?.reviewedRevision}:{}),
 
         providerPaymentId:
             refreshed.providerPaymentId

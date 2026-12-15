@@ -12,6 +12,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+
 /** Coordinates loyalty checkout operations. */
 @Service
 @RequiredArgsConstructor
@@ -62,6 +64,29 @@ public class LoyaltyCheckoutService {
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, LoyaltyCheckoutService.class, "read(String)");
+        }
+    }
+
+    /** Validates the reviewed order before reserving or releasing reward coins. */
+    @Transactional
+    public Checkout selectReviewed(
+            String number, String code, String policyVersion, LocalDateTime revision) {
+        final long started =
+                MethodTiming.start(
+                        LoyaltyCheckoutService.class,
+                        "selectReviewed(String,String,String,LocalDateTime)");
+        try {
+            var order = orders.findForUpdate(number).orElseThrow();
+            if (revision != null && !revision.equals(order.getUpdatedAt()))
+                throw new IllegalStateException(
+                        "Your reservation changed. Review the current order before changing"
+                                + " rewards.");
+            return select(number, code, policyVersion);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    LoyaltyCheckoutService.class,
+                    "selectReviewed(String,String,String,LocalDateTime)");
         }
     }
 

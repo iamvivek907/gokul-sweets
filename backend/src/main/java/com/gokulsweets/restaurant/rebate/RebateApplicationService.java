@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDateTime;
 
 /** Coordinates rebate application operations. */
 @Service
@@ -35,6 +36,34 @@ public class RebateApplicationService {
     // =========================================================
     // APPLY
     // =========================================================
+    /** Validates the revision under the order lock before applying any savings mutation. */
+    @Transactional
+    public AppliedRebateResponse mutateReviewed(
+            String number, ApplyRebateRequest request, boolean remove, LocalDateTime revision) {
+        final long started =
+                MethodTiming.start(
+                        RebateApplicationService.class,
+                        "mutateReviewed(String,ApplyRebateRequest,boolean,LocalDateTime)");
+        try {
+            var order =
+                    orderRepository
+                            .findForUpdate(number)
+                            .orElseThrow(
+                                    () -> new IllegalArgumentException("Order does not exist."));
+            if (revision != null && !revision.equals(order.getUpdatedAt()))
+                throw new IllegalStateException(
+                        "Your reservation changed. Review the current order before changing"
+                                + " offers.");
+            if (remove) return remove(number);
+            return request == null ? applyBest(number) : apply(number, request);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    RebateApplicationService.class,
+                    "mutateReviewed(String,ApplyRebateRequest,boolean,LocalDateTime)");
+        }
+    }
+
     /**
      * Automatic selection is atomic with payment creation and never replaces a stronger selected
      * offer.
@@ -66,7 +95,8 @@ public class RebateApplicationService {
                         currentTotal,
                         order.getPaymentFee(),
                         order.getPaymentFeeTax(),
-                        order.getPaymentFeeRate());
+                        order.getPaymentFeeRate(),
+                        order.getUpdatedAt());
             if (order.getRebateCode() == null || order.getRebate() == null)
                 order.setRebateManualSelection(false);
             var best =
@@ -81,6 +111,7 @@ public class RebateApplicationService {
                                     java.util.Comparator.comparing(
                                             AvailableRebateResponse::payableAfterRebate));
             if (best.isEmpty()) {
+                orderRepository.saveAndFlush(order);
                 return new AppliedRebateResponse(
                         orderNumber,
                         order.getRebateCode(),
@@ -90,7 +121,8 @@ public class RebateApplicationService {
                         currentTotal,
                         order.getPaymentFee(),
                         order.getPaymentFeeTax(),
-                        order.getPaymentFeeRate());
+                        order.getPaymentFeeRate(),
+                        order.getUpdatedAt());
             }
             var applied =
                     applySnapshot(orderNumber, new ApplyRebateRequest(best.get().code()), false);
@@ -208,7 +240,7 @@ public class RebateApplicationService {
             order.setRebateDiscountAmount(rebateAmount);
             order.setTotalAmount(newTotal);
             com.gokulsweets.restaurant.order.service.PaymentFeePricing.reprice(order);
-            orderRepository.save(order);
+            orderRepository.saveAndFlush(order);
             log.info(
                     "Rebate applied to order: orderNumber={}, rebateId={}, code={},"
                             + " rebateAmount={}, newTotal={}",
@@ -226,7 +258,8 @@ public class RebateApplicationService {
                     order.getTotalAmount(),
                     order.getPaymentFee(),
                     order.getPaymentFeeTax(),
-                    order.getPaymentFeeRate());
+                    order.getPaymentFeeRate(),
+                    order.getUpdatedAt());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -268,6 +301,7 @@ public class RebateApplicationService {
                 order.setRebateDiscountAmount(BigDecimal.ZERO);
                 order.setTotalAmount(amountBeforeRebate);
                 com.gokulsweets.restaurant.order.service.PaymentFeePricing.reprice(order);
+                orderRepository.saveAndFlush(order);
                 return new AppliedRebateResponse(
                         order.getOrderNumber(),
                         null,
@@ -277,7 +311,8 @@ public class RebateApplicationService {
                         order.getTotalAmount(),
                         order.getPaymentFee(),
                         order.getPaymentFeeTax(),
-                        order.getPaymentFeeRate());
+                        order.getPaymentFeeRate(),
+                        order.getUpdatedAt());
             }
             String oldCode = order.getRebateCode();
             order.setRebate(null);
@@ -285,7 +320,7 @@ public class RebateApplicationService {
             order.setRebateDiscountAmount(BigDecimal.ZERO);
             order.setTotalAmount(amountBeforeRebate);
             com.gokulsweets.restaurant.order.service.PaymentFeePricing.reprice(order);
-            orderRepository.save(order);
+            orderRepository.saveAndFlush(order);
             log.info(
                     "Rebate removed from order: orderNumber={}, rebateCode={}, restoredTotal={}",
                     order.getOrderNumber(),
@@ -300,7 +335,8 @@ public class RebateApplicationService {
                     order.getTotalAmount(),
                     order.getPaymentFee(),
                     order.getPaymentFeeTax(),
-                    order.getPaymentFeeRate());
+                    order.getPaymentFeeRate(),
+                    order.getUpdatedAt());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, RebateApplicationService.class, "remove(String)");
@@ -441,14 +477,15 @@ public class RebateApplicationService {
             order.setRebateDiscountAmount(BigDecimal.ZERO);
             order.setTotalAmount(amountBeforeRebate);
             com.gokulsweets.restaurant.order.service.PaymentFeePricing.reprice(order);
-            orderRepository.save(order);
+            orderRepository.saveAndFlush(order);
             log.info(
                     "Invalid rebate removed before payment: orderNumber={}, restoredTotal={}",
                     order.getOrderNumber(),
                     order.getTotalAmount(),
                     order.getPaymentFee(),
                     order.getPaymentFeeTax(),
-                    order.getPaymentFeeRate());
+                    order.getPaymentFeeRate(),
+                    order.getUpdatedAt());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

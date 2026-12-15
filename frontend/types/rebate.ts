@@ -75,6 +75,7 @@ export interface ApplyRebateRequest {
  * DELETE /api/orders/{orderNumber}/rebate
  */
 export interface AppliedRebateResponse {
+    updatedAt?: string;
     paymentFee?: number;
     paymentFeeTax?: number;
     paymentFeeRate?: number;

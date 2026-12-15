@@ -55,6 +55,7 @@ export interface CreatedDeliveryOrder {
     reservationExpired?: boolean;
     paymentStatus?: PaymentStatus | null;
     createdAt: string;
+    updatedAt?: string;
 }
 
 export function previewDeliveryPrice(request: DeliveryOrderDraft): Promise<DeliveryAcceptedQuote> {

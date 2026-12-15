@@ -211,6 +211,7 @@ public class OrderService {
                     savedOrder.getOrderStatus(),
                     savedOrder.getTotalAmount(),
                     savedOrder.getReservationExpiresAt());
+            orderRepository.flush();
             return toResponse(savedOrder);
         } finally {
             MethodTiming.finish(
@@ -388,7 +389,13 @@ public class OrderService {
              */
             // Even a same-price dish swap changes checkout ownership. Explicitly dirty the
             // parent timestamp so a child-only change cannot retain the previous revision.
-            order.setUpdatedAt(ApplicationClock.legacyTimestampNow());
+            LocalDateTime revision =
+                    ApplicationClock.legacyTimestampNow()
+                            .truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+            order.setUpdatedAt(
+                    order.getUpdatedAt() != null && !revision.isAfter(order.getUpdatedAt())
+                            ? order.getUpdatedAt().plusNanos(1000)
+                            : revision);
             Order savedOrder = orderRepository.saveAndFlush(order);
             /*
              * Synchronize the whole reservation set atomically.
@@ -420,6 +427,7 @@ public class OrderService {
                     savedOrder.getPriorityCharge(),
                     savedOrder.getTotalAmount(),
                     savedOrder.getReservationExpiresAt());
+            orderRepository.flush();
             return toResponse(savedOrder);
         } finally {
             MethodTiming.finish(

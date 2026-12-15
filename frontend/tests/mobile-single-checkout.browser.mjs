@@ -254,7 +254,9 @@ try{for(const scenario of ['slow-menu-search','stalled-offer','pincode-change','
   await ready();const before=await page.evaluate(()=>localStorage.getItem('gokul-cart'));
   await page.getByRole('button',{name:/^Remove one /}).click();await page.getByRole('button',{name:'Undo',exact:true}).waitFor();
   assert.equal(new URL(page.url()).pathname,'/checkout/mobile');assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-cart')),null);
-  await page.getByRole('button',{name:'Undo',exact:true}).click();await ready();assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-cart')),before);
+  await page.getByRole('button',{name:'Undo',exact:true}).click();await ready();const restored=await page.evaluate(()=>localStorage.getItem('gokul-cart'));
+  const {cartRevision:oldRevision,...oldCart}=JSON.parse(before),{cartRevision:newRevision,...newCart}=JSON.parse(restored);
+  assert.deepEqual(newCart,oldCart);assert.ok(newRevision);assert.notEqual(newRevision,oldRevision,'undo restores contents, not a stale cart ownership token');
   assert.equal(orders.length,0);assert.equal(payments,0);assert.deepEqual(errors,[]);await context.close();console.log(`Final-item minus Undo: ${weighted?'weight':'unit'} passed`);continue;
  }
  if(scenario==='cart-removal'||scenario==='clear-cart'){

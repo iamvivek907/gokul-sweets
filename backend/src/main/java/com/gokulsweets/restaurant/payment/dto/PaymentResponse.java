@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
  * @param paymentUrl the payment url
  * @param checkoutKeyId the checkout key id
  * @param expiresAt the expires at
+ * @param reviewedRevision the frozen order revision while payment is pending
  */
 public record PaymentResponse(
         Long paymentId,
@@ -34,4 +35,35 @@ public record PaymentResponse(
         String paymentSessionId,
         String paymentUrl,
         String checkoutKeyId,
-        LocalDateTime expiresAt) {}
+        LocalDateTime expiresAt,
+        LocalDateTime reviewedRevision) {
+    /** Compatibility constructor for older integrations. */
+    public PaymentResponse(
+            Long paymentId,
+            String orderNumber,
+            PaymentProviderType provider,
+            PaymentStatus paymentStatus,
+            BigDecimal amount,
+            String currency,
+            String providerPaymentId,
+            String providerOrderId,
+            String paymentSessionId,
+            String paymentUrl,
+            String checkoutKeyId,
+            LocalDateTime expiresAt) {
+        this(
+                paymentId,
+                orderNumber,
+                provider,
+                paymentStatus,
+                amount,
+                currency,
+                providerPaymentId,
+                providerOrderId,
+                paymentSessionId,
+                paymentUrl,
+                checkoutKeyId,
+                expiresAt,
+                null);
+    }
+}

@@ -163,6 +163,8 @@ export function parsePendingOrder(
             ...(parsed.offerRecheckRequired===true?{offerRecheckRequired:true}:{}),
             ...(parsed.priceReviewRequired===true?{priceReviewRequired:true}:{}),
             ...(parsed.reservationRecheckRequired===true?{reservationRecheckRequired:true}:{}),
+            ...(typeof parsed.cartRevision==="string"?{cartRevision:parsed.cartRevision}:{}),
+            ...(typeof parsed.reviewedRevision==="string"?{reviewedRevision:parsed.reviewedRevision}:{}),
 
             reservationExpiresAt:
                 parsed.reservationExpiresAt,

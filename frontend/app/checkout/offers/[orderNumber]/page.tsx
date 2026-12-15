@@ -668,7 +668,7 @@ function LegacyOffersPage() {
      */
 
     function updatePendingOrderTotal(
-        totalAmount: number
+        totalAmount: number, reviewedRevision?:string
     ) {
 
         if (
@@ -682,7 +682,8 @@ function LegacyOffersPage() {
         savePendingOrder({
             ...pendingOrder,
 
-            totalAmount
+            totalAmount,
+            reviewedRevision:pendingOrder.reviewedRevision?reviewedRevision??pendingOrder.reviewedRevision:undefined
         });
     }
 
@@ -723,10 +724,7 @@ function LegacyOffersPage() {
         try {
 
             const response =
-                await applyRebate(
-                    orderNumber,
-                    rebate.code
-                );
+                await applyRebate(orderNumber,rebate.code,undefined,pendingOrder?.reviewedRevision);
 
 
             setAppliedRebate(
@@ -735,7 +733,7 @@ function LegacyOffersPage() {
 
 
             updatePendingOrderTotal(
-                response.totalAmount
+                response.totalAmount,response.updatedAt
             );
 
         } catch (exception) {
@@ -794,9 +792,7 @@ function LegacyOffersPage() {
         try {
 
             const response =
-                await removeRebate(
-                    orderNumber
-                );
+                await removeRebate(orderNumber,undefined,pendingOrder?.reviewedRevision);
 
 
             setAppliedRebate(
@@ -805,7 +801,7 @@ function LegacyOffersPage() {
 
 
             updatePendingOrderTotal(
-                response.totalAmount
+                response.totalAmount,response.updatedAt
             );
 
         } catch (exception) {

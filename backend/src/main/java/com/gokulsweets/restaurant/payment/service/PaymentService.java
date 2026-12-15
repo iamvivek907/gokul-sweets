@@ -57,6 +57,24 @@ public class PaymentService {
                 MethodTiming.start(
                         PaymentService.class, "createPendingPayment(String,PaymentProviderType)");
         try {
+            return createPendingPayment(orderNumber, provider, null);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    PaymentService.class,
+                    "createPendingPayment(String,PaymentProviderType)");
+        }
+    }
+
+    /** Freezes a payment only for the reviewed revision, under the same lock as order edits. */
+    @Transactional
+    public Payment createPendingPayment(
+            String orderNumber, PaymentProviderType provider, LocalDateTime expectedUpdatedAt) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        PaymentService.class,
+                        "createPendingPayment(String,PaymentProviderType,LocalDateTime)");
+        try {
             log.info(
                     "Creating payment attempt: orderNumber={}, provider={}", orderNumber, provider);
             /*
@@ -88,6 +106,10 @@ public class PaymentService {
             /*
              * The order must still be awaiting payment.
              */
+            if (expectedUpdatedAt != null && !expectedUpdatedAt.equals(order.getUpdatedAt()))
+                throw new IllegalStateException(
+                        "Your reservation changed before payment. Review the current order and"
+                                + " total.");
             validateOrderForPayment(order);
             /*
              * The checkout reservation itself must still
@@ -210,7 +232,7 @@ public class PaymentService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     PaymentService.class,
-                    "createPendingPayment(String,PaymentProviderType)");
+                    "createPendingPayment(String,PaymentProviderType,LocalDateTime)");
         }
     }
 

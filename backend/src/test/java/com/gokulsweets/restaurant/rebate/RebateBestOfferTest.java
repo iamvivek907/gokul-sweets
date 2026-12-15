@@ -183,4 +183,16 @@ class RebateBestOfferTest {
         assertThat(result.totalAmount()).isEqualByComparingTo("85");
         verify(eligibility, never()).getEligibleRebate(order, "SMALL");
     }
+
+    @Test
+    void reviewedSavingsRejectsACompetingSamePriceRevisionBeforeOfferDiscovery() {
+        var current = order("100");
+        var revision = java.time.LocalDateTime.of(2026, 12, 15, 12, 0, 1);
+        current.setUpdatedAt(revision);
+        assertThatThrownBy(
+                        () -> service.mutateReviewed("TEST", null, false, revision.minusSeconds(1)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("reservation changed");
+        verifyNoInteractions(eligibility, rebates, payments);
+    }
 }

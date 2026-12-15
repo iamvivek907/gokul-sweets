@@ -81,7 +81,9 @@ export function parsePendingPayment(
             paymentUrl: parsed.paymentUrl ?? null,
             checkoutKeyId: parsed.checkoutKeyId ?? null,
             expiresAt: parsed.expiresAt,
-            cartFingerprint: parsed.cartFingerprint
+            cartFingerprint: parsed.cartFingerprint,
+            cartRevision: typeof parsed.cartRevision==="string"?parsed.cartRevision:undefined,
+            reviewedRevision: typeof parsed.reviewedRevision==="string"?parsed.reviewedRevision:undefined
         };
     } catch {
         return null;
