@@ -409,33 +409,33 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                                                     + " trip_id=? AND active",
                                             Long.class,
                                             replacement));
-            var feasible =
-                    inputs.stream()
-                            .filter(
-                                    o ->
-                                            mandatory.contains(o.id())
-                                                    || optimizer.groupFeasible(
-                                                            o,
-                                                            inputs,
-                                                            available,
-                                                            matrix.matrix(),
-                                                            now))
-                            .toList();
-            // Page only when the current horizon cannot fill the bounded optimizer. Rotate back
-            // to earliest deadlines after the last page; never discard committed stops.
+            var selection =
+                    optimizer.selectCandidates(inputs, available, matrix.matrix(), now, mandatory);
+            var plan =
+                    optimizer.optimize(
+                            selection.selected(), available, matrix.matrix(), now, mandatory);
+            // Rotate when a page cannot fill the bounded planner or yields no dispatchable trip.
+            // Never rotate a replacement away from its committed stops.
             if (replacement == null) {
-                if (feasible.size() < 12 && fetched == 60)
+                if ((selection.selected().size() < 12 || plan.trips().isEmpty()) && fetched == 60)
                     candidateOffsets.put(branch, offset + 60);
                 else candidateOffsets.remove(branch);
             }
-            var selected = feasible.stream().limit(12).toList();
             var needsAttention = new ArrayList<>(attention);
             inputs.stream()
-                    .filter(o -> !feasible.contains(o))
+                    .filter(o -> !selection.feasibleIds().contains(o.id()))
                     .map(TripOptimizer.Order::id)
                     .forEach(needsAttention::add);
+            var selectedIds =
+                    selection.selected().stream()
+                            .map(TripOptimizer.Order::id)
+                            .collect(java.util.stream.Collectors.toSet());
+            inputs.stream()
+                    .map(TripOptimizer.Order::id)
+                    .filter(id -> selection.feasibleIds().contains(id) && !selectedIds.contains(id))
+                    .forEach(deferred::add);
             return new Proposal(
-                    optimizer.optimize(selected, available, matrix.matrix(), now, mandatory),
+                    plan,
                     matrix.roadBased(),
                     matrix.canOffer(),
                     List.copyOf(deferred),
@@ -1033,6 +1033,8 @@ WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','R
   AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)
   AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=s.eta
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=GREATEST(t.depart_at,clock_timestamp()))
+  AND (o.order_status='READY_FOR_DELIVERY' OR (clock_timestamp()<=t.depart_at+interval '3 minutes'
+       AND (o.estimated_ready_at IS NULL OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
   AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at>t.depart_at+interval '2 minutes')
   AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
 ON CONFLICT(order_id) DO UPDATE SET rider_id=excluded.rider_id,window_id=excluded.window_id,state='ASSIGNED',trip_id=excluded.trip_id,outcome=NULL,updated_at=CURRENT_TIMESTAMP

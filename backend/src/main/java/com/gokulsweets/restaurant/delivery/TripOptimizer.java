@@ -267,32 +267,171 @@ public class TripOptimizer {
                         TripOptimizer.class,
                         "groupFeasible(Order,List<Order>,List<Rider>,Matrix,long)");
         try {
-            if (feasible(target, riders, matrix, now)) return true;
-            if (!potentiallyFeasible(target, riders, matrix, now)) return false;
-            for (var rider : riders) {
-                if (!rider.eligible().contains(target.id())) continue;
-                for (var a : pool) {
-                    if (a.id() == target.id()
-                            || !rider.eligible().contains(a.id())
-                            || a.units() + target.units() > rider.capacity()) continue;
-                    if (evaluate(List.of(a, target), rider, matrix, now) != null) return true;
-                    for (var b : pool) {
-                        if (b.id() == target.id()
-                                || b.id() == a.id()
-                                || !rider.eligible().contains(b.id())
-                                || a.units() + b.units() + target.units() > rider.capacity())
-                            continue;
-                        if (evaluate(List.of(a, b, target), rider, matrix, now) != null)
-                            return true;
-                    }
-                }
-            }
-            return false;
+            return !witness(target, pool, riders, matrix, now, Set.of(), 3, Set.of(), false)
+                    .isEmpty();
         } finally {
             MethodTiming.finish(
                     started,
                     TripOptimizer.class,
                     "groupFeasible(Order,List<Order>,List<Rider>,Matrix,long)");
+        }
+    }
+
+    /** Bounded exact-planner input and all individually group-feasible orders in the horizon. */
+    public record CandidateSelection(List<Order> selected, Set<Long> feasibleIds) {}
+
+    /**
+     * Retains complete feasible route witnesses rather than independently truncating their stops.
+     * Input is ordered by urgency (committed stops first). Revision witnesses reserve space for all
+     * committed orders together before unrelated candidates can consume the twelve slots.
+     */
+    public CandidateSelection selectCandidates(
+            List<Order> pool, List<Rider> riders, Matrix matrix, long now, Set<Long> mandatory) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "selectCandidates(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
+        try {
+            Set<Long> selected = new LinkedHashSet<>(mandatory);
+            Set<Long> viable = new HashSet<>(mandatory);
+            if (!mandatory.isEmpty() && mandatory.size() < 3) {
+                for (var target : pool) {
+                    var group =
+                            witness(
+                                    target,
+                                    pool,
+                                    riders,
+                                    matrix,
+                                    now,
+                                    selected,
+                                    12 - selected.size(),
+                                    mandatory,
+                                    true);
+                    if (!group.isEmpty()) {
+                        group.forEach(
+                                o -> {
+                                    selected.add(o.id());
+                                    viable.add(o.id());
+                                });
+                        break;
+                    }
+                }
+            }
+            for (var target : pool) {
+                if (viable.contains(target.id())) continue;
+                int remaining = 12 - selected.size();
+                if (remaining > 0) {
+                    // Prefer reusing existing stops, but never discard an entire feasible group
+                    // merely because one of its dependencies sorts later in the deadline queue.
+                    var preferred = new ArrayList<>(pool);
+                    preferred.sort(Comparator.comparing(o -> !selected.contains(o.id())));
+                    var group =
+                            witness(
+                                    target, preferred, riders, matrix, now, selected, remaining,
+                                    Set.of(), false);
+                    if (!group.isEmpty()) {
+                        group.forEach(
+                                o -> {
+                                    selected.add(o.id());
+                                    viable.add(o.id());
+                                });
+                        continue;
+                    }
+                }
+                if (groupFeasible(target, pool, riders, matrix, now)) viable.add(target.id());
+            }
+            return new CandidateSelection(
+                    pool.stream().filter(o -> selected.contains(o.id())).toList(),
+                    Set.copyOf(viable));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "selectCandidates(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
+        }
+    }
+
+    /** Finds a real ordered route ending at target, with room for all of its new stops. */
+    private List<Order> witness(
+            Order target,
+            List<Order> pool,
+            List<Rider> riders,
+            Matrix matrix,
+            long now,
+            Set<Long> selected,
+            int room,
+            Set<Long> required,
+            boolean expansion) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "witness(Order,List<Order>,List<Rider>,Matrix,long,Set<Long>,int,Set<Long>,boolean)");
+        try {
+            var single = List.of(target);
+            if (fits(single, selected, room, required, expansion)
+                    && feasible(target, riders, matrix, now)) return single;
+            if (!potentiallyFeasible(target, riders, matrix, now)) return List.of();
+            // Prefer a two-stop witness over a three-stop witness, independent of rider order.
+            for (int size = 2; size <= 3; size++) {
+                if (size < required.size() || (expansion && size == required.size())) continue;
+                for (var rider : riders) {
+                    if (!rider.eligible().contains(target.id())
+                            || !rider.eligible().containsAll(required)) continue;
+                    for (var a : pool) {
+                        if (a.id() == target.id()
+                                || !rider.eligible().contains(a.id())
+                                || a.units() + target.units() > rider.capacity()) continue;
+                        if (size == 2) {
+                            var pair = List.of(a, target);
+                            if (fits(pair, selected, room, required, expansion)
+                                    && evaluate(pair, rider, matrix, now) != null) return pair;
+                            continue;
+                        }
+                        for (var b : pool) {
+                            if (b.id() == target.id()
+                                    || b.id() == a.id()
+                                    || !rider.eligible().contains(b.id())
+                                    || a.units() + b.units() + target.units() > rider.capacity())
+                                continue;
+                            var triple = List.of(a, b, target);
+                            if (fits(triple, selected, room, required, expansion)
+                                    && evaluate(triple, rider, matrix, now) != null) return triple;
+                        }
+                    }
+                }
+            }
+            return List.of();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "witness(Order,List<Order>,List<Rider>,Matrix,long,Set<Long>,int,Set<Long>,boolean)");
+        }
+    }
+
+    /** Checks shortlist space and mandatory membership before evaluating a route. */
+    private boolean fits(
+            List<Order> group,
+            Set<Long> selected,
+            int room,
+            Set<Long> required,
+            boolean expansion) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class, "fits(List<Order>,Set<Long>,int,Set<Long>,boolean)");
+        try {
+            if (expansion && group.size() <= required.size()) return false;
+            int additions = 0, committed = 0;
+            for (var order : group) {
+                if (!selected.contains(order.id())) additions++;
+                if (required.contains(order.id())) committed++;
+            }
+            return additions <= room && committed == required.size();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "fits(List<Order>,Set<Long>,int,Set<Long>,boolean)");
         }
     }
 

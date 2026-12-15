@@ -180,4 +180,79 @@ class TripOptimizerTest {
                 .extracting(TripOptimizer.Stop::orderId)
                 .containsExactly(2L, 1L);
     }
+
+    @Test
+    void shortlistIncludesLateRankedDependencyRatherThanTwelveImpossibleSingletons() {
+        var pool = new ArrayList<TripOptimizer.Order>();
+        for (long id = 1; id <= 12; id++) {
+            pool.add(new TripOptimizer.Order(id, now, now + 1800, now + 2700, 1200, 1, 1));
+        }
+        pool.add(new TripOptimizer.Order(13, now, now, now + 3000, 1200, 1, 2));
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 600}, {120, 0, 480}, {600, 480, 0}},
+                        new long[][] {{0, 600, 3000}, {600, 0, 2400}, {3000, 2400, 0}});
+        var fleet =
+                List.of(
+                        new TripOptimizer.Rider(
+                                1,
+                                now,
+                                0,
+                                3,
+                                pool.stream()
+                                        .map(TripOptimizer.Order::id)
+                                        .collect(Collectors.toSet()),
+                                0));
+        var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+        assertThat(selection.selected())
+                .hasSize(12)
+                .extracting(TripOptimizer.Order::id)
+                .contains(1L, 13L);
+        assertThat(selection.feasibleIds()).hasSize(13);
+        assertThat(optimizer.optimize(selection.selected(), fleet, matrix, now).trips())
+                .singleElement()
+                .satisfies(
+                        trip ->
+                                assertThat(trip.stops())
+                                        .extracting(TripOptimizer.Stop::orderId)
+                                        .contains(1L, 13L));
+    }
+
+    @Test
+    void revisionReservesLateRankedExpansionWithBothCommittedStops() {
+        var pool = new ArrayList<TripOptimizer.Order>();
+        for (long id = 1; id <= 13; id++) {
+            pool.add(new TripOptimizer.Order(id, now, now + 1800, now + 2700, 1200, 1, 1));
+        }
+        // The only viable rider for the original commitments can serve the last-ranked partner.
+        pool.add(new TripOptimizer.Order(14, now, now, now + 3000, 1200, 1, 2));
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 600}, {120, 0, 480}, {600, 480, 0}},
+                        new long[][] {{0, 600, 3000}, {600, 0, 2400}, {3000, 2400, 0}});
+        var fleet =
+                List.of(
+                        new TripOptimizer.Rider(
+                                1,
+                                now,
+                                0,
+                                3,
+                                pool.stream()
+                                        .map(TripOptimizer.Order::id)
+                                        .collect(Collectors.toSet()),
+                                0));
+        var mandatory = Set.of(1L, 2L);
+        var selection = optimizer.selectCandidates(pool, fleet, matrix, now, mandatory);
+        assertThat(selection.selected())
+                .hasSizeLessThanOrEqualTo(12)
+                .extracting(TripOptimizer.Order::id)
+                .contains(1L, 2L, 14L);
+        assertThat(optimizer.optimize(selection.selected(), fleet, matrix, now, mandatory).trips())
+                .singleElement()
+                .satisfies(
+                        trip ->
+                                assertThat(trip.stops())
+                                        .extracting(TripOptimizer.Stop::orderId)
+                                        .containsExactlyInAnyOrder(1L, 2L, 14L));
+    }
 }

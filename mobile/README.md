@@ -67,7 +67,9 @@ The public GitHub repository is the default APK host. No extra bucket, web-serve
 
 - Each workflow run allocates a monotonic Android versionCode; reruns use the same code. Both APKs must have the same signing certificate, package IDs and version. The publisher compares certificate fingerprints against previous releases and refuses downgraded or conflicting versions.
 - The workflow first stages a draft prerelease, verifies both uploaded assets against the signed APK SHA-256 and size, then publishes. It never marks a DEV release as the repository's latest production release.
-- The website discovers the highest complete published release and validates the two canonical download URLs and matched asset digests. A draft or incomplete release cannot replace a working download. Android apps check the same public catalogue for update availability without transmitting device credentials.
+- The website discovers the highest complete published release and validates the two canonical download URLs and matched asset digests. A draft or incomplete release cannot replace a working download. Transient upstream failures (timeouts, rate limits, invalid responses) retain the last verified
+  catalogue snapshot; a successful withdrawal clears availability. The data cache is isolated
+  by source URL, and an unconfigured or cold catalogue fails closed. Android apps check the same public catalogue for update availability without transmitting device credentials.
 - If an optional existing release-storage mirror is required, configure the dedicated bucket and keys `MOBILE_RELEASE_ACCESS_KEY_ID`, `MOBILE_RELEASE_SECRET_ACCESS_KEY`, `MOBILE_RELEASE_BUCKET`, `MOBILE_RELEASE_ENDPOINT`, `MOBILE_RELEASE_PUBLIC_BASE_URL`. The website defaults to GitHub; the optional environment variable `GOKUL_ANDROID_RELEASE_MANIFEST_URL` selects the dedicated mirror instead.
 - Production website must not serve test APKs; it links to the separate DEV centre. Production Android package/signing and backend separation remain GET-40. Retain secure backups of the permanent signing key: do not create a new key for a routine release or use the temporary CI rehearsal key.
 

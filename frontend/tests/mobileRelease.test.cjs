@@ -38,11 +38,48 @@ test("App Store links must point to an actual app ID on Apple's HTTPS domain",()
  assert.equal(appStoreLink("https://apps.apple.com/in/app/id123?redirect=evil"),null);
  assert.equal(appStoreLink("https://testflight.apple.com/join/Abcd"),null);
 });
-test("catalogue shares the same published build with the website and native clients, but not production",async()=>{
- const e={},env={NEXT_PUBLIC_API_URL:"https://api-dev.gokulsweets.in"};let calls=0,available=[githubRelease(1000001)];
- vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/androidReleaseCatalogue.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:e,require:()=>exportsObject,URL,AbortSignal,process:{env},fetch:async(url,options)=>{calls++;assert.equal(url,exportsObject.GOKUL_ANDROID_RELEASE_API);assert.equal(options.next.revalidate,300);return {ok:true,json:async()=>available};}});
+// Model Next's foreground ISR revalidation: only successful callback results replace a
+// snapshot, and revalidation failure returns the previous value for the same cache key.
+function catalogue(env,fetch){
+ const e={},cache=new Map();
+ const unstable_cache=(callback,key,options)=>{
+  assert.equal(options.revalidate,300);
+  return async(...args)=>{
+   const id=JSON.stringify([key,args]);
+   try{const value=await callback(...args);cache.set(id,value);return value;}
+   catch(error){if(cache.has(id))return cache.get(id);throw error;}
+  };
+ };
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/androidReleaseCatalogue.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:e,require:name=>name==="next/cache"?{unstable_cache}:exportsObject,URL,AbortSignal,process:{env},fetch});
+ return e;
+}
+test("catalogue retains verified snapshots through transient errors and accepts recovery or withdrawal",async()=>{
+ const env={NEXT_PUBLIC_API_URL:"https://api-dev.gokulsweets.in"};let calls=0,available=[githubRelease(1000001)],status=200,networkError=false;
+ const e=catalogue(env,async(url,options)=>{
+  calls++;assert.equal(url,exportsObject.GOKUL_ANDROID_RELEASE_API);assert.equal(options.cache,"no-store");
+  if(networkError)throw Error("network timeout");
+  return {ok:status===200,status,json:async()=>available};
+ });
  assert.equal((await e.latestAndroid()).build,1000001);
+ for(const failure of [429,503,403]){status=failure;assert.equal((await e.latestAndroid()).build,1000001);}
+ status=200;networkError=true;assert.equal((await e.latestAndroid()).build,1000001);
+ networkError=false;available={message:"invalid"};assert.equal((await e.latestAndroid()).build,1000001);
+ available=[null];assert.equal((await e.latestAndroid()).build,1000001);
  available=[githubRelease(1000001),githubRelease(1000002,"d".repeat(40))];
  assert.equal((await e.latestAndroid()).build,1000002);
- env.NEXT_PUBLIC_API_URL="https://api.gokulsweets.in";assert.equal(await e.latestAndroid(),null);assert.equal(calls,2);
+ available=[];assert.equal(await e.latestAndroid(),null);
+ status=503;assert.equal(await e.latestAndroid(),null);
+ env.NEXT_PUBLIC_API_URL="https://api.gokulsweets.in";const previous=calls;assert.equal(await e.latestAndroid(),null);assert.equal(calls,previous);
+});
+test("mirror snapshots are isolated by source, fail closed cold, and survive invalid refreshes",async()=>{
+ const env={NEXT_PUBLIC_API_URL:"https://api-dev.gokulsweets.in",GOKUL_ANDROID_RELEASE_MANIFEST_URL:manifest};
+ let status=503,value=metadata();
+ const e=catalogue(env,async(url,options)=>{assert.equal(options.cache,"no-store");return {ok:status===200,status,json:async()=>value};});
+ assert.equal(await e.latestAndroid(),null);
+ status=200;assert.equal((await e.latestAndroid()).build,4);
+ value={};assert.equal((await e.latestAndroid()).build,4);
+ env.GOKUL_ANDROID_RELEASE_MANIFEST_URL="https://another.example.test/latest.json";assert.equal(await e.latestAndroid(),null);
+ env.GOKUL_ANDROID_RELEASE_MANIFEST_URL=manifest;assert.equal((await e.latestAndroid()).build,4);
+ status=410;assert.equal(await e.latestAndroid(),null);
+ status=503;assert.equal(await e.latestAndroid(),null);
 });

@@ -27,6 +27,11 @@ of up to 12 candidate orders and 20 riders. For each rider/subset it keeps the l
 sequence. A bitmask dynamic program selects mutually exclusive trips, maximizing served orders,
 then earliest service-window priority, then minimizing the planning score. The result is exact
 within the supplied bounded candidates and model. Future orders and actual traffic remain uncertain.
+The larger 60-order scan builds the shortlist using complete feasible route witnesses. A stop
+that needs a preceding delivery keeps that dependency even if it ranks beyond the first 12.
+Replacement planning reserves committed stops and a compatible expansion before other candidates.
+Viable overflow is deferred, not labelled unserviceable; the exact result still applies only to
+the selected twelve, not all sixty.
 A busy rider may receive a future offer when the projected return permits the departure. Live
 location updates recalculate remaining confirmed trip ETAs without changing stop order.
 
@@ -90,7 +95,9 @@ checks the latest deadlines and holding limit, and reserves the additional stops
 pending revision without cancelling the accepted trip. The rider sees a revised-offer label,
 new stop list and estimated payout. Acceptance transfers the reservations atomically;
 original-trip dispatch cancels the pending revision. If a revision fails reservation revalidation the old
-accepted trip remains unchanged. If the rider declines or the revised offer expires,
+accepted trip remains unchanged. Acceptance checks the current preparation estimate and pickup
+grace for each still-preparing stop as well as holding time, rider eligibility and delivery window.
+If the rider declines or the revised offer expires,
 only newly proposed stops return to the queue; original assignments remain accepted. No order
 is considered picked up before explicit acceptance and atomic desk dispatch.
 No changes to a collected trip are made automatically.

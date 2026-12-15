@@ -605,6 +605,135 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    void latePreparationRejectsRevisionWithoutLosingOriginalAssignment() {
+        var fixture = tripFixture(1);
+        long originalOrder = fixture.ids().getFirst();
+        var ready = fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 5 : 15);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready,
+                originalOrder);
+        UUID first = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), first, true);
+
+        long added = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 1);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready.plusMinutes(2),
+                added);
+        UUID revised = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        jdbc.update(
+                """
+UPDATE orders SET estimated_ready_at=(SELECT depart_at AT TIME ZONE 'Asia/Kolkata'
+    + interval '5 minutes' FROM delivery_trips WHERE id=?) WHERE id=?
+""",
+                revised,
+                added);
+
+        // Exercise the real service transaction so the original trip is checked after rollback.
+        org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+        org.springframework.test.context.transaction.TestTransaction.end();
+        try {
+            assertThatThrownBy(() -> deliveryTrips.decide(fixture.token(), revised, true))
+                    .isInstanceOfSatisfying(
+                            org.springframework.web.server.ResponseStatusException.class,
+                            error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT state FROM delivery_trips WHERE id=?",
+                                    String.class,
+                                    first))
+                    .isEqualTo("ACCEPTED");
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT state FROM delivery_trips WHERE id=?",
+                                    String.class,
+                                    revised))
+                    .isEqualTo("OFFERED");
+            assertThat(
+                            jdbc.queryForObject(
+                                    """
+SELECT count(*) FROM delivery_pilot_assignments
+WHERE trip_id=? AND order_id=? AND state='ASSIGNED'
+""",
+                                    Integer.class,
+                                    first,
+                                    originalOrder))
+                    .isEqualTo(1);
+            assertThat(
+                            jdbc.queryForObject(
+                                    """
+SELECT count(*) FROM delivery_trip_stops WHERE trip_id=? AND active
+""",
+                                    Integer.class,
+                                    first))
+                    .isEqualTo(1);
+            assertThat(
+                            jdbc.queryForObject(
+                                    """
+SELECT count(*) FROM delivery_pilot_assignments WHERE order_id=?
+""",
+                                    Integer.class,
+                                    added))
+                    .isZero();
+
+            // A fresh, feasible estimate permits the same pending revision to be accepted.
+            jdbc.update(
+                    "UPDATE orders SET estimated_ready_at=? WHERE id=?",
+                    ready.plusMinutes(2),
+                    added);
+            deliveryTrips.decide(fixture.token(), revised, true);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT state FROM delivery_trips WHERE id=?",
+                                    String.class,
+                                    first))
+                    .isEqualTo("CANCELLED");
+            assertThat(
+                            jdbc.queryForObject(
+                                    """
+SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=? AND state='ASSIGNED'
+""",
+                                    Integer.class,
+                                    revised))
+                    .isEqualTo(2);
+        } finally {
+            transactions.executeWithoutResult(
+                    status -> {
+                        for (UUID trip : List.of(revised, first)) {
+                            jdbc.update("DELETE FROM delivery_trip_events WHERE trip_id=?", trip);
+                            jdbc.update(
+                                    "DELETE FROM delivery_pilot_assignments WHERE trip_id=?", trip);
+                            jdbc.update("DELETE FROM delivery_trip_stops WHERE trip_id=?", trip);
+                            jdbc.update("DELETE FROM delivery_trips WHERE id=?", trip);
+                        }
+                        for (long order : List.of(originalOrder, added)) {
+                            String hold =
+                                    jdbc.queryForObject(
+                                            "SELECT delivery_hold_key FROM orders WHERE id=?",
+                                            String.class,
+                                            order);
+                            jdbc.update("DELETE FROM orders WHERE id=?", order);
+                            jdbc.update("DELETE FROM delivery_rider_holds WHERE hold_key=?", hold);
+                        }
+                        jdbc.update(
+                                "DELETE FROM delivery_rider_availability WHERE rider_id=?",
+                                fixture.rider());
+                        jdbc.update("DELETE FROM rider_devices WHERE rider_id=?", fixture.rider());
+                        jdbc.update(
+                                "DELETE FROM delivery_pilot_riders WHERE id=?", fixture.rider());
+                        jdbc.update(
+                                "DELETE FROM delivery_capacity_windows WHERE id=?",
+                                fixture.window());
+                        jdbc.update(
+                                "DELETE FROM delivery_zones WHERE branch_id=?", fixture.branch());
+                        jdbc.update("DELETE FROM branches WHERE id=?", fixture.branch());
+                    });
+        }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
     void declinedOrExpiredRevisionPreservesOriginalCommitment() {
         var fixture = tripFixture(1);
         long id = fixture.ids().getFirst();
