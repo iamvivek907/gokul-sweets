@@ -605,6 +605,235 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    void successfullyRevisedTripCanImmediatelyExpandAgain() {
+        var fixture = tripFixture(1);
+        long initial = fixture.ids().getFirst();
+        var ready = fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 5 : 15);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready,
+                initial);
+        UUID first = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), first, true);
+        long second = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 1);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready.plusMinutes(1),
+                second);
+        UUID revision = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), revision, true);
+        long third = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 2);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready.plusMinutes(2),
+                third);
+        UUID expanded = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT revision_of FROM delivery_trips WHERE id=?",
+                                UUID.class,
+                                expanded))
+                .isEqualTo(revision);
+        deliveryTrips.decide(fixture.token(), expanded, true);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_pilot_assignments WHERE trip_id=?"
+                                        + " AND state='ASSIGNED'",
+                                Long.class,
+                                expanded))
+                .containsExactlyInAnyOrder(initial, second, third);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trips WHERE branch_id=? AND"
+                                        + " state='ACCEPTED'",
+                                Integer.class,
+                                fixture.branch()))
+                .isEqualTo(1);
+    }
+
+    private record FutureOffer(TripFixture fixture, UUID running, UUID offered) {}
+
+    private FutureOffer futureOffer() {
+        var fixture = tripFixture(1);
+        UUID running = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), running, true);
+        deliveryTrips.lockForDispatch(fixture.branch(), running);
+        long order = fixture.ids().getFirst();
+        pilot.requireAssignment(order, running);
+        jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", order);
+        pilot.recordTransition(order, "DISPATCHED");
+        jdbc.update(
+                "UPDATE delivery_trips SET return_at=clock_timestamp()+interval '5 minutes' WHERE"
+                        + " id=?",
+                running);
+        tripOrder(fixture.branch(), fixture.window(), fixture.local(), 1);
+        UUID offered = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        return new FutureOffer(fixture, running, offered);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void acceptanceRejectsReturnThatSlipsInsidePickupBuffer() {
+        var offer = futureOffer();
+        jdbc.update(
+                """
+UPDATE delivery_trips SET return_at=(SELECT depart_at-interval '119 seconds'
+ FROM delivery_trips WHERE id=?) WHERE id=?
+""",
+                offer.offered(),
+                offer.running());
+        assertThatThrownBy(
+                        () -> deliveryTrips.decide(offer.fixture().token(), offer.offered(), true))
+                .isInstanceOfSatisfying(
+                        org.springframework.web.server.ResponseStatusException.class,
+                        error -> {
+                            assertThat(error.getStatusCode().value()).isEqualTo(409);
+                            assertThat(error.getReason()).contains("Previous trip return");
+                        });
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?",
+                                String.class,
+                                offer.offered()))
+                .isEqualTo("OFFERED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?",
+                                Integer.class,
+                                offer.offered()))
+                .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void delayedRunningTripCannotReplacePreviouslyAcceptedFutureTrip() {
+        var offer = futureOffer();
+        deliveryTrips.decide(offer.fixture().token(), offer.offered(), true);
+        long newOrder =
+                tripOrder(
+                        offer.fixture().branch(),
+                        offer.fixture().window(),
+                        offer.fixture().local(),
+                        2);
+        UUID revision = deliveryTrips.offerBranch(offer.fixture().branch()).getFirst();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT revision_of FROM delivery_trips WHERE id=?",
+                                UUID.class,
+                                revision))
+                .isEqualTo(offer.offered());
+        jdbc.update(
+                """
+UPDATE delivery_trips SET return_at=(SELECT depart_at-interval '119 seconds'
+ FROM delivery_trips WHERE id=?) WHERE id=?
+""",
+                revision,
+                offer.running());
+        assertThatThrownBy(() -> deliveryTrips.decide(offer.fixture().token(), revision, true))
+                .isInstanceOfSatisfying(
+                        org.springframework.web.server.ResponseStatusException.class,
+                        error -> assertThat(error.getReason()).contains("Previous trip return"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?",
+                                String.class,
+                                offer.offered()))
+                .isEqualTo("ACCEPTED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?"
+                                    + " AND state='ASSIGNED'",
+                                Integer.class,
+                                offer.offered()))
+                .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE order_id=?",
+                                Integer.class,
+                                newOrder))
+                .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void acceptanceAndRevalidationShareExactPickupBufferBoundary() {
+        var offer = futureOffer();
+        jdbc.update(
+                """
+UPDATE delivery_trips SET return_at=(SELECT depart_at-interval '120 seconds'
+ FROM delivery_trips WHERE id=?) WHERE id=?
+""",
+                offer.offered(),
+                offer.running());
+        deliveryTrips.decide(offer.fixture().token(), offer.offered(), true);
+        deliveryTrips.release(offer.fixture().branch(), offer.offered(), false);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?",
+                                String.class,
+                                offer.offered()))
+                .isEqualTo("ACCEPTED");
+        jdbc.update(
+                "UPDATE delivery_trips SET return_at=return_at+interval '1 second' WHERE id=?",
+                offer.running());
+        deliveryTrips.release(offer.fixture().branch(), offer.offered(), false);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?",
+                                String.class,
+                                offer.offered()))
+                .isEqualTo("CANCELLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?",
+                                String.class,
+                                offer.running()))
+                .isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void declinedAdditionDoesNotPenalizeExistingCommittedStop() {
+        var fixture = tripFixture(1);
+        long initial = fixture.ids().getFirst();
+        var ready = fixture.local().plusMinutes(fixture.local().getHour() == 23 ? 5 : 15);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready,
+                initial);
+        UUID first = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), first, true);
+        long rejected = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 1);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready.plusMinutes(1),
+                rejected);
+        UUID declined = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), declined, false);
+        long fresh = tripOrder(fixture.branch(), fixture.window(), fixture.local(), 2);
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',estimated_ready_at=? WHERE id=?",
+                ready.plusMinutes(2),
+                fresh);
+        UUID revision = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_trip_stops WHERE trip_id=?",
+                                Long.class,
+                                revision))
+                .containsExactlyInAnyOrder(initial, fresh);
+        deliveryTrips.decide(fixture.token(), revision, true);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_pilot_assignments WHERE trip_id=?"
+                                    + " AND state='ASSIGNED'",
+                                Long.class,
+                                revision))
+                .containsExactlyInAnyOrder(initial, fresh);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
     void latePreparationRejectsRevisionWithoutLosingOriginalAssignment() {
         var fixture = tripFixture(1);
         long originalOrder = fixture.ids().getFirst();
@@ -769,6 +998,7 @@ SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=? AND state='ASSIG
                                 Integer.class,
                                 added))
                 .isZero();
+        assertThat(deliveryTrips.offerBranch(fixture.branch())).isEmpty();
         jdbc.update(
                 "UPDATE delivery_trips SET updated_at=clock_timestamp()-interval '3 minutes' WHERE"
                         + " id=?",
@@ -889,6 +1119,65 @@ VALUES (?,?,?,?,40,30,false) RETURNING id
         assertThat(preview.plan().trips()).hasSize(1);
         assertThat(preview.plan().trips().getFirst().stops())
                 .extracting(com.gokulsweets.restaurant.delivery.TripOptimizer.Stop::orderId)
+                .containsExactly(fixture.ids().getLast());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void repeatedPreviewDoesNotAdvanceDispatchCursorAndEmptyPageDoes() {
+        var fixture = tripFixture(2);
+        long unavailable =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,reserved_count,paused)
+SELECT zone_id,service_date,starts_at,ends_at-interval '5 minutes',100,0,false
+FROM delivery_capacity_windows WHERE id=? RETURNING id
+""",
+                        Long.class,
+                        fixture.window());
+        for (int i = 0; i < 59; i++)
+            tripOrder(fixture.branch(), unavailable, fixture.local(), i + 2);
+        for (int i = 0; i < 3; i++) {
+            var preview = deliveryTrips.preview(fixture.branch());
+            assertThat(preview.plan().trips())
+                    .singleElement()
+                    .satisfies(
+                            trip ->
+                                    assertThat(trip.stops())
+                                            .extracting(
+                                                    com.gokulsweets.restaurant.delivery
+                                                                    .TripOptimizer.Stop
+                                                            ::orderId)
+                                            .containsExactly(fixture.ids().getFirst()));
+        }
+        UUID first = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_trip_stops WHERE trip_id=?",
+                                Long.class,
+                                first))
+                .containsExactly(fixture.ids().getFirst());
+        deliveryTrips.decide(fixture.token(), first, false);
+        // The first page is now full but has no eligible order (59 unavailable + declined).
+        assertThat(deliveryTrips.offerBranch(fixture.branch())).isEmpty();
+        for (int i = 0; i < 2; i++) {
+            assertThat(deliveryTrips.preview(fixture.branch()).plan().trips())
+                    .singleElement()
+                    .satisfies(
+                            trip ->
+                                    assertThat(trip.stops())
+                                            .extracting(
+                                                    com.gokulsweets.restaurant.delivery
+                                                                    .TripOptimizer.Stop
+                                                            ::orderId)
+                                            .containsExactly(fixture.ids().getLast()));
+        }
+        UUID next = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_id FROM delivery_trip_stops WHERE trip_id=?",
+                                Long.class,
+                                next))
                 .containsExactly(fixture.ids().getLast());
     }
 

@@ -255,4 +255,171 @@ class TripOptimizerTest {
                                         .extracting(TripOptimizer.Stop::orderId)
                                         .containsExactlyInAnyOrder(1L, 2L, 14L));
     }
+
+    @Test
+    void fleetShortlistReclaimsUnusedSlotsForThreeAndFiveRiders() {
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120}, {120, 0}}, new long[][] {{0, 600}, {600, 0}});
+        for (int count : List.of(3, 5)) {
+            var pool = new ArrayList<TripOptimizer.Order>();
+            var fleet = new ArrayList<TripOptimizer.Rider>();
+            long id = 1;
+            for (int rider = 1; rider <= count; rider++) {
+                Set<Long> eligible = new HashSet<>();
+                for (int i = 0; i < (rider == 1 ? 12 : 3); i++) {
+                    pool.add(
+                            new TripOptimizer.Order(
+                                    id, now, now, now + (rider == 1 ? 1800 : 1900), 1200, 1, 1));
+                    eligible.add(id++);
+                }
+                fleet.add(new TripOptimizer.Rider(rider, now, 0, 3, eligible, 0));
+            }
+            var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+            assertThat(selection.selected()).hasSizeLessThanOrEqualTo(12);
+            assertThat(selection.feasibleIds()).hasSize(pool.size());
+            assertThat(selection.plan().trips()).hasSize(count);
+            var assigned =
+                    selection.plan().trips().stream()
+                            .flatMap(t -> t.stops().stream())
+                            .map(TripOptimizer.Stop::orderId)
+                            .toList();
+            assertThat(assigned)
+                    .hasSize(Math.min(count * 3, 12))
+                    .doesNotHaveDuplicates()
+                    .contains(1L, 2L, 3L);
+            for (var trip : selection.plan().trips()) {
+                var rider =
+                        fleet.stream()
+                                .filter(r -> r.id() == trip.riderId())
+                                .findFirst()
+                                .orElseThrow();
+                assertThat(trip.stops())
+                        .hasSizeLessThanOrEqualTo(3)
+                        .allMatch(stop -> rider.eligible().contains(stop.orderId()));
+            }
+        }
+    }
+
+    @Test
+    void fleetAugmentationRetainsACompleteLateRankedWitness() {
+        var pool = new ArrayList<TripOptimizer.Order>();
+        for (long id = 1; id <= 12; id++) {
+            pool.add(new TripOptimizer.Order(id, now, now, now + 1500, 1200, 1, 1));
+        }
+        pool.add(new TripOptimizer.Order(13, now, now + 1800, now + 2700, 1200, 1, 1));
+        pool.add(new TripOptimizer.Order(14, now, now, now + 3000, 1200, 1, 2));
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 600}, {120, 0, 480}, {600, 480, 0}},
+                        new long[][] {{0, 600, 3000}, {600, 0, 2400}, {3000, 2400, 0}});
+        var fleet =
+                List.of(
+                        new TripOptimizer.Rider(
+                                1,
+                                now,
+                                0,
+                                3,
+                                LongStream.rangeClosed(1, 12).boxed().collect(Collectors.toSet()),
+                                0),
+                        new TripOptimizer.Rider(2, now, 0, 3, Set.of(13L, 14L), 0));
+        var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+        assertThat(selection.plan().trips()).hasSize(2);
+        assertThat(
+                        selection.plan().trips().stream()
+                                .filter(t -> t.riderId() == 2)
+                                .findFirst()
+                                .orElseThrow()
+                                .stops())
+                .extracting(TripOptimizer.Stop::orderId)
+                .containsExactly(14L, 13L);
+    }
+
+    @Test
+    void alternativeFleetSolveCanExchangeASharedWitnessStop() {
+        var pool = new ArrayList<TripOptimizer.Order>();
+        for (long id = 1; id <= 12; id++) {
+            pool.add(new TripOptimizer.Order(id, now, now, now + 1750, 1200, 1, 2));
+        }
+        pool.add(new TripOptimizer.Order(13, now, now + 1800, now + 2700, 1200, 1, 1));
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 600}, {120, 0, 480}, {600, 480, 0}},
+                        new long[][] {{0, 600, 3000}, {600, 0, 2400}, {3000, 2400, 0}});
+        var fleet =
+                List.of(
+                        new TripOptimizer.Rider(
+                                1,
+                                now,
+                                0,
+                                3,
+                                LongStream.rangeClosed(1, 12).boxed().collect(Collectors.toSet()),
+                                0),
+                        new TripOptimizer.Rider(2, now, 0, 3, Set.of(1L, 13L), 0));
+        // The original exact solve can serve four by splitting the shared stop, but cannot
+        // deliver order 13. The bounded alternative includes its complete route for rider 2.
+        var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+        assertThat(selection.plan().trips()).hasSize(2);
+        assertThat(
+                        selection.plan().trips().stream()
+                                .flatMap(t -> t.stops().stream())
+                                .map(TripOptimizer.Stop::orderId)
+                                .toList())
+                .hasSize(5)
+                .doesNotHaveDuplicates()
+                .contains(1L, 13L);
+    }
+
+    @Test
+    void deterministicFleetPermutationsPreserveAssignmentInvariants() {
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 240}, {120, 0, 120}, {240, 120, 0}},
+                        new long[][] {{0, 600, 1200}, {600, 0, 600}, {1200, 600, 0}});
+        for (int fleetSize : List.of(3, 5)) {
+            for (int seed = 0; seed < 20; seed++) {
+                var random = new Random(seed * 17L + fleetSize);
+                var pool = new ArrayList<TripOptimizer.Order>();
+                var eligibility = new ArrayList<Set<Long>>();
+                for (int r = 0; r < fleetSize; r++) eligibility.add(new HashSet<>());
+                for (long id = 1; id <= 24; id++) {
+                    pool.add(
+                            new TripOptimizer.Order(
+                                    id, now, now, now + 1800 + id, 1200, 1, 1 + random.nextInt(2)));
+                    int preferred = id <= 12 ? 0 : random.nextInt(fleetSize);
+                    eligibility.get(preferred).add(id);
+                    for (int r = 0; r < fleetSize; r++) {
+                        if (random.nextDouble() < 0.1) eligibility.get(r).add(id);
+                    }
+                }
+                var fleet = new ArrayList<TripOptimizer.Rider>();
+                for (int r = 0; r < fleetSize; r++) {
+                    fleet.add(
+                            new TripOptimizer.Rider(
+                                    r + 1, now, 0, 1 + random.nextInt(3), eligibility.get(r), 0));
+                }
+                var baseline = optimizer.optimize(pool.subList(0, 12), fleet, matrix, now);
+                var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+                assertThat(selection.selected()).hasSizeLessThanOrEqualTo(12);
+                assertThat(selection.plan().trips().stream().mapToInt(t -> t.stops().size()).sum())
+                        .as("fleet %s, seed %s", fleetSize, seed)
+                        .isGreaterThanOrEqualTo(
+                                baseline.trips().stream().mapToInt(t -> t.stops().size()).sum());
+                Set<Long> assigned = new HashSet<>(), usedRiders = new HashSet<>();
+                for (var trip : selection.plan().trips()) {
+                    var rider = fleet.get((int) trip.riderId() - 1);
+                    assertThat(usedRiders.add(trip.riderId())).isTrue();
+                    assertThat(trip.stops()).hasSizeLessThanOrEqualTo(rider.capacity());
+                    for (var stop : trip.stops()) {
+                        var order = pool.get((int) stop.orderId() - 1);
+                        assertThat(assigned.add(order.id())).isTrue();
+                        assertThat(rider.eligible()).contains(order.id());
+                        assertThat(stop.eta()).isBetween(order.earliest(), order.deadline());
+                        assertThat(trip.departure() - order.ready())
+                                .isLessThanOrEqualTo(order.holdSeconds());
+                    }
+                }
+            }
+        }
+    }
 }

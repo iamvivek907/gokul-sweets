@@ -57,6 +57,9 @@ public class DeliveryTrips {
             List<Long> attention,
             boolean revisionPossible) {}
 
+    /** Internal page metadata; only a committed dispatch attempt may change its cursor. */
+    private record PlanningPage(Proposal proposal, boolean scanMore) {}
+
     /** A live trip displayed by the branch desk and rider workspace. */
     public record TripView(
             UUID id,
@@ -103,6 +106,12 @@ public class DeliveryTrips {
     private final java.util.concurrent.ConcurrentHashMap<Long, Integer> candidateOffsets =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    // Fixed stripes bound lock memory even if invalid or retired branch IDs are requested.
+    private final java.util.concurrent.locks.ReentrantLock[] dispatchLocks =
+            java.util.stream.IntStream.range(0, 64)
+                    .mapToObj(ignored -> new java.util.concurrent.locks.ReentrantLock())
+                    .toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+
     /** Internal immutable planning state. */
     private record RiderRow(long id, Double lat, Double lon, Long returnAt, double earnings) {}
 
@@ -144,7 +153,7 @@ public class DeliveryTrips {
         final long started = MethodTiming.start(DeliveryTrips.class, "preview(long)");
         try {
             authorize(branch, false);
-            return plan(branch, null);
+            return plan(branch, null, candidateOffsets.getOrDefault(branch, 0)).proposal();
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "preview(long)");
         }
@@ -166,25 +175,44 @@ public class DeliveryTrips {
         final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long)");
         try {
             requireEnabled();
-            var revisions = reviseBranch(branch);
-            var proposal = plan(branch, null);
-            if (!proposal.canOffer() && !revisions.isEmpty()) return revisions;
-            if (!proposal.canOffer())
-                throw new ResponseStatusException(
-                        HttpStatus.CONFLICT,
-                        "Road routing is unavailable; verify route estimates before offering.");
-            var offered = transactions.execute(status -> reserve(branch, proposal.plan().trips()));
-            var result = new ArrayList<>(revisions);
-            result.addAll(offered);
-            return List.copyOf(result);
+            // A branch has one local cursor owner at a time. The DB advisory and row locks
+            // still protect reservations across instances and against manual operations.
+            var lock = dispatchLocks[Math.floorMod(Long.hashCode(branch), dispatchLocks.length)];
+            lock.lock();
+            try {
+                var revisions = reviseBranch(branch);
+                if (!revisions.isEmpty()) candidateOffsets.remove(branch);
+                int offset = candidateOffsets.getOrDefault(branch, 0);
+                var page = plan(branch, null, offset);
+                var proposal = page.proposal();
+                if (!proposal.canOffer() && !revisions.isEmpty()) return revisions;
+                if (!proposal.canOffer())
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Road routing is unavailable; verify route estimates before offering.");
+                var offered =
+                        transactions.execute(status -> reserve(branch, proposal.plan().trips()));
+                // Successful reservations remove rows from this query. Restart from the earliest
+                // deadline rather than applying an offset to a shifted result set.
+                if (!offered.isEmpty()) candidateOffsets.remove(branch);
+                else if (proposal.plan().trips().isEmpty()) {
+                    if (page.scanMore()) candidateOffsets.put(branch, offset + 60);
+                    else candidateOffsets.remove(branch);
+                }
+                var result = new ArrayList<>(revisions);
+                result.addAll(offered);
+                return List.copyOf(result);
+            } finally {
+                lock.unlock();
+            }
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
         }
     }
 
     /** Produces a rolling planning horizon with conservative readiness and live availability. */
-    private Proposal plan(long branch, UUID replacement) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID)");
+    private PlanningPage plan(long branch, UUID replacement, int offset) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID,int)");
         try {
             long now = Instant.now().getEpochSecond();
             var origin =
@@ -197,12 +225,14 @@ SELECT latitude,longitude FROM branches WHERE id=? AND active AND latitude IS NO
                                             rs.getDouble(1), rs.getDouble(2)),
                             branch);
             if (origin.isEmpty())
-                return new Proposal(
-                        new TripOptimizer.Plan(List.of(), List.of(), 0),
-                        false,
-                        false,
-                        List.of(),
-                        List.of(),
+                return new PlanningPage(
+                        new Proposal(
+                                new TripOptimizer.Plan(List.of(), List.of(), 0),
+                                false,
+                                false,
+                                List.of(),
+                                List.of(),
+                                false),
                         false);
             long holdSeconds = Math.max(2, Math.min(60, holdMinutes)) * 60L;
             var attention =
@@ -222,7 +252,6 @@ ORDER BY w.service_date,w.ends_at,o.id LIMIT 100
                             Long.class,
                             branch,
                             (double) holdSeconds);
-            int offset = replacement == null ? candidateOffsets.getOrDefault(branch, 0) : 0;
             var orders =
                     jdbc.query(
                             """
@@ -270,7 +299,7 @@ ORDER BY EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.
                     jdbc.query(
                             """
 SELECT r.id,d.latitude,d.longitude,
-(SELECT extract(epoch FROM max(t.return_at))::bigint FROM delivery_trips t WHERE t.rider_id=r.id AND t.state='IN_PROGRESS'),
+(SELECT ceil(extract(epoch FROM max(t.return_at)))::bigint FROM delivery_trips t WHERE t.rider_id=r.id AND t.state='IN_PROGRESS'),
 COALESCE((SELECT sum(t.estimated_payout) FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('COMPLETED','RESCUED')
    AND t.updated_at>clock_timestamp()-interval '8 hours'),0)
 FROM delivery_pilot_riders r JOIN rider_devices d ON d.rider_id=r.id
@@ -365,7 +394,11 @@ SELECT v.rider_id,o.id FROM orders o JOIN delivery_rider_availability v ON v.win
 WHERE o.branch_id=? AND o.id=ANY(?::bigint[]) AND v.rider_id=ANY(?::bigint[])
 AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE s.order_id=o.id AND t.rider_id=v.rider_id AND t.state IN ('DECLINED','EXPIRED','CANCELLED')
-AND t.updated_at>clock_timestamp()-interval '2 minutes')
+AND t.updated_at>clock_timestamp()-interval '2 minutes'
+AND NOT EXISTS(SELECT 1 FROM delivery_trips child WHERE child.revision_of=t.id AND NOT child.pending_revision
+ AND child.state IN ('ACCEPTED','IN_PROGRESS','COMPLETED','CANCELLED','RESCUED'))
+AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
+ SELECT 1 FROM delivery_trip_stops committed WHERE committed.trip_id=t.revision_of AND committed.order_id=s.order_id)))
 """,
                         rs -> {
                             eligibility
@@ -411,16 +444,7 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                                             replacement));
             var selection =
                     optimizer.selectCandidates(inputs, available, matrix.matrix(), now, mandatory);
-            var plan =
-                    optimizer.optimize(
-                            selection.selected(), available, matrix.matrix(), now, mandatory);
-            // Rotate when a page cannot fill the bounded planner or yields no dispatchable trip.
-            // Never rotate a replacement away from its committed stops.
-            if (replacement == null) {
-                if ((selection.selected().size() < 12 || plan.trips().isEmpty()) && fetched == 60)
-                    candidateOffsets.put(branch, offset + 60);
-                else candidateOffsets.remove(branch);
-            }
+            var plan = selection.plan();
             var needsAttention = new ArrayList<>(attention);
             inputs.stream()
                     .filter(o -> !selection.feasibleIds().contains(o.id()))
@@ -434,15 +458,17 @@ AND t.updated_at>clock_timestamp()-interval '2 minutes')
                     .map(TripOptimizer.Order::id)
                     .filter(id -> selection.feasibleIds().contains(id) && !selectedIds.contains(id))
                     .forEach(deferred::add);
-            return new Proposal(
-                    plan,
-                    matrix.roadBased(),
-                    matrix.canOffer(),
-                    List.copyOf(deferred),
-                    List.copyOf(needsAttention),
-                    replacement == null && hasRevisionCandidates(branch));
+            return new PlanningPage(
+                    new Proposal(
+                            plan,
+                            matrix.roadBased(),
+                            matrix.canOffer(),
+                            List.copyOf(deferred),
+                            List.copyOf(needsAttention),
+                            replacement == null && hasRevisionCandidates(branch)),
+                    fetched == 60 && !available.isEmpty());
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID)");
+            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID,int)");
         }
     }
 
@@ -489,7 +515,7 @@ ORDER BY t.depart_at LIMIT 5
                             branch);
             var revisions = new ArrayList<UUID>();
             for (UUID old : candidates) {
-                var proposal = plan(branch, old);
+                var proposal = plan(branch, old, 0).proposal();
                 if (!proposal.canOffer() || proposal.plan().trips().size() != 1) continue;
                 var next = proposal.plan().trips().getFirst();
                 var oldOrders =
@@ -505,7 +531,7 @@ ORDER BY t.depart_at LIMIT 5
                 if (oldOrders.isEmpty() || added.isEmpty()) continue;
                 // Compare with the remaining fleet's normal plan. Never break an unrelated
                 // multi-stop route merely to expand this rider's existing commitment.
-                var baseline = plan(branch, null);
+                var baseline = plan(branch, null, 0).proposal();
                 if (!baseline.canOffer()) continue;
                 double alternativeCost = 0;
                 boolean mixed = false;
@@ -652,11 +678,12 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND shift='ACTIVE'
   AND expires_at>clock_timestamp() AND last_seen>clock_timestamp()-interval '2 minutes'
   AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL)
- AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=? AND prev.state='IN_PROGRESS' AND prev.return_at+interval '2 minutes'>to_timestamp(?))
+ AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=? AND prev.state='IN_PROGRESS' AND prev.return_at+make_interval(secs=>?)>to_timestamp(?))
 """,
                                 Boolean.class,
                                 plan.riderId(),
                                 plan.riderId(),
+                                (double) TripOptimizer.PICKUP_BUFFER_SECONDS,
                                 plan.departure()))) continue;
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
@@ -953,6 +980,23 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND l
                         HttpStatus.CONFLICT,
                         "Location is stale. Refresh your on-duty location before accepting.");
 
+            // A previous trip can slip after the offer was reserved. Reject before retiring
+            // any original revision or writing assignments. Refreshes share the rider lock.
+            if (accept
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN delivery_trips prev ON prev.rider_id=t.rider_id
+ WHERE t.id=? AND prev.state='IN_PROGRESS'
+ AND prev.return_at+make_interval(secs=>?)>t.depart_at)
+""",
+                                    Boolean.class,
+                                    trip,
+                                    (double) TripOptimizer.PICKUP_BUFFER_SECONDS)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Previous trip return no longer permits the planned pickup.");
+
             var originals =
                     jdbc.queryForList(
                             "SELECT revision_of FROM delivery_trips WHERE id=? AND"
@@ -1035,7 +1079,7 @@ WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','R
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=GREATEST(t.depart_at,clock_timestamp()))
   AND (o.order_status='READY_FOR_DELIVERY' OR (clock_timestamp()<=t.depart_at+interval '3 minutes'
        AND (o.estimated_ready_at IS NULL OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
-  AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at>t.depart_at+interval '2 minutes')
+  AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at+make_interval(secs=>?)>t.depart_at)
   AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
 ON CONFLICT(order_id) DO UPDATE SET rider_id=excluded.rider_id,window_id=excluded.window_id,state='ASSIGNED',trip_id=excluded.trip_id,outcome=NULL,updated_at=CURRENT_TIMESTAMP
 WHERE delivery_pilot_assignments.state='EXCEPTION'
@@ -1046,7 +1090,8 @@ WHERE delivery_pilot_assignments.state='EXCEPTION'
                                 trip,
                                 id,
                                 rider.branchId(),
-                                (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L));
+                                (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L),
+                                (double) TripOptimizer.PICKUP_BUFFER_SECONDS);
                 if (changed != 1)
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "Order changed; refresh trip.");
@@ -1146,7 +1191,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.ride
    ( (t.pending_revision AND NOT EXISTS(SELECT 1 FROM delivery_trips orig WHERE orig.id=t.revision_of AND orig.state='ACCEPTED')) OR NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.shift<>'ACTIVE' OR d.expires_at<=clock_timestamp()
      OR d.last_seen<=clock_timestamp()-interval '2 minutes' OR d.location_at IS NULL OR d.location_at<=clock_timestamp()-interval '2 minutes'
      OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS'
-        AND prev.return_at+interval '2 minutes'>t.depart_at+interval '2 minutes')
+        AND prev.return_at+make_interval(secs=>?)>t.depart_at)
      OR EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
            WHERE s.trip_id=t.id AND s.active AND (o.order_status NOT IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
              OR o.branch_id<>t.branch_id
@@ -1156,7 +1201,8 @@ SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.ride
              OR (t.state='ACCEPTED' AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.trip_id=t.id AND a.rider_id=t.rider_id AND a.state='ASSIGNED'))))))
 """,
                                     Boolean.class,
-                                    trip));
+                                    trip,
+                                    (double) TripOptimizer.PICKUP_BUFFER_SECONDS));
             if (!forced && !invalid)
                 invalid =
                         Boolean.TRUE.equals(
@@ -1168,14 +1214,16 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
      (clock_timestamp()>t.depart_at+interval '3 minutes' OR
        (o.estimated_ready_at IS NOT NULL AND o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'>t.depart_at)))
    OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<
-       GREATEST(clock_timestamp(),t.depart_at,COALESCE((SELECT max(p.return_at)+interval '2 minutes' FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),t.depart_at)))
+       GREATEST(clock_timestamp(),t.depart_at,COALESCE((SELECT max(p.return_at)+make_interval(secs=>?) FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),t.depart_at)))
    OR s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at,
-       COALESCE((SELECT max(p.return_at)+interval '2 minutes'-t.depart_at FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),interval '0 seconds'))>
+       COALESCE((SELECT max(p.return_at)+make_interval(secs=>?)-t.depart_at FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),interval '0 seconds'))>
     ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')))
 """,
                                         Boolean.class,
                                         trip,
-                                        (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L)));
+                                        (double) (Math.max(2, Math.min(60, holdMinutes)) * 60L),
+                                        (double) TripOptimizer.PICKUP_BUFFER_SECONDS,
+                                        (double) TripOptimizer.PICKUP_BUFFER_SECONDS));
             if (!forced && !invalid) return;
             cancelPendingRevision(trip);
             jdbc.update(
@@ -1564,8 +1612,14 @@ JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.deli
                 long returnAt = eta + back;
                 transactions.executeWithoutResult(
                         status -> {
-                            // Hold only the trip row while updating active stop estimates. Do not
-                            // resurrect closed stops.
+                            // Serialize return predictions with offer reservation/acceptance and
+                            // release. Rider before trip, then stops, matches the lifecycle locks.
+                            jdbc.queryForList(
+                                    "SELECT r.id FROM delivery_pilot_riders r JOIN delivery_trips t"
+                                            + " ON t.rider_id=r.id WHERE t.id=? FOR UPDATE OF r",
+                                    Long.class,
+                                    trip.id());
+                            // Never resurrect closed stops.
                             if (jdbc.update(
                                             "UPDATE delivery_trips SET"
                                                 + " return_at=to_timestamp(?),updated_at=clock_timestamp()"

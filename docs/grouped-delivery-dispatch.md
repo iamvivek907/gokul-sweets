@@ -30,10 +30,16 @@ within the supplied bounded candidates and model. Future orders and actual traff
 The larger 60-order scan builds the shortlist using complete feasible route witnesses. A stop
 that needs a preceding delivery keeps that dependency even if it ranks beyond the first 12.
 Replacement planning reserves committed stops and a compatible expansion before other candidates.
-Viable overflow is deferred, not labelled unserviceable; the exact result still applies only to
-the selected twelve, not all sixty.
-A busy rider may receive a future offer when the projected return permits the departure. Live
-location updates recalculate remaining confirmed trip ETAs without changing stop order.
+If a deadline-first shortlist leaves fleet capacity unused, a second bounded solve retains its
+assigned stops and adds feasible, disjoint witnesses for idle riders, then compatible expansions.
+It replaces the first plan only if it serves more orders. Viable overflow is deferred, not labelled
+unserviceable; neither bounded solve claims a fleet-wide optimum over all sixty orders.
+A busy rider may receive a future offer only if the projected return plus the two-minute pickup
+buffer fits the departure. Reservation, acceptance and background revalidation use that same
+boundary. Live location updates recalculate remaining confirmed trip ETAs without changing stop
+order, and synchronize return predictions with reservation and acceptance under the rider lock.
+Admin previews and revision comparisons do not advance the dispatch cursor. A successful
+reservation restarts the scan from the earliest deadline; an empty full page advances the cursor.
 
 Readiness uses staff's known estimate or the conservative window-based fallback. Only accepted
 paid orders enter the plan, and customer window ends provide the conservative delivery deadline.
@@ -98,7 +104,9 @@ original-trip dispatch cancels the pending revision. If a revision fails reserva
 accepted trip remains unchanged. Acceptance checks the current preparation estimate and pickup
 grace for each still-preparing stop as well as holding time, rider eligibility and delivery window.
 If the rider declines or the revised offer expires,
-only newly proposed stops return to the queue; original assignments remain accepted. No order
+only newly proposed stops return to the queue; original assignments remain accepted. The
+short retry cooldown applies to genuinely rejected, expired or cancelled offers, not a successful
+supersession or an existing commitment copied into a declined amendment. No order
 is considered picked up before explicit acceptance and atomic desk dispatch.
 No changes to a collected trip are made automatically.
 
@@ -110,7 +118,7 @@ group hot food. A late-arriving order cannot retroactively join a collected trip
 Missing pins, expired deadlines and exhausted holding limits are reported separately from
 the bounded dispatch candidate set, so they do not starve new orders. Busy riders whose
 updated return prediction invalidates the future pickup are released and replanned;
-a small grace prevents oscillation. A supervisor can rescue an in-transit trip only after confirming physical custody transfer,
+the two-minute pickup buffer is not an additional acceptance grace. A supervisor can rescue an in-transit trip only after confirming physical custody transfer,
 selecting an available rider and recording reason, compensation and revised ETAs. Completed
 stops and inventory remain unchanged. The original trip is RESCUED, the remaining assignments
 move atomically, and the failed rider is paused. Delivery-window starts constrain planned arrivals.

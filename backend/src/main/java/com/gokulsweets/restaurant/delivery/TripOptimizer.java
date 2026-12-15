@@ -9,6 +9,9 @@ import java.util.*;
 /** Enumerates feasible delivery sequences then solves the fleet-wide disjoint trip assignment. */
 @Component
 public class TripOptimizer {
+    /** Time required at the branch after rider arrival before departure. */
+    public static final long PICKUP_BUFFER_SECONDS = 120;
+
     @org.springframework.beans.factory.annotation.Value("${gokul.delivery.trips.base-payout:15}")
     private double basePayout = 15;
 
@@ -278,7 +281,7 @@ public class TripOptimizer {
     }
 
     /** Bounded exact-planner input and all individually group-feasible orders in the horizon. */
-    public record CandidateSelection(List<Order> selected, Set<Long> feasibleIds) {}
+    public record CandidateSelection(List<Order> selected, Set<Long> feasibleIds, Plan plan) {}
 
     /**
      * Retains complete feasible route witnesses rather than independently truncating their stops.
@@ -340,14 +343,176 @@ public class TripOptimizer {
                 }
                 if (groupFeasible(target, pool, riders, matrix, now)) viable.add(target.id());
             }
-            return new CandidateSelection(
-                    pool.stream().filter(o -> selected.contains(o.id())).toList(),
-                    Set.copyOf(viable));
+            var shortlist = pool.stream().filter(o -> selected.contains(o.id())).toList();
+            var baseline = optimize(shortlist, riders, matrix, now, mandatory);
+            if (mandatory.isEmpty()
+                    && riders.size() > 1
+                    && viable.size() > shortlist.size()
+                    && baseline.trips().stream().mapToInt(t -> t.stops().size()).sum() < 12) {
+                return augmentFleet(pool, riders, matrix, now, shortlist, viable, baseline);
+            }
+            return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
         } finally {
             MethodTiming.finish(
                     started,
                     TripOptimizer.class,
                     "selectCandidates(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
+        }
+    }
+
+    /**
+     * Reclaims unused shortlist slots without dropping any order in the original feasible plan.
+     * Reserve a complete disjoint route for idle riders, then try expansions across the fleet.
+     * Accept the alternative exact plan only when it serves more orders; the deadline-first
+     * shortlist remains the baseline on ties. Both exact solves remain bounded to twelve stops.
+     */
+    private CandidateSelection augmentFleet(
+            List<Order> pool,
+            List<Rider> riders,
+            Matrix matrix,
+            long now,
+            List<Order> shortlist,
+            Set<Long> viable,
+            Plan baseline) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "augmentFleet(List<Order>,List<Rider>,Matrix,long,List<Order>,Set<Long>,Plan)");
+        try {
+            Map<Long, Order> byId = new HashMap<>();
+            pool.forEach(o -> byId.put(o.id(), o));
+            Map<Long, List<Order>> routes = new LinkedHashMap<>();
+            Set<Long> committed = new HashSet<>();
+            for (var trip : baseline.trips()) {
+                var stops = trip.stops().stream().map(s -> byId.get(s.orderId())).toList();
+                routes.put(trip.riderId(), stops);
+                stops.forEach(o -> committed.add(o.id()));
+            }
+            int originalCount = committed.size();
+            // Riders with fewer eligibility options pick first to reduce competition for scarce
+            // orders. The exact solver can still exchange these provisional groups afterwards.
+            var orderedRiders =
+                    riders.stream()
+                            .sorted(
+                                    Comparator.comparingLong(
+                                                    (Rider r) ->
+                                                            pool.stream()
+                                                                    .filter(
+                                                                            o ->
+                                                                                    viable.contains(
+                                                                                                    o
+                                                                                                            .id())
+                                                                                            && r.eligible()
+                                                                                                    .contains(
+                                                                                                            o
+                                                                                                                    .id()))
+                                                                    .count())
+                                            .thenComparingLong(Rider::id))
+                            .toList();
+            for (var rider : orderedRiders) {
+                if (committed.size() == 12) break;
+                if (routes.containsKey(rider.id())) continue;
+                var free =
+                        pool.stream()
+                                .filter(
+                                        o ->
+                                                viable.contains(o.id())
+                                                        && !committed.contains(o.id())
+                                                        && rider.eligible().contains(o.id()))
+                                .toList();
+                for (var target : free) {
+                    var group =
+                            witness(
+                                    target,
+                                    free,
+                                    List.of(rider),
+                                    matrix,
+                                    now,
+                                    Set.of(),
+                                    12 - committed.size(),
+                                    Set.of(),
+                                    false);
+                    if (group.isEmpty()) continue;
+                    routes.put(rider.id(), group);
+                    group.forEach(o -> committed.add(o.id()));
+                    break;
+                }
+            }
+            // Use remaining room for compatible extra stops, in global deadline order.
+            for (var target : pool) {
+                if (committed.size() == 12) break;
+                if (!viable.contains(target.id()) || committed.contains(target.id())) continue;
+                for (var rider : orderedRiders) {
+                    var route = routes.get(rider.id());
+                    if (route == null
+                            || route.size() == 3
+                            || !rider.eligible().contains(target.id())) continue;
+                    var group = new ArrayList<>(route);
+                    group.add(target);
+                    Map<Integer, Trip> permutations = new HashMap<>();
+                    enumerate(group, rider, matrix, now, 0, new ArrayList<>(), permutations);
+                    var expanded = permutations.get((1 << group.size()) - 1);
+                    if (expanded == null) continue;
+                    routes.put(
+                            rider.id(),
+                            expanded.stops().stream().map(s -> byId.get(s.orderId())).toList());
+                    committed.add(target.id());
+                    break;
+                }
+            }
+            // A route for an idle rider can share a stop with the provisional baseline (for
+            // example, its only feasible first stop was assigned to another rider). Include
+            // that complete witness as candidates, not as another simultaneous reservation.
+            // The exact solve can exchange the shared stop without dropping baseline options.
+            for (var rider : orderedRiders) {
+                if (committed.size() == 12) break;
+                if (routes.containsKey(rider.id())) continue;
+                var eligible =
+                        new ArrayList<>(
+                                pool.stream()
+                                        .filter(
+                                                o ->
+                                                        viable.contains(o.id())
+                                                                && rider.eligible()
+                                                                        .contains(o.id()))
+                                        .toList());
+                eligible.sort(Comparator.comparing(o -> !committed.contains(o.id())));
+                for (var target : eligible) {
+                    if (committed.contains(target.id())) continue;
+                    var group =
+                            witness(
+                                    target,
+                                    eligible,
+                                    List.of(rider),
+                                    matrix,
+                                    now,
+                                    committed,
+                                    12 - committed.size(),
+                                    Set.of(),
+                                    false);
+                    if (group.isEmpty()) continue;
+                    group.forEach(o -> committed.add(o.id()));
+                    break;
+                }
+            }
+            // No new witness: avoid another exact solve.
+            if (committed.size() == originalCount)
+                return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
+            // Keep spare baseline candidates for the exact solver, not just the greedy seeds.
+            for (var order : shortlist) {
+                if (committed.size() == 12) break;
+                committed.add(order.id());
+            }
+            var alternative = pool.stream().filter(o -> committed.contains(o.id())).toList();
+            var plan = optimize(alternative, riders, matrix, now);
+            if (plan.trips().stream().mapToInt(t -> t.stops().size()).sum() > originalCount)
+                return new CandidateSelection(alternative, Set.copyOf(viable), plan);
+            return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "augmentFleet(List<Order>,List<Rider>,Matrix,long,List<Order>,Set<Long>,Plan)");
         }
     }
 
@@ -450,7 +615,7 @@ public class TripOptimizer {
             long arrival = Math.max(now, rider.available()) + toBranch;
             long depart =
                     Math.max(arrival, orders.stream().mapToLong(Order::ready).max().orElse(now))
-                            + 120;
+                            + PICKUP_BUFFER_SECONDS;
             // Choose a departure that respects every stop's earliest arrival without waiting in
             // transit.
             long elapsed = 0;
