@@ -21,12 +21,9 @@ export function getPendingOrderSnapshot():
     }
 
 
-    return (
-        window.localStorage.getItem(
-            PENDING_ORDER_STORAGE_KEY
-        )
-        ?? ""
-    );
+    const raw=window.localStorage.getItem(PENDING_ORDER_STORAGE_KEY)??"";
+    try {const generation=JSON.parse(raw)?.identityGeneration;if(generation!==undefined&&generation!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return "";}catch{/* Preserve legacy raw marker semantics. */}
+    return raw;
 }
 
 
@@ -55,8 +52,8 @@ export function subscribeToPendingOrder(
         ) => {
 
             if (
-                event.key ===
-                PENDING_ORDER_STORAGE_KEY
+                (event.key ===
+                PENDING_ORDER_STORAGE_KEY || event.key==="gokul-customer-identity-revision")
             ) {
 
                 callback();
@@ -81,6 +78,7 @@ export function subscribeToPendingOrder(
         PENDING_ORDER_CHANGE_EVENT,
         handleLocalChange
     );
+    window.addEventListener("gokul-customer-identity-changed",handleLocalChange);
 
 
     return () => {
@@ -95,6 +93,7 @@ export function subscribeToPendingOrder(
             PENDING_ORDER_CHANGE_EVENT,
             handleLocalChange
         );
+        window.removeEventListener("gokul-customer-identity-changed",handleLocalChange);
     };
 }
 
@@ -113,7 +112,8 @@ export function parsePendingOrder(
         const parsed =
             JSON.parse(
                 value
-            ) as Partial<PendingOrderSession>;
+            ) as Partial<PendingOrderSession> & {identityGeneration?:string};
+        if(typeof window!=="undefined" && parsed.identityGeneration!==undefined && parsed.identityGeneration!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return null;
 
 
         if (
@@ -162,6 +162,9 @@ export function parsePendingOrder(
                 parsed.totalAmount,
             ...(parsed.offerRecheckRequired===true?{offerRecheckRequired:true}:{}),
             ...(parsed.priceReviewRequired===true?{priceReviewRequired:true}:{}),
+            ...(parsed.reservationRecheckRequired===true?{reservationRecheckRequired:true}:{}),
+            ...(typeof parsed.cartRevision==="string"?{cartRevision:parsed.cartRevision}:{}),
+            ...(typeof parsed.reviewedRevision==="string"?{reviewedRevision:parsed.reviewedRevision}:{}),
 
             reservationExpiresAt:
                 parsed.reservationExpiresAt,
@@ -181,7 +184,8 @@ export function parsePendingOrder(
 
 
 export function savePendingOrder(
-    order: PendingOrderSession
+    order: PendingOrderSession,
+    generation?: string
 ): void {
 
     if (
@@ -192,11 +196,10 @@ export function savePendingOrder(
     }
 
 
+    if (generation !== undefined && !isPendingOrderCurrent(generation,order.orderNumber)) return;
     window.localStorage.setItem(
         PENDING_ORDER_STORAGE_KEY,
-        JSON.stringify(
-            order
-        )
+        JSON.stringify({...order, identityGeneration:generation??(window.localStorage.getItem("gokul-customer-identity-revision")??"")})
     );
 
 
@@ -208,7 +211,7 @@ export function savePendingOrder(
 }
 
 
-export function clearPendingOrder():
+export function clearPendingOrder(generation?:string, orderNumber?:string):
     void {
 
     if (
@@ -219,6 +222,7 @@ export function clearPendingOrder():
     }
 
 
+    if (generation !== undefined && !isPendingOrderCurrent(generation,orderNumber,true)) return;
     window.localStorage.removeItem(
         PENDING_ORDER_STORAGE_KEY
     );
@@ -229,4 +233,18 @@ export function clearPendingOrder():
             PENDING_ORDER_CHANGE_EVENT
         )
     );
+}
+
+/** Recheck the live account and reservation before applying an asynchronous checkout result. */
+export function isPendingOrderCurrent(generation: string, orderNumber?: string, requireExisting = false): boolean {
+    if ((window.localStorage.getItem("gokul-customer-identity-revision") ?? "") !== generation) return false;
+    const pending = parsePendingOrder(getPendingOrderSnapshot());
+    return pending ? pending.orderNumber === orderNumber : !requireExisting;
+}
+
+/** A mutation may have committed after the browser moved on; retain the latest draft but block payment until rechecked. */
+export function markReservationRecheck(generation:string, orderNumber:string):void {
+    if (!isPendingOrderCurrent(generation,orderNumber,true)) return;
+    const current=parsePendingOrder(getPendingOrderSnapshot());
+    if(current)savePendingOrder({...current,reservationRecheckRequired:true,priceReviewRequired:true},generation);
 }

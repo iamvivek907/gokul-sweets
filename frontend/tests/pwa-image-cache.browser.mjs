@@ -14,10 +14,10 @@ try {
   if(!navigator.serviceWorker.controller)await new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));
   await new Promise((resolve,reject)=>{const image=new Image();image.onload=resolve;image.onerror=()=>reject(Error('Image did not render'));image.src='/icon-192.png?bounded-cache-check=1';document.body.append(image);});
  });
- await page.waitForFunction(async()=>!!await(await caches.open('gokul-image-meta-v3')).match('/icon-192.png?bounded-cache-check=1'));
+ await page.waitForFunction(async()=>!!await(await caches.open('gokul-image-meta-v4')).match('/icon-192.png?bounded-cache-check=1'));
  const result=await page.evaluate(async()=>{
-  const image=await(await caches.open('gokul-images-v3')).match('/icon-192.png?bounded-cache-check=1');
-  const meta=await(await caches.open('gokul-image-meta-v3')).match('/icon-192.png?bounded-cache-check=1');
+  const image=await(await caches.open('gokul-images-v4')).match('/icon-192.png?bounded-cache-check=1');
+  const meta=await(await caches.open('gokul-image-meta-v4')).match('/icon-192.png?bounded-cache-check=1');
   return {names:await caches.keys(),status:image.status,size:(await image.arrayBuffer()).byteLength,metadata:await meta.json()};
  });
  assert.equal(result.names.includes('gokul-images-v2'),false);

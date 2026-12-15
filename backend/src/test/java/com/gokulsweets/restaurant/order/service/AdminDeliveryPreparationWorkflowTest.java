@@ -48,11 +48,15 @@ class AdminDeliveryPreparationWorkflowTest {
                             com.gokulsweets.restaurant.customer.notification
                                     .CustomerNotificationInbox.class),
                     mock(PickupCodeService.class),
-                    mock(com.gokulsweets.restaurant.loyalty.LoyaltyService.class));
+                    mock(com.gokulsweets.restaurant.loyalty.LoyaltyService.class),
+                    mock(com.gokulsweets.restaurant.delivery.DeliveryCompletionEffects.class));
     private Order order;
 
     @BeforeEach
     void setUp() {
+        var actor = new com.gokulsweets.restaurant.staff.StaffUser();
+        actor.setId(7L);
+        when(staff.getCurrentStaff()).thenReturn(actor);
         order = new Order();
         order.setId(42L);
         order.setOrderNumber("GKS-DELIVERY-42");

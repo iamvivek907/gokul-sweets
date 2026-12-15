@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 /** Issues short-lived staff credentials isolated from browser sessions and rider sign-in. */
@@ -76,7 +77,7 @@ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.perm
                     jdbc.query(
                             """
 INSERT INTO staff_device_sessions(id,token_hash,staff_id,parent_session_hash,branch_id,role_id,expires_at)
-SELECT ?,?,u.id,w.token_hash,b.id,u.role_id,LEAST(w.expires_at,clock_timestamp()+interval '20 minutes')
+SELECT ?,?,u.id,w.token_hash,b.id,u.role_id,LEAST(w.expires_at,clock_timestamp()+interval '12 hours')
 FROM staff_sessions w JOIN staff_users u ON u.id=w.staff_id
 JOIN branches b ON b.id=? AND b.active
 WHERE w.token_hash=? AND w.staff_id=? AND w.revoked_at IS NULL
@@ -131,6 +132,38 @@ JOIN branches b ON b.id=s.branch_id WHERE
     }
 
     /**
+     * Verifies the device and checks the current role permission used to mutate an order.
+     *
+     * @param bearer device credential
+     * @param permission permission required by the action
+     * @return scoped device actor
+     */
+    public Device verify(String bearer, PermissionName permission) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessions.class, "verify(String,PermissionName)");
+        try {
+            var device = verify(bearer);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+                            SELECT EXISTS (SELECT 1 FROM staff_users u
+                            JOIN role_permissions rp ON rp.role_id=u.role_id
+                            JOIN permissions p ON p.id=rp.permission_id
+                            WHERE u.id=? AND u.active AND p.name=?)
+                            """,
+                            Boolean.class,
+                            device.staffId(),
+                            permission.name()))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            }
+            return device;
+        } finally {
+            MethodTiming.finish(
+                    started, StaffDeviceSessions.class, "verify(String,PermissionName)");
+        }
+    }
+
+    /**
      * Renews the current device only within its original twelve-hour sign-in window.
      *
      * @param bearer Authorization header
@@ -144,7 +177,7 @@ JOIN branches b ON b.id=s.branch_id WHERE
                     jdbc.update(
                             """
 UPDATE staff_device_sessions s
-SET expires_at=LEAST(w.expires_at,s.created_at+interval '12 hours',clock_timestamp()+interval '20 minutes')
+SET expires_at=LEAST(w.expires_at,s.created_at+interval '12 hours')
 FROM staff_sessions w,staff_users u,roles r,branches b
 WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
     AND b.id=s.branch_id AND
@@ -173,6 +206,45 @@ WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
                     tokenHash(bearer));
         } finally {
             MethodTiming.finish(started, StaffDeviceSessions.class, "signOut(String)");
+        }
+    }
+
+    /** Lists the devices belonging to the current staff account and authorized branch. */
+    @Transactional(readOnly = true)
+    public List<Device> list(long branchId) {
+        final long started = MethodTiming.start(StaffDeviceSessions.class, "list(long)");
+        try {
+            requireEnabled();
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            return jdbc.query(
+                    """
+SELECT s.id,s.staff_id,s.branch_id,s.expires_at FROM staff_device_sessions s
+JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+WHERE s.staff_id=? AND s.branch_id=? AND s.revoked_at IS NULL
+AND s.expires_at>clock_timestamp() AND w.revoked_at IS NULL AND w.expires_at>clock_timestamp()
+ORDER BY s.created_at DESC LIMIT 50
+""",
+                    (rs, row) ->
+                            new Device(
+                                    rs.getObject(1, UUID.class),
+                                    rs.getLong(2),
+                                    rs.getLong(3),
+                                    rs.getObject(4, OffsetDateTime.class)),
+                    authorization.getCurrentStaff().getId(),
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "list(long)");
+        }
+    }
+
+    /** Reports whether scoped device sessions may be used in this environment. */
+    public boolean available() {
+        final long started = MethodTiming.start(StaffDeviceSessions.class, "available()");
+        try {
+            return enabled && flags.isSecureStaffSessions();
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "available()");
         }
     }
 
@@ -219,11 +291,71 @@ WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
     private void requireEnabled() {
         final long started = MethodTiming.start(StaffDeviceSessions.class, "requireEnabled()");
         try {
-            if (!enabled || !flags.isSecureStaffSessions()) {
+            if (!available()) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             }
         } finally {
             MethodTiming.finish(started, StaffDeviceSessions.class, "requireEnabled()");
+        }
+    }
+
+    /** Lists branch devices for authorized branch management. */
+    @Transactional(readOnly = true)
+    public List<Device> managedList(long branchId) {
+        final long started = MethodTiming.start(StaffDeviceSessions.class, "managedList(long)");
+        try {
+            requireEnabled();
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName()))
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            return jdbc.query(
+                    """
+                    SELECT s.id,s.staff_id,s.branch_id,s.expires_at FROM staff_device_sessions s
+                    WHERE s.branch_id=? AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+                    ORDER BY s.created_at DESC LIMIT 100
+                    """,
+                    (rs, row) ->
+                            new Device(
+                                    rs.getObject(1, UUID.class),
+                                    rs.getLong(2),
+                                    rs.getLong(3),
+                                    rs.getObject(4, OffsetDateTime.class)),
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "managedList(long)");
+        }
+    }
+
+    /** Revokes a selected branch phone and records the supervisor. */
+    @Transactional
+    public void managedRevoke(long branchId, UUID id) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessions.class, "managedRevoke(long,UUID)");
+        try {
+            requireEnabled();
+            authorization.requireBranchAccess(branchId);
+            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            if (!"MANAGER".equals(authorization.getCurrentStaff().getRole().getName()))
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+            int changed =
+                    jdbc.update(
+                            """
+                            UPDATE staff_device_sessions SET revoked_at=clock_timestamp()
+                            WHERE id=? AND branch_id=? AND revoked_at IS NULL
+                            """,
+                            id,
+                            branchId);
+            if (changed > 0)
+                jdbc.update(
+                        """
+INSERT INTO staff_device_revocations(device_id,branch_id,actor_id) VALUES (?,?,?)
+""",
+                        id,
+                        branchId,
+                        authorization.getCurrentStaff().getId());
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "managedRevoke(long,UUID)");
         }
     }
 }

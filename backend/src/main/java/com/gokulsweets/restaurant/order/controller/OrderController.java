@@ -79,6 +79,24 @@ public class OrderController {
 
     private final com.gokulsweets.restaurant.order.service.MobileCheckoutPreview mobilePreview;
 
+    /** Returns a private delivery handover code after verifying ownership. */
+    @GetMapping("/{orderNumber}/delivery-code")
+    public ResponseEntity<com.gokulsweets.restaurant.order.service.PickupCodeService.CustomerCode>
+            deliveryCode(@PathVariable String orderNumber, HttpServletRequest request) {
+        final long started =
+                MethodTiming.start(
+                        OrderController.class, "deliveryCode(String,HttpServletRequest)");
+        try {
+            orderAccess.requirePickupCode(orderNumber, request);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(pickupCodes.deliveryCode(orderNumber));
+        } finally {
+            MethodTiming.finish(
+                    started, OrderController.class, "deliveryCode(String,HttpServletRequest)");
+        }
+    }
+
     /**
      * Mobiles preview.
      *

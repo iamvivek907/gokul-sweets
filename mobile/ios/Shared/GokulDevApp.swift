@@ -3,12 +3,18 @@ import UIKit
 
 @main
 struct GokulDevApp: App {
+#if GOKUL_STAFF
+    @UIApplicationDelegateAdaptor(StaffPush.self) private var push
+#else
+    @UIApplicationDelegateAdaptor(RiderPush.self) private var push
+#endif
     var body: some Scene {
         WindowGroup {
-            EnvironmentView(
-                appName: Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-                    ?? "Gokul DEV"
-            )
+#if GOKUL_STAFF
+            StaffQueueView(push: push)
+#else
+            RiderWorkspaceView(push: push)
+#endif
         }
     }
 }

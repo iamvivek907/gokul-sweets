@@ -35,12 +35,25 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Build and lint both DEV apps
+        env:
+          GOKUL_FCM_APP_ID: ${{ vars.GOKUL_FCM_APP_ID }}
+          GOKUL_FCM_API_KEY: ${{ vars.GOKUL_FCM_API_KEY }}
+          GOKUL_FCM_PROJECT_ID: ${{ vars.GOKUL_FCM_PROJECT_ID }}
+          GOKUL_FCM_SENDER_ID: ${{ vars.GOKUL_FCM_SENDER_ID }}
+          GOKUL_RIDER_FCM_APP_ID: ${{ vars.GOKUL_RIDER_FCM_APP_ID }}
+          GOKUL_RIDER_FCM_API_KEY: ${{ vars.GOKUL_RIDER_FCM_API_KEY }}
+          GOKUL_RIDER_FCM_PROJECT_ID: ${{ vars.GOKUL_RIDER_FCM_PROJECT_ID }}
+          GOKUL_RIDER_FCM_SENDER_ID: ${{ vars.GOKUL_RIDER_FCM_SENDER_ID }}
         working-directory: mobile
         run: >-
-          ./gradlew --no-daemon
+          ./gradlew --no-daemon -PgokulAndroidVersionCode=$((1000000+GITHUB_RUN_NUMBER))
           :app-staff:assembleDevDebug :app-rider:assembleDevDebug
           :app-staff:assembleDevRelease :app-rider:assembleDevRelease
           :app-staff:lintDevDebug :app-rider:lintDevDebug
+      - name: Verify installation-centre publication contract
+        run: |
+          bash mobile/scripts/test-publish-dev-apks.sh
+          python3 mobile/scripts/test-publish-github-dev-apks.py
       - name: Verify DEV APK signing with a temporary test key
         working-directory: mobile
         run: |
@@ -55,6 +68,7 @@ jobs:
             -storepass:env ANDROID_DEV_KEYSTORE_PASSWORD -alias gokul-dev \
             -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Gokul CI signing test'
           bash scripts/sign-dev-apks.sh "$test_dir/unsigned" "$test_dir/signed"
+          python3 scripts/publish-github-dev-apks.py "$test_dir/signed" --verify-only
       - name: Stage unsigned DEV APKs
         if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         working-directory: mobile
@@ -71,11 +85,16 @@ jobs:
           retention-days: 1
 
   android-dev-distribute:
-    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    if: github.repository == 'iamvivek907/gokul-sweets' && github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
     needs: android-dev
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: android-dev-signing
+    concurrency:
+      group: android-dev-signed-release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -94,12 +113,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$ANDROID_DEV_KEYSTORE_BASE64" && -z "$ANDROID_DEV_KEYSTORE_PASSWORD" ]]; then
-            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-              echo "::error::Configure both Android DEV signing secrets in the android-dev-signing environment before running manual distribution. See mobile/README.md."
-              exit 1
-            fi
-            echo "::notice::DEV signing is not configured. See mobile/README.md."
-            exit 0
+            echo "::error::Android distribution blocked: configure the permanent signing secrets in android-dev-signing. No unsigned APK has been published. See mobile/README.md."
+            exit 1
           fi
           : "${ANDROID_DEV_KEYSTORE_BASE64:?Missing Android DEV keystore secret}"
           : "${ANDROID_DEV_KEYSTORE_PASSWORD:?Missing Android DEV keystore password secret}"
@@ -117,3 +132,25 @@ jobs:
           name: gokul-dev-android
           path: ${{ runner.temp }}/dev-signed/*.apk
           if-no-files-found: error
+      - name: Publish signed APKs to public GitHub Releases
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 mobile/scripts/publish-github-dev-apks.py "$RUNNER_TEMP/dev-signed"
+      - name: Optionally mirror signed APKs to installation storage
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.MOBILE_RELEASE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_RELEASE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          MOBILE_RELEASE_BUCKET: ${{ vars.MOBILE_RELEASE_BUCKET }}
+          MOBILE_RELEASE_ENDPOINT: ${{ vars.MOBILE_RELEASE_ENDPOINT }}
+          MOBILE_RELEASE_PUBLIC_BASE_URL: ${{ vars.MOBILE_RELEASE_PUBLIC_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MOBILE_RELEASE_BUCKET" && -z "$AWS_ACCESS_KEY_ID" && -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::notice::Optional object-storage mirror is not configured. Website uses the public GitHub Release."
+            exit 0
+          fi
+          : "${AWS_ACCESS_KEY_ID:?Missing release upload key}" "${AWS_SECRET_ACCESS_KEY:?Missing release upload secret}"
+          bash mobile/scripts/publish-dev-apks.sh "$RUNNER_TEMP/dev-signed"

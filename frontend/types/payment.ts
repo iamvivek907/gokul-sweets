@@ -12,6 +12,7 @@ export type PaymentStatus =
 export interface CreatePaymentRequest {
     orderNumber: string;
     provider?: PaymentProviderType;
+    expectedUpdatedAt?: string;
 }
 
 export interface PaymentProviderConfigurationResponse {
@@ -38,8 +39,10 @@ export interface PaymentResponse {
     paymentUrl: string | null;
     checkoutKeyId: string | null;
     expiresAt: string;
+    reviewedRevision?: string;
 }
 
 export interface PendingPaymentSession extends PaymentResponse {
     cartFingerprint: string;
+    cartRevision?: string;
 }

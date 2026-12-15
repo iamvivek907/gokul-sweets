@@ -19,7 +19,11 @@ class DeliveryDispatchPilotServiceTest {
     private final StaffAuthorizationService staff = mock(StaffAuthorizationService.class);
     private final DeliveryDispatchPilotService service =
             new DeliveryDispatchPilotService(
-                    flags, staff, jdbc, Clock.system(ZoneId.of("Asia/Kolkata")));
+                    flags,
+                    staff,
+                    jdbc,
+                    Clock.system(ZoneId.of("Asia/Kolkata")),
+                    mock(DeliveryTrips.class));
 
     @Test
     void offByDefaultCannotAccessStaffBoardOrAssign() {

@@ -5,6 +5,7 @@ import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.correction.OrderCorrectionService;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.security.StaffDeviceSessions;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts;
 
@@ -37,6 +38,7 @@ public class OrderAcceptance {
     private final JdbcTemplate jdbc;
     private final OrderRepository orders;
     private final StaffAuthorizationService authorization;
+    private final StaffDeviceSessions devices;
     private final OrderCorrectionService corrections;
     private final StaffOrderAlerts alerts;
     private final CustomerNotificationInbox customerNotifications;
@@ -145,6 +147,14 @@ ORDER BY u.full_name,u.id
      */
     public record Decision(
             String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
+
+    /**
+     * A version-one mobile queue with its server-assigned branch.
+     *
+     * @param branchId branch bound to the device credential
+     * @param orders up to 50 acceptance decisions without customer contact details
+     */
+    public record DeviceQueue(long branchId, List<Decision> orders) {}
 
     /**
      * Staff decision within the current response window.
@@ -292,6 +302,40 @@ ON CONFLICT(order_id) DO NOTHING
         try {
             authorization.requireBranchAccess(branchId);
             authorization.requirePermission(PermissionName.ORDER_VIEW);
+            return readBranchQueue(branchId);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "queue(long)");
+        }
+    }
+
+    /**
+     * Reads the queue for the branch bound to a live native staff credential. Verification checks
+     * the parent session, staff role, branch membership and ORDER_VIEW permission. The request
+     * cannot supply or override the branch.
+     *
+     * @param bearer staff device Authorization header
+     * @return assigned branch and its current queue
+     */
+    @Transactional(readOnly = true)
+    public DeviceQueue deviceQueue(String bearer) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "deviceQueue(String)");
+        try {
+            var device = devices.verify(bearer);
+            return new DeviceQueue(device.branchId(), readBranchQueue(device.branchId()));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "deviceQueue(String)");
+        }
+    }
+
+    /**
+     * Reads acceptance rows for an already authorized branch, with pending items first.
+     *
+     * @param branchId authorized branch
+     * @return current branch queue in desk order
+     */
+    private List<Decision> readBranchQueue(long branchId) {
+        final long started = MethodTiming.start(OrderAcceptance.class, "readBranchQueue(long)");
+        try {
             return jdbc.query(
                     """
                     SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
@@ -303,7 +347,7 @@ ON CONFLICT(order_id) DO NOTHING
                     (rs, row) -> decision(rs),
                     branchId);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "queue(long)");
+            MethodTiming.finish(started, OrderAcceptance.class, "readBranchQueue(long)");
         }
     }
 
@@ -320,6 +364,64 @@ ON CONFLICT(order_id) DO NOTHING
         final long started =
                 MethodTiming.start(OrderAcceptance.class, "decide(String,UUID,Command)");
         try {
+            return decide(number, requestKey, command, null, null);
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "decide(String,UUID,Command)");
+        }
+    }
+
+    /** Applies a device decision using the same locking, auditing and idempotency as the desk. */
+    @Transactional
+    public Decision deviceDecide(String bearer, String number, UUID requestKey, Command command) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
+        try {
+            return decide(number, requestKey, command, devices.verify(bearer), bearer);
+        } finally {
+            MethodTiming.finish(
+                    started, OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
+        }
+    }
+
+    /** Loads an authoritative branch-scoped decision after an interrupted submission. */
+    @Transactional(readOnly = true)
+    public Decision deviceDecision(String bearer, String number) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "deviceDecision(String,String)");
+        try {
+            var device = devices.verify(bearer);
+            return jdbc
+                    .query(
+                            """
+                            SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+                            FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+                            LEFT JOIN staff_users u ON u.id=a.handler_id
+                            WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
+                            """,
+                            (rs, row) -> decision(rs),
+                            device.branchId(),
+                            number)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "deviceDecision(String,String)");
+        }
+    }
+
+    /** Applies one validated command in an existing transaction to the locked order. */
+    private Decision decide(
+            String number,
+            UUID requestKey,
+            Command command,
+            StaffDeviceSessions.Device device,
+            String bearer) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class,
+                        "decide(String,UUID,Command,StaffDeviceSessions.Device,String)");
+        try {
             if (requestKey == null
                     || command == null
                     || !("ACCEPT".equals(command.action()) || "DECLINE".equals(command.action()))) {
@@ -335,12 +437,21 @@ ON CONFLICT(order_id) DO NOTHING
             var order =
                     orders.findForUpdate(number)
                             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-            authorization.requireBranchAccess(order.getBranch().getId());
-            authorization.requirePermission(
+            var permission =
                     "ACCEPT".equals(command.action())
                             ? PermissionName.ORDER_START_PREPARATION
-                            : PermissionName.ORDER_CANCEL);
-            long actor = authorization.getCurrentStaff().getId();
+                            : PermissionName.ORDER_CANCEL;
+            long actor;
+            if (device == null) {
+                authorization.requireBranchAccess(order.getBranch().getId());
+                authorization.requirePermission(permission);
+                actor = authorization.getCurrentStaff().getId();
+            } else {
+                if (device.branchId() != order.getBranch().getId()) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                }
+                actor = devices.verify(bearer, permission).staffId();
+            }
             long id = order.getId();
             var keys =
                     jdbc.queryForList(
@@ -390,7 +501,10 @@ WHERE a.order_id=? AND a.state='PENDING' AND a.deadline>clock_timestamp()
             }
             return load(id);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "decide(String,UUID,Command)");
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "decide(String,UUID,Command,StaffDeviceSessions.Device,String)");
         }
     }
 

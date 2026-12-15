@@ -59,6 +59,7 @@ import java.util.List;
  * @param branchId the branch id
  * @param pickupSlotId the pickup slot id
  * @param branchAcceptanceStatus branch decision for enrolled paid orders, or null for legacy orders
+ * @param estimatedDeliveryAt estimated own delivery stop arrival from the confirmed trip
  */
 public record CustomerOrderResponse(
         String orderNumber,
@@ -105,4 +106,5 @@ public record CustomerOrderResponse(
         BigDecimal rebateDiscountAmount,
         Long branchId,
         Long pickupSlotId,
-        String branchAcceptanceStatus) {}
+        String branchAcceptanceStatus,
+        java.time.OffsetDateTime estimatedDeliveryAt) {}

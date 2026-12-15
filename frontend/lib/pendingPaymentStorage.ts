@@ -19,7 +19,9 @@ const STATUSES: PaymentStatus[] = [
 
 export function getPendingPaymentSnapshot(): string {
     if (typeof window === "undefined") return "";
-    return window.localStorage.getItem(STORAGE_KEY) ?? "";
+    const raw=window.localStorage.getItem(STORAGE_KEY)??"";
+    try{const generation=JSON.parse(raw)?.identityGeneration;if(generation!==undefined&&generation!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return "";}catch{/* Preserve legacy raw marker semantics. */}
+    return raw;
 }
 
 export function getServerPendingPaymentSnapshot(): string {
@@ -32,14 +34,16 @@ export function subscribeToPendingPayment(
     if (typeof window === "undefined") return () => {};
 
     const onStorage = (event: StorageEvent) => {
-        if (event.key === STORAGE_KEY) callback();
+        if (event.key === STORAGE_KEY || event.key==="gokul-customer-identity-revision") callback();
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener(CHANGE_EVENT, callback);
+    window.addEventListener("gokul-customer-identity-changed",callback);
 
     return () => {
         window.removeEventListener("storage", onStorage);
         window.removeEventListener(CHANGE_EVENT, callback);
+        window.removeEventListener("gokul-customer-identity-changed",callback);
     };
 }
 
@@ -49,7 +53,8 @@ export function parsePendingPayment(
     if (!value) return null;
 
     try {
-        const parsed = JSON.parse(value) as Partial<PendingPaymentSession>;
+        const parsed = JSON.parse(value) as Partial<PendingPaymentSession> & {identityGeneration?:string};
+        if(typeof window!=="undefined" && parsed.identityGeneration!==undefined && parsed.identityGeneration!==(window.localStorage.getItem("gokul-customer-identity-revision")??""))return null;
         if (
             typeof parsed.paymentId !== "number"
             || typeof parsed.orderNumber !== "string"
@@ -76,7 +81,9 @@ export function parsePendingPayment(
             paymentUrl: parsed.paymentUrl ?? null,
             checkoutKeyId: parsed.checkoutKeyId ?? null,
             expiresAt: parsed.expiresAt,
-            cartFingerprint: parsed.cartFingerprint
+            cartFingerprint: parsed.cartFingerprint,
+            cartRevision: typeof parsed.cartRevision==="string"?parsed.cartRevision:undefined,
+            reviewedRevision: typeof parsed.reviewedRevision==="string"?parsed.reviewedRevision:undefined
         };
     } catch {
         return null;
@@ -84,15 +91,25 @@ export function parsePendingPayment(
 }
 
 export function savePendingPayment(
-    payment: PendingPaymentSession
+    payment: PendingPaymentSession,
+    generation?:string
 ): void {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payment));
+    if (generation!==undefined && (window.localStorage.getItem("gokul-customer-identity-revision")??"")!==generation) return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({...payment, identityGeneration:generation??(window.localStorage.getItem("gokul-customer-identity-revision")??"")}));
     window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-export function clearPendingPayment(): void {
+export function clearPendingPayment(generation?:string, orderNumber?:string, paymentId?:number): void {
     if (typeof window === "undefined") return;
+    if (generation!==undefined && (!orderNumber || !isPendingPaymentCurrent(generation,orderNumber,paymentId))) return;
     window.localStorage.removeItem(STORAGE_KEY);
     window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
+/** A delayed payment response may not replace a different checkout or account. */
+export function isPendingPaymentCurrent(generation: string, orderNumber: string, paymentId?: number): boolean {
+    if ((window.localStorage.getItem("gokul-customer-identity-revision") ?? "") !== generation) return false;
+    const pending = parsePendingPayment(getPendingPaymentSnapshot());
+    return !pending || (pending.orderNumber === orderNumber && (paymentId === undefined || pending.paymentId === paymentId));
 }

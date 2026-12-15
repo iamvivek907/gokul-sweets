@@ -71,11 +71,17 @@ public class PaymentController {
                         "createPayment(CreatePaymentRequest,HttpServletRequest)");
         try {
             orderAccess.requireOrder(request.orderNumber().trim().toUpperCase(), servletRequest);
+            // Old cached clients may still look up an existing payment, but cannot start
+            // a new payment without proving which reservation the customer reviewed.
+            if (request.expectedUpdatedAt() == null)
+                throw new IllegalStateException(
+                        "Refresh checkout and review your order before starting payment.");
             return ResponseEntity.status(HttpStatus.CREATED)
                     .body(
                             paymentCheckoutService.initiatePayment(
                                     request.orderNumber().trim().toUpperCase(),
-                                    request.provider()));
+                                    request.provider(),
+                                    request.expectedUpdatedAt()));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

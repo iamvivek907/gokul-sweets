@@ -62,10 +62,34 @@ public class PaymentCheckoutService {
                         PaymentCheckoutService.class,
                         "initiatePayment(String,PaymentProviderType)");
         try {
+            return initiatePayment(orderNumber, requestedProvider, null);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    PaymentCheckoutService.class,
+                    "initiatePayment(String,PaymentProviderType)");
+        }
+    }
+
+    /** Resumes or creates a payment for a reviewed checkout revision. */
+    public PaymentResponse initiatePayment(
+            String orderNumber,
+            PaymentProviderType requestedProvider,
+            LocalDateTime expectedUpdatedAt) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        PaymentCheckoutService.class,
+                        "initiatePayment(String,PaymentProviderType,LocalDateTime)");
+        try {
             List<Payment> existingPending =
                     paymentRepository.findForOrderAndStatus(orderNumber, PaymentStatus.PENDING);
             if (!existingPending.isEmpty()) {
                 Payment existing = existingPending.getFirst();
+                if (expectedUpdatedAt != null
+                        && !expectedUpdatedAt.equals(existing.getOrder().getUpdatedAt()))
+                    throw new IllegalStateException(
+                            "This payment belongs to a changed reservation. Review the existing"
+                                    + " payment.");
                 if (features.isAcceptedCheckoutQuote()
                         && (existing.getOrder().getReservationExpiresAt() == null
                                 || !existing.getOrder()
@@ -94,7 +118,11 @@ public class PaymentCheckoutService {
             }
             PaymentProvider provider = routing.forNewPayment();
             Payment payment =
-                    paymentService.createPendingPayment(orderNumber, provider.providerType());
+                    expectedUpdatedAt == null
+                            ? paymentService.createPendingPayment(
+                                    orderNumber, provider.providerType())
+                            : paymentService.createPendingPayment(
+                                    orderNumber, provider.providerType(), expectedUpdatedAt);
             try {
                 PaymentCreationResult result = provider.createPayment(payment.getOrder(), payment);
                 payment = persistenceService.storeProviderDetails(payment.getId(), result);
@@ -129,7 +157,7 @@ public class PaymentCheckoutService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     PaymentCheckoutService.class,
-                    "initiatePayment(String,PaymentProviderType)");
+                    "initiatePayment(String,PaymentProviderType,LocalDateTime)");
         }
     }
 
@@ -390,7 +418,10 @@ public class PaymentCheckoutService {
                     result != null && result.checkoutKeyId() != null
                             ? result.checkoutKeyId()
                             : provider.checkoutKeyId(),
-                    payment.getExpiresAt());
+                    payment.getExpiresAt(),
+                    payment.getPaymentStatus() == PaymentStatus.PENDING
+                            ? payment.getOrder().getUpdatedAt()
+                            : null);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

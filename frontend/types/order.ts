@@ -68,6 +68,7 @@ export interface UpdatePendingOrderRequest {
     pickupType: PickupType;
     items: CreateOrderItemRequest[];
     quoteToken?: string;
+    expectedUpdatedAt?: string;
 }
 
 
@@ -121,6 +122,7 @@ export interface OrderResponse {
 export type BranchAcceptanceStatus = "PENDING" | "ACCEPTED" | "DECLINED" | "TIMED_OUT" | "CANCELLED";
 
 export interface CustomerOrderResponse {
+    estimatedDeliveryAt?: string | null;
     branchAcceptanceStatus?: BranchAcceptanceStatus | null;
     branchId?: number;
     pickupSlotId?: number | null;

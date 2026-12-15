@@ -1,0 +1,325 @@
+import SwiftUI
+import UserNotifications
+
+/// Operates the acceptance queue for the branch assigned to an approved staff device.
+@MainActor
+struct StaffQueueView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    let push: StaffPush
+    @State private var credential = DeviceAccess.read()
+    @State private var attempts: [String: Attempt] = [:]
+    @State private var declineOrder: String?
+    @State private var declineReason = ""
+    @State private var alertStatus = ""
+    @State private var updateAvailable = false
+
+    private struct Attempt {
+        let id = UUID()
+        let action: String
+        let reason: String
+    }
+    private struct PickupList:Decodable {let trips:[PickupTrip]}
+    private struct PickupTrip:Decodable,Identifiable {
+        let id:String;let rider:String;let state:String;let stops:[PickupStop]
+    }
+    private struct PickupStop:Decodable,Identifiable {
+        let orderId:Int64;let orderNumber:String;let state:String
+        var id:Int64 {orderId}
+    }
+    @State private var pickupTrips:[PickupTrip]=[]
+    @State private var queue: StaffQueue?
+    private static let credentialPrompt = "Enter a credential issued from the staff portal."
+    @State private var status = StaffQueueView.credentialPrompt
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            if scenePhase == .active {
+                List {
+                    Section("Device access") {
+                        SecureField(
+                            "Staff device credential",
+                            text: Binding(get: { credential }, set: updateCredential)
+                        )
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Load branch queue", action: loadQueue)
+                            .disabled(request != nil)
+                        if !DeviceAccess.read().isEmpty || queue != nil {
+                            Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
+                            Button("Send test alert") { Task { await pushAction(test: true) } }
+                            Button("Check alert health") { Task { await pushAction(test: false) } }
+                            Button("Sign out", role: .destructive, action: signOut)
+                        }
+                        if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
+                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
+                        if updateAvailable { Text("A newer Gokul Staff build is available.") }
+                        Text(status)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("staff.queue.status")
+                    }
+                    if let queue, !queue.orders.isEmpty {
+                        Section("Branch \(queue.branchId)") {
+                            ForEach(queue.orders) { order in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(order.orderNumber).font(.headline)
+                                    Text(order.state.capitalized)
+                                    if let deadline = order.responseDeadline {
+                                        Text("Response deadline \(deadline)")
+                                    }
+                                    if let handler = order.handler {
+                                        Text("Handled by \(handler)")
+                                    }
+                                    if order.state == "PENDING" {
+                                        HStack {
+                                            if let attempt = attempts[order.id] {
+                                                Button("Check or retry") { submit(order.id, attempt.action, attempt.reason) }
+                                            } else {
+                                                Button("Accept") { submit(order.id, "ACCEPT", "") }
+                                                Button("Decline", role: .destructive) {
+                                                    declineReason = ""
+                                                    declineOrder = order.id
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .disabled(request != nil)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    if !pickupTrips.isEmpty {
+                        Section("Grouped delivery pickups") {
+                            ForEach(pickupTrips) { trip in
+                                VStack(alignment:.leading,spacing:6) {
+                                    Text("\(trip.rider) · \(trip.stops.count) stops").font(.headline)
+                                    Text(trip.state.replacingOccurrences(of:"_",with:" ").capitalized).foregroundStyle(.secondary)
+                                    ForEach(trip.stops) {stop in Text("\(stop.orderNumber) · \(stop.state.capitalized)").font(.subheadline)}
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Paid order queue")
+            } else {
+                Text("Staff queue").accessibilityAddTraits(.isHeader)
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { resetQueue() }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            if !DeviceAccess.read().isEmpty {
+                await push.sync()
+                updateAvailable = await DeviceAPI.updateAvailable()
+            }
+            while !Task.isCancelled {
+                if request == nil && !DeviceAccess.read().isEmpty { loadQueue() }
+                try? await Task.sleep(for: .seconds(12))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .staffAlertStatus)) { event in
+            if let value = event.object as? String { alertStatus = value }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .staffOpenQueue)) { _ in
+            if request == nil && scenePhase == .active { loadQueue() }
+        }
+        .alert("Decline paid order", isPresented: Binding(
+            get: { declineOrder != nil }, set: { if !$0 { declineOrder = nil } }
+        )) {
+            TextField("Reason for declining", text: $declineReason)
+            Button("Back", role: .cancel) { declineOrder = nil }
+            Button("Decline", role: .destructive) {
+                if let order = declineOrder {
+                    let reason = declineReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if reason.isEmpty || reason.count > 240 { status = "Enter a reason of up to 240 characters." }
+                    else { submit(order, "DECLINE", reason) }
+                }
+                declineOrder = nil
+            }
+        } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
+    }
+
+    private func updateCredential(_ value: String) {
+        guard value != credential else { return }
+        resetQueue()
+        attempts = [:]
+        alertStatus = ""
+        if value != DeviceAccess.read() {
+            let previous = DeviceAccess.read()
+            DeviceAccess.clear()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            if !previous.isEmpty {
+                Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: previous) }
+            }
+        }
+        credential = value
+    }
+
+    private func resetQueue() {
+        request?.cancel()
+        request = nil
+        queue = nil
+        pickupTrips = []
+        status = Self.credentialPrompt
+    }
+
+    private func loadQueue() {
+        guard request == nil else { return }
+        let enteredCredential = credential
+        let token = enteredCredential.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            status = "Enter a valid staff device credential."
+            return
+        }
+        status = "Checking your assigned branch…"
+        request = Task {
+            do {
+                let result = try await StaffQueue.load(token: token)
+                guard !Task.isCancelled, credential == enteredCredential else { return }
+                if token != DeviceAccess.read() {
+                    DeviceAccess.save(token)
+                    Task { await push.sync() }
+                }
+                queue = result
+                if let data = try? await DeviceAPI.request("staff/trips",token:token),
+                   let pickups=try? JSONDecoder().decode(PickupList.self,from:data),
+                   !Task.isCancelled,credential==enteredCredential {pickupTrips=pickups.trips}
+                else {pickupTrips=[]}
+                guard !Task.isCancelled,credential==enteredCredential else{return}
+                for order in result.orders where order.state != "PENDING" { attempts.removeValue(forKey: order.id) }
+                status = result.orders.isEmpty
+                    ? "No paid orders in the queue for branch \(result.branchId)."
+                    : "\(result.orders.count) orders"
+            } catch {
+                guard !Task.isCancelled, credential == enteredCredential else { return }
+                queue = nil
+                if let failure = error as? DeviceAPI.Failure, [401, 403].contains(failure.status) {
+                    DeviceAccess.clear()
+                    credential = ""
+                    attempts = [:]
+                    status = "Your device session expired or lost access. Get a new credential."
+                } else {
+                    status = "Could not refresh the queue. Check your connection and retry."
+                }
+            }
+            request = nil
+        }
+    }
+
+    private func submit(_ order: String, _ action: String, _ reason: String) {
+        let token = DeviceAccess.read()
+        guard request == nil, !token.isEmpty,
+              order.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { return }
+        let attempt = attempts[order] ?? Attempt(action: action, reason: reason)
+        attempts[order] = attempt
+        let path = "staff/order-acceptance/" + order
+        status = "Checking the server’s decision…"
+        request = Task {
+            defer { if !Task.isCancelled { request = nil } }
+            do {
+                let result: StaffQueue.Decision
+                do {
+                    let data = try await DeviceAPI.request(path + "/decision", method: "POST", token: token,
+                        body: ["action": attempt.action, "reason": attempt.reason], key: attempt.id)
+                    result = try JSONDecoder().decode(StaffQueue.Decision.self, from: data)
+                } catch let failure as DeviceAPI.Failure where failure.status < 500 {
+                    guard !Task.isCancelled, token == DeviceAccess.read() else { return }
+                    attempts.removeValue(forKey: order)
+                    status = "Decision rejected. Refresh to check current order state and branch access."
+                    return
+                } catch {
+                    let data = try await DeviceAPI.request(path, token: token)
+                    result = try JSONDecoder().decode(StaffQueue.Decision.self, from: data)
+                }
+                guard !Task.isCancelled, token == DeviceAccess.read() else { return }
+                if result.state != "PENDING" {
+                    attempts.removeValue(forKey: order)
+                    if let queue {
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 })
+                    }
+                    status = "Server decision: \(result.state.capitalized)"
+                } else {
+                    status = "Decision still pending. Check or retry the same request."
+                }
+            } catch {
+                if !Task.isCancelled, token == DeviceAccess.read() {
+                    status = "Response uncertain. Check or retry the same request."
+                }
+            }
+        }
+    }
+
+    private func signOut() {
+        let token = DeviceAccess.read()
+        resetQueue()
+        DeviceAccess.clear()
+        credential = ""
+        attempts = [:]
+        alertStatus = ""
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        if !token.isEmpty { Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: token) } }
+    }
+
+    private func pushAction(test: Bool) async {
+        let token = DeviceAccess.read()
+        guard !token.isEmpty else { return }
+        let settings=await UNUserNotificationCenter.current().notificationSettings()
+        if settings.authorizationStatus == .denied || settings.soundSetting != .enabled {
+            alertStatus="Notifications or sound are disabled. Check iPhone Settings."
+            await push.sync()
+            return
+        }
+        let result: String
+        do {
+            if test {
+                _ = try await DeviceAPI.request("staff/push/test", method: "POST", token: token)
+                result = "Test queued. Listen for the sound on this phone."
+            } else {
+                let data = try await DeviceAPI.request("staff/push", token: token)
+                struct Health: Decodable { let registered: Bool; let configured: Bool; let testState: String? }
+                let health = try JSONDecoder().decode(Health.self, from: data)
+                result = health.registered && health.configured
+                    ? "Alert health: \(health.testState?.capitalized ?? "ready for a test")"
+                    : "Alert setup required. Check permissions and provider configuration."
+            }
+        } catch {
+            result = "Could not check alerts. Verify registration and try again."
+        }
+        if token == DeviceAccess.read() { alertStatus = result }
+    }
+}
+
+private struct StaffQueue: Decodable {
+    let branchId: Int64
+    let orders: [Decision]
+
+    struct Decision: Decodable, Identifiable {
+        let orderNumber: String
+        let state: String
+        let deadline: String
+        let handler: String?
+
+        var id: String { orderNumber }
+
+        var responseDeadline: String? {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions.insert(.withFractionalSeconds)
+            let date = iso.date(from: deadline) ?? ISO8601DateFormatter().date(from: deadline)
+            guard let date else { return nil }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_IN")
+            formatter.timeZone = TimeZone(identifier: "Asia/Kolkata")
+            formatter.dateFormat = "d MMM, h:mm a 'IST'"
+            return formatter.string(from: date)
+        }
+    }
+
+    static func load(token: String) async throws -> StaffQueue {
+        let data = try await DeviceAPI.request("staff/order-acceptance", token: token)
+        return try JSONDecoder().decode(StaffQueue.self, from: data)
+    }
+}

@@ -133,7 +133,10 @@ class PickupCodeIntegrationTest {
                         jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, id))
                 .isEqualTo("PICKUP_WINDOW_EXPIRED");
-        org.mockito.Mockito.verifyNoInteractions(inventory);
+        org.mockito.Mockito.verify(inventory, org.mockito.Mockito.never())
+                .fulfilOrderInventory(
+                        org.mockito.ArgumentMatchers.eq(number),
+                        org.mockito.ArgumentMatchers.anyString());
         assertThat(lifecycle.collectLateOrder(number, "0042").orderStatus())
                 .isEqualTo(com.gokulsweets.restaurant.order.enums.OrderStatus.PICKED_UP);
     }

@@ -1,4 +1,11 @@
 "use client";
+import {isPendingOrderCurrent} from "@/lib/pendingOrderStorage";
+
+import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
+import {checkoutIdentityGeneration,verifiedCheckoutScope} from "@/lib/checkoutAccount";
+import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
+import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
+import {checkoutConflict} from "@/lib/checkoutFulfillment";
 import {T} from "@/lib/language";
 
 
@@ -16,7 +23,7 @@ import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
 import {getStoredBranchSnapshot, parseStoredBranch} from "@/lib/branchStorage";
-import {getCartSnapshot, parseCart} from "@/lib/cartStorage";
+import {getCartSnapshot,getCartRevision,ensureCartRevision, parseCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
@@ -462,59 +469,68 @@ export default function DeliveryCheckPage() {
         }
         const draft: DeliveryOrderDraft = {quote: checked.request, windowId: selectedWindowId,
             addressLine: addressLine.trim(), customerName: customerName.trim(), customerPhone: phone};
+        const browserGeneration=checkoutIdentityGeneration();
         const requestRevision = revision.current;
         startCheckoutAction();
         try {
             const price = await previewDeliveryPrice(draft);
-            if (revision.current !== requestRevision ||
+            if (checkoutIdentityGeneration()!==browserGeneration || revision.current !== requestRevision ||
                 checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
             checkoutAttempt.current = null;
         } catch (error) {
-            if (revision.current === requestRevision)
+            if (checkoutIdentityGeneration()===browserGeneration && revision.current === requestRevision)
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not prepare a delivery price. Try again.");
         } finally {finishCheckoutAction();}
     }
 
-    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt) {
+    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt, generation:string) {
+        if(!isPendingOrderCurrent(generation,order.orderNumber))return;
         const pending = order.orderStatus === "PENDING_PAYMENT";
         const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
         const paymentNeedsFollowUp = order.paymentStatus != null && order.paymentStatus !== "FAILED" && order.paymentStatus !== "EXPIRED";
         const closed = order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired);
-        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
-        checkoutAttempt.current = null;
-        setRecovery(null);
         if (closed && !paymentNeedsFollowUp) {
+            clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
+            void releaseCheckout(attempt.idempotencyKey);
             void refreshAfterClosedReservation("That delivery reservation is closed.");
             return;
         }
         addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
         if (!pending) {
+            clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
+            void releaseCheckout(attempt.idempotencyKey);
             router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
             return;
         }
         savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
             branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
             totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint});
+            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint,cartRevision:attempt.cartRevision,reviewedRevision:order.updatedAt},generation);
+        if(!isPendingOrderCurrent(generation,order.orderNumber,true))return;
+        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
+        void releaseCheckout(attempt.idempotencyKey);
         router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
     }
 
     async function resolvePreviousReservation(action: "recover" | "retire") {
         if (!recovery || checkoutBusy.current || !identityChecked) return;
         const attempt = recovery;
+        const browserGeneration=checkoutIdentityGeneration();
         const accountGeneration = identityGeneration.current;
         const identityAtStart = observedPhone.current;
         startCheckoutAction();
         setRecoveryMessage("");
         function current() {
-            return !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
+            return checkoutIdentityGeneration()===browserGeneration && !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
         }
         try {
             if (action === "retire") {
                 await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey, attempt.proof);
+                if (!current()) return;
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                void releaseCheckout(attempt.idempotencyKey);
                 if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
                 setRecovery(saved => saved?.idempotencyKey === attempt.idempotencyKey ? null : saved);
                 if (!current()) return;
@@ -525,12 +541,13 @@ export default function DeliveryCheckPage() {
             const order = await recoverDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
             if (!current()) return;
             setVerificationAttemptKey(null);
-            if (order) openReservation(order, attempt);
+            if (order && isPendingOrderCurrent(browserGeneration,order.orderNumber)) openReservation(order, attempt,browserGeneration);
             else setRecoveryMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
         } catch (error) {
             if (!current()) return;
             if (error instanceof ApiError && error.status === 410) {
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
+                void releaseCheckout(attempt.idempotencyKey);
                 checkoutAttempt.current = null;
                 setRecovery(null);
                 setVerificationAttemptKey(null);
@@ -551,20 +568,23 @@ export default function DeliveryCheckPage() {
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
         const submitted = accepted;
         const branchAtSubmission = parseStoredBranch(getStoredBranchSnapshot())?.id;
-        const cartAtSubmission = parseCart(getCartSnapshot());
+        const cartSnapshot=ensureCartRevision();
+        const cartAtSubmission = parseCart(cartSnapshot);
         if (submitted.draft.quote.branchId !== cartAtSubmission.branchId ||
             (branchAtSubmission && submitted.draft.quote.branchId !== branchAtSubmission) ||
             submitted.fingerprint !== createCartFingerprint(cartAtSubmission.items) ||
             (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !checkoutAttempt.current)) {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
         }
+        const browserGeneration=checkoutIdentityGeneration();
         const requestRevision = revision.current;
         const pageSuspensionCountAtSubmission = pageSuspensionCount.current;
         function stillCurrent() {
             const liveCart = parseCart(getCartSnapshot());
-            return !leftPage.current && revision.current === requestRevision
+            return checkoutIdentityGeneration()===browserGeneration && !leftPage.current && revision.current === requestRevision
                 && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
                 && liveCart.branchId === submitted.draft.quote.branchId
+                && getCartSnapshot()===cartSnapshot
                 && createCartFingerprint(liveCart.items) === submitted.fingerprint;
         }
         startCheckoutAction(); setCheckoutMessage("");
@@ -576,7 +596,7 @@ export default function DeliveryCheckPage() {
             const saved = readDeliveryCheckoutAttempt(accountScope)
                 ?? (checkoutAttempt.current?.accountScope === accountScope ? checkoutAttempt.current : null)
                 ?? (recovery?.accountScope === accountScope ? recovery : null);
-            if (saved && saved.draftDigest !== draftDigest) {
+            if (saved && (saved.draftDigest !== draftDigest || (saved.cartRevision && saved.cartRevision!==getCartRevision(cartSnapshot)))) {
                 setRecovery(saved);
                 setCheckoutMessage("Check or release the previous delivery reservation before changing these details.");
                 return;
@@ -587,21 +607,26 @@ export default function DeliveryCheckPage() {
                 setCheckoutMessage("Review the delivery price again to start a new reservation.");
                 return;
             }
+            const conflict = checkoutConflict("delivery");
+            if (conflict) {setCheckoutMessage(conflict); return;}
             const attempt = saved ?? {...issued!, accountScope,
-                cartFingerprint: submitted.fingerprint, draftDigest};
+                cartFingerprint: submitted.fingerprint,cartRevision:getCartRevision(cartSnapshot), draftDigest};
+            await claimCheckout("delivery",attempt.idempotencyKey,{releaseKey:attempt.releaseKey,proof:attempt.proof,recoverable:true,scope:identity?verifiedCheckoutScope(identity):undefined},stillCurrent);
+            if(!stillCurrent())return;
             setRecovery(attempt);
             checkoutAttempt.current = attempt;
             saveDeliveryCheckoutAttempt(attempt);
             const order = await createDeliveryOrder({...submitted.draft,
                 acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey, attemptProof: attempt.proof},
                 attempt.idempotencyKey);
+            if (checkoutIdentityGeneration()!==browserGeneration || !isPendingOrderCurrent(browserGeneration,order.orderNumber))return;
             if (!stillCurrent()) {
                 if ((leftPage.current || pageSuspensionCount.current !== pageSuspensionCountAtSubmission) &&
                     readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
                 await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
-            openReservation(order, attempt);
+            openReservation(order, attempt,browserGeneration);
         } catch (error) {
             if (stillCurrent()) {
                 setRecovery(checkoutAttempt.current);
@@ -638,6 +663,7 @@ export default function DeliveryCheckPage() {
     const showCheckout = !!(!recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
 
     return <AppShell showSocialPopup={false}>
+        <FulfillmentNavigation mode="delivery" available />
         <div className={styles.page}>
             <div className={styles.frame}>
                 <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
@@ -661,6 +687,7 @@ export default function DeliveryCheckPage() {
                     </section>
                 )}
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
+                <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
                 <p className={styles.intro}>Tell us your area to prepare a delivery check. Pickup is still available at your selected branch.</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
@@ -703,7 +730,7 @@ export default function DeliveryCheckPage() {
                                    onChange={event => {setPin(event.target.value); setDevicePoint(null); setLocationState("idle"); invalidateArea();}}
                                    placeholder={features.deliveryAddressBoundaries ? "e.g. 26.85, 80.94" : "Paste a map link or enter a landmark"} />
                             <p className={styles.hint}>{features.deliveryAddressBoundaries
-                                ? "We use your pin to check delivery boundaries and may reuse it to refresh availability during this visit. We keep it in this page’s memory until you change accounts or leave. You may use device location instead."
+                                ? "We use your pin to check delivery boundaries and plan your delivery after checkout. Your delivery location is available only to authorized delivery operations. You may use device location instead."
                                 : "The optional map pin or landmark stays on this page. When available, locality and PIN go to the server for a provisional check."}</p>
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>

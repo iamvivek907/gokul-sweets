@@ -66,4 +66,27 @@ class PaymentMinimumAmountTest {
         assertThat(service.createPendingPayment("ORDER", PaymentProviderType.PHONEPE).getAmount())
                 .isEqualByComparingTo("0.99");
     }
+
+    @Test
+    void samePriceReplacementCannotStartPaymentUsingAnEarlierReviewedRevision() {
+        var order = order("100.00");
+        var newRevision = LocalDateTime.of(2026, 12, 15, 15, 0, 1);
+        order.setUpdatedAt(newRevision);
+        assertThatThrownBy(
+                        () ->
+                                service.createPendingPayment(
+                                        "ORDER",
+                                        PaymentProviderType.PHONEPE,
+                                        newRevision.minusSeconds(1)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("reservation changed");
+        verify(payments, never()).save(any());
+        verifyNoInteractions(rebates);
+        when(payments.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        assertThat(
+                        service.createPendingPayment(
+                                        "ORDER", PaymentProviderType.PHONEPE, newRevision)
+                                .getAmount())
+                .isEqualByComparingTo("100.00");
+    }
 }

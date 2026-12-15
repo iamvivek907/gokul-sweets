@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 /** Keeps native verification and renewal separate from credential issuance in the staff portal. */
@@ -24,6 +25,19 @@ import java.util.UUID;
 public class StaffDeviceSessionController {
 
     private final StaffDeviceSessions sessions;
+
+    /** Returns the current account’s active devices in its selected authorized branch. */
+    @GetMapping("/api/admin/auth/device-sessions")
+    public ResponseEntity<List<StaffDeviceSessions.Device>> list(@RequestParam long branchId) {
+        final long started = MethodTiming.start(StaffDeviceSessionController.class, "list(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(sessions.list(branchId));
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessionController.class, "list(long)");
+        }
+    }
 
     /**
      * Creates a device under the authenticated web account and selected branch.
@@ -121,6 +135,34 @@ public class StaffDeviceSessionController {
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(started, StaffDeviceSessionController.class, "signOut(String)");
+        }
+    }
+
+    /** Lists authorized branch devices for managers. */
+    @GetMapping("/api/admin/branches/{branchId}/staff-devices")
+    public ResponseEntity<List<StaffDeviceSessions.Device>> managed(@PathVariable long branchId) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessionController.class, "managed(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(sessions.managedList(branchId));
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessionController.class, "managed(long)");
+        }
+    }
+
+    /** Revokes a branch device on behalf of the manager. */
+    @DeleteMapping("/api/admin/branches/{branchId}/staff-devices/{id}")
+    public ResponseEntity<Void> managedRevoke(@PathVariable long branchId, @PathVariable UUID id) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessionController.class, "managedRevoke(long,UUID)");
+        try {
+            sessions.managedRevoke(branchId, id);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(
+                    started, StaffDeviceSessionController.class, "managedRevoke(long,UUID)");
         }
     }
 }

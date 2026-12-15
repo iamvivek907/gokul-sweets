@@ -83,7 +83,7 @@ test('existing image caches do not hide the versioned corrected install assets',
  let result;handlers.get('fetch')({request:{method:'GET',url:'https://shop.example/icons/icon-192.png?v=20261007g2',destination:'image'},respondWith(promise){result=promise;},waitUntil(promise){jobs.push(promise);}});
  assert.equal(await (await result).text(),'corrected-icon');await Promise.all(jobs);assert.deepEqual(requests,['https://shop.example/icons/icon-192.png?v=20261007g2']);
  assert.equal(await cached.get('https://shop.example/icons/icon-192.png').text(),'old-icon');
- assert.equal(await stores.get('gokul-images-v3').get('https://shop.example/icons/icon-192.png?v=20261007g2').clone().text(),'corrected-icon');
+ assert.equal(await stores.get('gokul-images-v4').get('https://shop.example/icons/icon-192.png?v=20261007g2').clone().text(),'corrected-icon');
  let intercepted=false;handlers.get('fetch')({request:{method:'GET',url:'https://shop.example/api/orders/1',destination:''},respondWith(){intercepted=true;}});assert.equal(intercepted,false);
 });
 

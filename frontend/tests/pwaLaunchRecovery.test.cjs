@@ -188,7 +188,7 @@ test("a clean EOF before the retry link rejects the new opening screen and never
  let writes=0,requests=0;
  const f=fixture(async()=>++requests===1?html():new Response("Unavailable",{status:503}),{
   open:async()=>({put:async()=>{writes++;}}),
-  match:async(_request,{cacheName})=>cacheName==="gokul-pages-v3"&&requests>1?html():undefined
+  match:async(_request,{cacheName})=>cacheName==="gokul-pages-v4"&&requests>1?html():undefined
  });
  assert.equal((await f.navigate("/menu")).status,503);
  await f.background;
@@ -274,7 +274,7 @@ test("exact cached storefront pages remain usable during outages",async()=>{
   return cached;
  }});
  assert.equal(await f.navigate("/menu?from=home"),cached);
- assert.deepEqual(reads,[[origin+"/menu?from=home","gokul-pages-v3"]]);
+ assert.deepEqual(reads,[[origin+"/menu?from=home","gokul-pages-v4"]]);
 });
 
 test("cache writes are opportunistic and a stalled cache read cannot hide recovery",async()=>{

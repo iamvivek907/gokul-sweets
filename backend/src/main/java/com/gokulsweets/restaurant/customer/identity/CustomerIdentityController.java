@@ -218,6 +218,16 @@ public class CustomerIdentityController {
                                     () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
             Map<String, Object> identity = new HashMap<>();
             identity.put("authenticated", true);
+            // Pseudonymous checkout namespace: stable for this verified subject, no phone or token.
+            identity.put(
+                    "checkoutScope",
+                    java.util.HexFormat.of()
+                            .formatHex(
+                                    VerifiedCustomerSessionStore.digest(
+                                            "checkout:"
+                                                    + environment.name()
+                                                    + ":"
+                                                    + subject.get())));
             identity.put("phone", profile.phone());
             if (profile.name() != null) identity.put("name", profile.name());
             if (features.isCustomerAccountHub()

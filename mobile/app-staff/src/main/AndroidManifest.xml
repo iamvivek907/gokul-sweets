@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="Gokul Staff DEV" android:theme="@style/Theme.Gokul" android:usesCleartextTraffic="false" android:allowBackup="false">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:name="in.gokulsweets.staff.StaffApplication" android:label="Gokul Staff DEV" android:theme="@style/Theme.Gokul" android:usesCleartextTraffic="false" android:allowBackup="false">
+        <service android:name="in.gokulsweets.staff.StaffNotifications" android:exported="false">
+            <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+        </service>
         <activity android:name="in.gokulsweets.staff.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

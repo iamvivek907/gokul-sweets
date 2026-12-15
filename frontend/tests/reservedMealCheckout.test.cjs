@@ -10,7 +10,7 @@ function fixture({missingChoices=false,quoteFails=false,changeDuringQuote=false}
  const meal={instanceId:'meal1',mealId:1,version:1,quantity:1,title:'Lunch',optionIds:['main','side'],total:120,regularTotal:150,components:[{productId:1,quantity:1,weightGrams:null},{productId:2,quantity:1,weightGrams:null}]};
  let cart=meals.addMeal({branchId:1,items:[{product:{id:3,name:'Drink',price:20,saleMode:'UNIT',available:true},quantity:1,weightGrams:null}]},meal,products,1);if(missingChoices)cart={...cart,meals:undefined};
  let raw=JSON.stringify(cart),pickup={date:'2026-10-31',slot:{id:1},pickupType:'NORMAL'},pending={orderNumber:'TEST',branchId:1},quoted,updated;const original=raw;
- const env={exports:{},AbortSignal,Error,JSON,Promise,orderNumber:'TEST',features:{acceptedCheckoutQuote:true},getCartSnapshot:()=>raw,getPickupSlotSnapshot:()=>JSON.stringify(pickup),getStoredBranchSnapshot:()=>'{"id":1}',getPendingOrderSnapshot:()=>JSON.stringify(pending),getCustomerSnapshot:()=>'{"name":"Customer","phone":"9876543210"}',parseCart:storage.parseCart,parsePickupSlot:JSON.parse,parseCustomerDetails:JSON.parse,parsePendingOrder:JSON.parse,adjustCartItems:meals.adjustCartItems,availabilityItems:availability.availabilityItems,getCustomerOrder:async()=>({orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:[{productName:'Main',mealLabel:'Lunch'}]}),previewCheckoutQuote:async request=>{quoted=request;if(quoteFails)throw Error('Quote rejected');if(changeDuringQuote)raw+=' ';return {token:'q'};},updatePendingCheckout:async(number,request)=>{updated=request;const subtotal=request.items.reduce((n,i)=>n+cart.items.find(c=>c.product.id===i.productId).product.price*i.quantity,0)-(request.items[0].mealSelections?.length?30:0);return {orderStatus:'PENDING_PAYMENT',items:[],totalAmount:subtotal};},saveCart:value=>{cart=meals.reconcileCartMeals(value);raw=JSON.stringify(cart);},savePickupSlot:value=>pickup=value,savePendingOrder:value=>pending=value,createCartFingerprint:items=>JSON.stringify(items.map(i=>i.mealIdentity??'')),getAvailableRebates:async()=>[],apiClient:async()=>[],onRefreshRequiredChange:()=>{},onUpdateError:()=>{},CheckoutUpdateUncertainError:refresh.CheckoutUpdateUncertainError};
+ const env={exports:{},AbortSignal,Error,JSON,Promise,checkoutIdentityGeneration:()=>"a",markReservationRecheck:()=>{pending={...pending,reservationRecheckRequired:true,priceReviewRequired:true};},orderNumber:'TEST',features:{acceptedCheckoutQuote:true},getCartSnapshot:()=>raw,getCartRevision:storage.getCartRevision,ensureCartRevision:()=>raw,getPickupSlotSnapshot:()=>JSON.stringify(pickup),getStoredBranchSnapshot:()=>'{"id":1}',getPendingOrderSnapshot:()=>JSON.stringify(pending),getCustomerSnapshot:()=>'{"name":"Customer","phone":"9876543210"}',parseCart:storage.parseCart,parsePickupSlot:JSON.parse,parseCustomerDetails:JSON.parse,parsePendingOrder:JSON.parse,adjustCartItems:meals.adjustCartItems,availabilityItems:availability.availabilityItems,getCustomerOrder:async()=>({orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:[{productName:'Main',mealLabel:'Lunch'}]}),previewCheckoutQuote:async request=>{quoted=request;if(quoteFails)throw Error('Quote rejected');if(changeDuringQuote)raw+=' ';return {token:'q'};},updatePendingCheckout:async(number,request)=>{updated=request;const subtotal=request.items.reduce((n,i)=>n+cart.items.find(c=>c.product.id===i.productId).product.price*i.quantity,0)-(request.items[0].mealSelections?.length?30:0);return {orderStatus:'PENDING_PAYMENT',items:[],totalAmount:subtotal};},saveCart:value=>{cart=meals.reconcileCartMeals(value);raw=JSON.stringify(cart);},savePickupSlot:value=>pickup=value,savePendingOrder:value=>pending=value,createCartFingerprint:items=>JSON.stringify(items.map(i=>i.mealIdentity??'')),getAvailableRebates:async()=>[],apiClient:async()=>[],onRefreshRequiredChange:()=>{},onUpdateError:()=>{},CheckoutUpdateUncertainError:refresh.CheckoutUpdateUncertainError};
  for(const [,name] of handler.matchAll(/\b(set[A-Z]\w*)\(/g))env[name]=()=>{};
  vm.runInNewContext(ts.transpileModule('export '+handler,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,env);
  return {env,run:env.exports.refreshAfterAddition,get cart(){return cart},get quoted(){return quoted},get updated(){return updated},get pending(){return pending},get pickup(){return pickup},get raw(){return raw},original};
@@ -35,7 +35,8 @@ function findReviewHandler(node){
 findReviewHandler(reviewAst);assert.ok(reviewHandler);
 function reviewFixture(options={}){
  const f=fixture(options),env=f.env;
- Object.assign(env,{branch:{id:1},pendingOrder:{...f.pending,orderStatus:'PENDING_PAYMENT'},quoteEnabled:true,checkoutQuoteKey:()=> 'quote-key'});
+ let generation='a';
+ Object.assign(env,{checkoutIdentityGeneration:()=>generation,isPendingOrderCurrent:(captured,number)=>captured===generation&&f.pending.orderNumber===number,switchAccount:()=>{generation='b';},markReservationRecheck:(captured,number)=>{if(captured===generation&&f.pending.orderNumber===number)env.savePendingOrder({...f.pending,reservationRecheckRequired:true,priceReviewRequired:true});},branch:{id:1},pendingOrder:{...f.pending,orderStatus:'PENDING_PAYMENT'},quoteEnabled:true,checkoutQuoteKey:()=> 'quote-key'});
  for(const [,name] of reviewHandler.matchAll(/\b(set[A-Z]\w*)\(/g))env[name]=()=>{};
  vm.runInNewContext(ts.transpileModule('exports.apply='+reviewHandler,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,env);
  return {f,apply:env.exports.apply};
@@ -56,4 +57,42 @@ test('review permits explicit removal of an included dish with a visible notice'
 test('review permits ordinary reserved orders without meal choices',async()=>{
  const {f,apply}=reviewFixture({missingChoices:true});f.env.getCustomerOrder=async()=>({orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:[{productName:'Main'}]});
  await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});assert.ok(f.updated);assert.equal(f.updated.items[0].mealSelections,undefined);
+});
+
+test('review ignores an update that completes after the customer account changes',async()=>{
+ const {f,apply}=reviewFixture();
+ const update=f.env.updatePendingCheckout;
+ f.env.updatePendingCheckout=async(...args)=>{const result=await update(...args);f.env.switchAccount();return result;};
+ await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});
+ assert.equal(f.pickup.slot.id,1);assert.equal(f.raw,f.original);assert.equal(f.pending.totalAmount,undefined);
+});
+test('review never submits the update if the account changes during quote retrieval',async()=>{
+ const {f,apply}=reviewFixture();
+ const preview=f.env.previewCheckoutQuote;
+ f.env.previewCheckoutQuote=async(...args)=>{const result=await preview(...args);f.env.switchAccount();return result;};
+ await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});
+ assert.equal(f.updated,undefined);assert.equal(f.raw,f.original);
+});
+
+test('late same-order adjustment preserves newer cart, slot and reservation and marks recheck',async()=>{
+ const {f,apply}=reviewFixture();
+ const update=f.env.updatePendingCheckout;
+ f.env.updatePendingCheckout=async(...args)=>{
+    const result=await update(...args);
+    f.env.saveCart({...f.cart,items:f.cart.items.map(i=>i.product.id===3?{...i,quantity:7}:i)});
+    f.env.savePickupSlot({date:"2026-10-31",slot:{id:9},pickupType:"NORMAL"});
+    f.env.savePendingOrder({...f.pending,orderStatus:"PENDING_PAYMENT",pickupSlotId:9,totalAmount:260});
+    return {...result,pickupSlotId:2};
+ };
+ await assert.rejects(apply(f.cart.items,{date:"2026-10-31",slot:{id:2},pickupType:"NORMAL"}),/Recheck the reservation/);
+ assert.equal(f.pickup.slot.id,9);
+ assert.equal(f.cart.items.find(i=>i.product.id===3).quantity,7);
+ assert.equal(f.pending.totalAmount,260);
+ assert.equal(f.pending.reservationRecheckRequired,true);
+});
+test('review sends the revision observed from the server, not a locally fabricated timestamp',async()=>{
+ const {f,apply}=reviewFixture();
+ f.env.getCustomerOrder=async()=>({orderStatus:"PENDING_PAYMENT",paymentStatus:null,items:[],updatedAt:"2026-12-15T15:00:00.123456"});
+ await apply(f.cart.items,{date:"2026-10-31",slot:{id:2},pickupType:"NORMAL"});
+ assert.equal(f.updated.expectedUpdatedAt,"2026-12-15T15:00:00.123456");
 });

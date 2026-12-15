@@ -1,0 +1,175 @@
+# Grouped delivery dispatch
+
+## Design and configuration
+
+The existing delivery pilot remains available. Enable grouped trips separately with
+`GOKUL_DELIVERY_TRIPS_ENABLED=true` after DEV validation, and `GOKUL_DELIVERY_TRIPS_AUTO_ENABLED=true`
+only after staff rehearse trip offers and handoffs. Both default off. The existing delivery pilot
+and economics features must also be enabled.
+
+Store verified delivery pins only after order creation, separately from public order summaries.
+Provide branch coordinates and roster availability for the intended service windows. An approved
+rider shares current foreground location only during an active shift. An old location (over two
+minutes) cannot qualify for matching. Paused, stale, suspended and revoked devices cannot receive
+new assignments. A phone logged out online has its credential revoked and requires reapproval.
+A disconnected phone becomes stale; the supervisor can revoke it immediately from the portal.
+
+Set `GOKUL_DELIVERY_ROUTING_URL` to a trusted OSRM-compatible driving table service that supports
+duration and distance annotations. The service receives coordinates only, and must be approved
+for the branch's customer location data. The default is empty. A missing or failed routing provider
+uses clearly labelled conservative straight-line-based road estimates for previews. Automatically
+offering estimated routes requires the explicit DEV setting `GOKUL_DELIVERY_TRIPS_ALLOW_ESTIMATES=true`
+(default false). Production requires a validated road matrix, calibrated uncertainty and actual
+device rehearsals. No external route service is provisioned by this change.
+
+The optimizer evaluates every feasible permutation of one to three stops in a bounded horizon
+of up to 12 candidate orders and 20 riders. For each rider/subset it keeps the lowest scoring
+sequence. A bitmask dynamic program selects mutually exclusive trips, maximizing served orders,
+then earliest service-window priority, then minimizing the planning score. The result is exact
+within the supplied bounded candidates and model. Future orders and actual traffic remain uncertain.
+The larger 60-order scan builds the shortlist using complete feasible route witnesses. A stop
+that needs a preceding delivery keeps that dependency even if it ranks beyond the first 12.
+Replacement planning reserves committed stops and a compatible expansion before other candidates.
+If a deadline-first shortlist leaves fleet capacity unused, even when only one rider is
+available, a second bounded solve retains its
+assigned stops and adds feasible, disjoint witnesses for idle riders, then compatible expansions.
+It replaces the first plan only if it serves more orders. Viable overflow is deferred, not labelled
+unserviceable; neither bounded solve claims a fleet-wide optimum over all sixty orders.
+A busy rider may receive a future offer only if the projected return plus the two-minute pickup
+buffer fits the departure. Reservation, acceptance and background revalidation use that same
+boundary. Live location updates recalculate remaining confirmed trip ETAs without changing stop
+order, and synchronize return predictions with reservation and acceptance under the rider lock.
+Route results computed outside locks are applied only if the GPS sample, trip revision and
+ordered active destinations (including coordinates and window starts) still match under the
+rider and trip locks; otherwise the next refresh recomputes the route.
+Admin previews and revision comparisons do not advance the dispatch cursor. A successful
+reservation restarts the scan from the earliest deadline; an empty full page advances the cursor.
+
+Readiness uses staff's known estimate or the conservative window-based fallback. Only accepted
+paid orders enter the plan, and customer window ends provide the conservative delivery deadline.
+Capacity uses item/package units and weight estimates; validate packaging with staff. Configurable
+defaults are 12 units per rider and 10 minutes maximum ready hold. Set
+`GOKUL_DELIVERY_TRIPS_PACKAGE_CAPACITY` and `GOKUL_DELIVERY_TRIPS_MAX_READY_HOLD_MINUTES` for the
+shop's actual packaging and product handling policy. The branch-wide hold limit must be set
+conservatively for its most sensitive product. Per-product holding policies and trained preparation
+forecasts are later refinements.
+
+The optional `GOKUL_DELIVERY_TRIPS_PREDICTIVE_HOLD=true` uses a bounded historical delivery
+frequency heuristic to consider brief discretionary batching waits; it defaults off. It will not
+extend a customer's deadline or configured holding limit. Calibrate against observed demand
+before enabling. The cost score combines configurable example base/per-stop/per-km and wait
+coefficients with customer wait and recent workload. These are planning estimates, not payroll
+or a promise of rider earnings. Set the base, per-stop, per-km and wait coefficients through
+`GOKUL_DELIVERY_TRIPS_BASE_PAYOUT`, `GOKUL_DELIVERY_TRIPS_PER_STOP_PAYOUT`,
+`GOKUL_DELIVERY_TRIPS_PER_KM_PAYOUT` and `GOKUL_DELIVERY_TRIPS_WAIT_PER_MINUTE`.
+The portal and rider app display the estimated rider payout, separately from the optimizer’s planning score. Actual payroll reconciliation is a separate workflow.
+
+## Workflow
+
+1. Dispatch board lists grouped trips, route source, estimates and orders requiring attention.
+   Optimize to preview; offer to recompute and reserve the selected trips. Automatic planning
+   is separately controlled. An isolated scheduled worker refreshes ETAs, expires and releases
+   invalid uncollected trips, and replans eligible branches. Provider latency cannot delay the
+   staff acceptance scheduler.
+2. The rider app shows own offers, stop sequence and estimated times. Accept or decline the
+   complete trip. Offers expire after 45 seconds, release the order reservations, and avoid
+   immediately repeating a refused/expired offer to the same rider. The app polls while active;
+   background arrival and sound require physical testing and further rider notification support.
+3. Staff sees the grouped pickup list. Confirm all pickups on the branch dispatch desk after
+   all packages are ready. Existing staff order transitions and permissions perform the
+   dispatch in a transaction, checking current rider eligibility and the whole group's readiness.
+4. The rider sees only destinations of accepted trips. Confirm each delivered stop; existing
+   loyalty and customer notification effects run once for the delivered transition. Customer
+   order detail exposes only its own estimated arrival. A changed route ETA does not change
+   the promised window.
+5. Release an uncollected trip from the desk or on revoked/stale rider presence and replan;
+   active in-transit trips remain with their original rider until manually resolved/exception
+   handling. Existing pilot exception and customer contact procedures continue. A rider may
+   have one active trip and one future pending trip. Unique order reservations and ordered
+   database row locks prevent duplicate offers and conflicting manual assignments.
+
+## Verification
+
+The repeatable simulation covers the five-order scenario, hard deadlines, tight holding limits,
+capacity, busy riders, unreachable roads and eligibility. PostgreSQL integration tests verify
+offers, repeated acceptance, grouped assignment, stale/revoked rider dispatch rejection and
+release. Browser tests exercise shared checkout claims across windows. Real-device GPS,
+live routing, signed push, offline/locked-device behavior, actual delivery costs and kitchen
+rehearsal remain DEV release gates. Recalibrate planning coefficients against observed outcomes.
+
+## Review hardening and rolling revisions
+
+Uncollected accepted trips with at least 60 seconds before pickup may be expanded by a new,
+distinct offer identifier. The planner retains all previously accepted stops as mandatory,
+checks the latest deadlines and holding limit, and reserves the additional stops in the
+pending revision without cancelling the accepted trip. The rider sees a revised-offer label,
+new stop list and estimated payout. Acceptance transfers the reservations atomically;
+original-trip dispatch cancels the pending revision. If a revision fails reservation revalidation the old
+accepted trip remains unchanged. Acceptance checks the current preparation estimate and pickup
+grace for each still-preparing stop as well as holding time, rider eligibility and delivery window.
+If the rider declines or the revised offer expires,
+only newly proposed stops return to the queue; original assignments remain accepted. The
+short retry cooldown applies to genuinely rejected, expired or cancelled offers, not a successful
+supersession or an existing commitment copied into a declined amendment. No order
+is considered picked up before explicit acceptance and atomic desk dispatch.
+No changes to a collected trip are made automatically.
+
+For a known future order the optimizer can plan a later pickup subject to the promised
+deadline and configured maximum ready hold. Optional historical holding now supports a
+configurable discretionary horizon (`GOKUL_DELIVERY_TRIPS_PREDICTIVE_WAIT_MINUTES`, default 2);
+it requires sufficient delivery-window and ready-hold slack. Do not increase it just to
+group hot food. A late-arriving order cannot retroactively join a collected trip.
+Missing pins, expired deadlines and exhausted holding limits are reported separately from
+the bounded dispatch candidate set, so they do not starve new orders. Busy riders whose
+updated return prediction invalidates the future pickup are released and replanned;
+the two-minute pickup buffer is not an additional acceptance grace. A supervisor can rescue an in-transit trip only after confirming physical custody transfer,
+selecting an available rider and recording reason, compensation and revised ETAs. Completed
+stops and inventory remain unchanged. The original trip is RESCUED, the remaining assignments
+move atomically, and the failed rider is paused. Delivery-window starts constrain planned arrivals.
+
+The grouped pickup API locks current trip membership and validates every order. Legacy
+per-order handoff disallows a grouped assignment. Delivery completion uses a shared
+terminal-effects service for admin and rider, including inventory fulfilment, loyalty,
+customer notification and trip completion. The lock order is orders (ascending IDs),
+rider where applicable, trip, assignment/stop; ETA refresh locks trip then stops and
+never takes order/rider locks. Concurrent final stops serialize on their trip. GPS matches
+use the actual sample timestamp and accuracy (100 m or better), reject aged/out-of-order
+samples, and clear location on duty changes; the fix must be from the current shift.
+
+### Rider alerts
+
+Rider push is independent of staff alert queues. Android uses a high-priority delivery-offer
+notification channel with vibration, expiry and a deep link to the approved workspace.
+iOS uses APNs with the rider app topic and default sound. The durable outbox leases
+unexpired offers, checks the live rider credential and sends generic notifications (no
+address, pay or order information). Foreground polling reconciles the server state and
+displays the offer deadline, including after tapping a notification. Server presence
+and recent GPS still gate new assignments: locked/background phones do not continuously
+publish location in this release. An offline/stale rider receives no new assignment,
+and expired offers are released. A separate background-location rollout requires physical
+Android/iPhone testing and explicit location permission.
+
+Register the Rider DEV Android app (`in.gokulsweets.rider.dev`) in the same authorized
+Firebase project as the existing FCM service account. Set the public build identifiers
+`GOKUL_RIDER_FCM_APP_ID`, `GOKUL_RIDER_FCM_API_KEY`, `GOKUL_RIDER_FCM_PROJECT_ID` and
+`GOKUL_RIDER_FCM_SENDER_ID` as repository variables or local build environment variables.
+Set `GOKUL_RIDER_PUSH_APNS_TOPIC` to the signed rider app bundle identifier; use the existing
+secure APNs key/team configuration with push enabled for that app and the correct
+sandbox/production environment. Builds without provider identifiers remain usable for
+foreground polling, but do not claim push is configured. Physically test locked phones,
+decline, expiry, background-to-foreground transitions, sound permission, device replacement
+and provider token rotation before enabling automatic dispatch.
+
+Checkout recovery stores only an opaque claim (and delivery release proof) in IndexedDB.
+The explicit recovery action verifies pickup ownership against the current account and
+atomically finds or retires an unconfirmed idempotency key. A recovered pending order
+is recorded before releasing the claim; a different verified account cannot read or retire
+an existing account-bound key. Delivery uses the original signed release capability and
+existing recovery endpoint. Older guest claims retain the bounded legacy expiry; verified
+checkout claims support explicit recovery after closing the original tab.
+
+### CR-19–CR-26 follow-up (build 4)
+
+The prefilter now retains orders feasible after a preceding stop rather than requiring individual feasibility, using a bounded prefix search and a bulk query for rider/order eligibility. Receipt of an offer still requires a fresh on-duty GPS fix. Customer ETA is omitted when the last location, route estimate or arrival time is stale. Android's visible-shift foreground service and iOS background location indicator preserve on-duty sampling when navigating in other apps; revocation, paused/off-duty state and missing fresh data must fail closed. Signed-device rehearsals remain mandatory.
+
+Grouped delivery completion uses a private, order-owner handover code with persisted failed-attempt limits; early confirmation before the booked window is rejected. A branch-management supervisor can confirm a delivery exception under the existing authorized order transition, with a trip event and staff actor. No customer code is exposed in rider or staff trip payloads. Guest or unverified customers who cannot obtain an owner-only code use the supervisor exception. The operation remains idempotent after successful delivery.

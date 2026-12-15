@@ -6,7 +6,17 @@ apply from: rootProject.file('app-config.gradle')
 
 android {
     namespace 'in.gokulsweets.rider'
+    buildFeatures { buildConfig = true }
     defaultConfig {
+        for (key in ['GOKUL_RIDER_FCM_APP_ID','GOKUL_RIDER_FCM_API_KEY','GOKUL_RIDER_FCM_PROJECT_ID','GOKUL_RIDER_FCM_SENDER_ID']) {
+            def value = System.getenv(key) ?: ''
+            if (!(value ==~ /[A-Za-z0-9_:.\-]*/)) throw new GradleException("Invalid rider Firebase build setting: " + key)
+            buildConfigField 'String', key, '"' + value + '"'
+        }
         applicationId 'in.gokulsweets.rider'
     }
+}
+
+dependencies {
+    implementation 'com.google.firebase:firebase-messaging:24.1.2'
 }

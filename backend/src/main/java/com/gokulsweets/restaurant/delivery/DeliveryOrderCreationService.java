@@ -164,6 +164,11 @@ public class DeliveryOrderCreationService {
                 order.addItem(item);
             }
             Order saved = orders.saveAndFlush(order);
+            jdbc.update(
+                    "INSERT INTO delivery_order_points(order_id,latitude,longitude) VALUES (?,?,?)",
+                    saved.getId(),
+                    request.quote().latitude(),
+                    request.quote().longitude());
             if (flags.isDeliveryEconomics()) {
                 var e = prepared.economics();
                 jdbc.update(
@@ -542,7 +547,7 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
 SELECT o.id,o.order_number,o.branch_id,o.delivery_window_id,o.order_status,o.total_amount,
        o.reservation_expires_at,o.created_at,
        (SELECT p.payment_status FROM payments p WHERE p.order_id=o.id
-        ORDER BY p.created_at DESC,p.id DESC LIMIT 1)
+        ORDER BY p.created_at DESC,p.id DESC LIMIT 1),o.updated_at
 FROM orders o WHERE o.id=?
 """,
                     (rs, row) -> {
@@ -559,7 +564,8 @@ FROM orders o WHERE o.id=?
                                 rs.getObject(8, LocalDateTime.class),
                                 deadline != null
                                         && !deadline.isAfter(LocalDateTime.now(inventoryClock)),
-                                payment == null ? null : PaymentStatus.valueOf(payment));
+                                payment == null ? null : PaymentStatus.valueOf(payment),
+                                rs.getObject(10, LocalDateTime.class));
                     },
                     orderId);
         } finally {
@@ -630,6 +636,7 @@ FROM orders o WHERE o.id=?
      * @param reservationExpiresAt the reservation expires at
      * @param createdAt the created at
      * @param reservationExpired whether the checkout deadline has passed on the server
+     * @param updatedAt the revision of the reserved order
      * @param paymentStatus status of the latest payment attempt, if one exists
      */
     public record Created(
@@ -642,5 +649,6 @@ FROM orders o WHERE o.id=?
             LocalDateTime reservationExpiresAt,
             LocalDateTime createdAt,
             boolean reservationExpired,
-            PaymentStatus paymentStatus) {}
+            PaymentStatus paymentStatus,
+            LocalDateTime updatedAt) {}
 }

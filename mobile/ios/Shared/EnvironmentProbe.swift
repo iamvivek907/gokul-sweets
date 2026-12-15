@@ -2,7 +2,7 @@ import Foundation
 
 /// Matches the Android DEV probe's 200-only, no-redirect contract.
 enum EnvironmentProbe {
-    private static let endpoint = URL(string: "https://api-dev.gokulsweets.in/api/storefront/features")!
+    static let origin = URL(string: "https://api-dev.gokulsweets.in")!
 
     static func isAvailable() async -> Bool {
         let config = URLSessionConfiguration.ephemeral
@@ -12,14 +12,14 @@ enum EnvironmentProbe {
         defer { session.finishTasksAndInvalidate() }
 
         do {
-            let (_, response) = try await session.data(from: endpoint)
+            let (_, response) = try await session.data(from: origin.appendingPathComponent("api/storefront/features"))
             return (response as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false
         }
     }
 
-    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+    final class RejectRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,

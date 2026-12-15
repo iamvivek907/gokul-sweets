@@ -96,7 +96,12 @@ public class RebateCustomerController {
                         "applyRebate(String,ApplyRebateRequest,HttpServletRequest)");
         try {
             orderAccess.requireOrder(orderNumber, servletRequest);
-            return ResponseEntity.ok(rebateApplicationService.apply(orderNumber, request));
+            var revision = reviewedRevision(servletRequest);
+            return ResponseEntity.ok(
+                    revision == null
+                            ? rebateApplicationService.apply(orderNumber, request)
+                            : rebateApplicationService.mutateReviewed(
+                                    orderNumber, request, false, revision));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -121,7 +126,10 @@ public class RebateCustomerController {
                         "applyBestRebate(String,HttpServletRequest)");
         try {
             orderAccess.requireOrder(orderNumber, request);
-            return rebateApplicationService.applyBest(orderNumber);
+            var revision = reviewedRevision(request);
+            return revision == null
+                    ? rebateApplicationService.applyBest(orderNumber)
+                    : rebateApplicationService.mutateReviewed(orderNumber, null, false, revision);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -145,12 +153,38 @@ public class RebateCustomerController {
                         RebateCustomerController.class, "removeRebate(String,HttpServletRequest)");
         try {
             orderAccess.requireOrder(orderNumber, servletRequest);
-            return ResponseEntity.ok(rebateApplicationService.remove(orderNumber));
+            var revision = reviewedRevision(servletRequest);
+            return ResponseEntity.ok(
+                    revision == null
+                            ? rebateApplicationService.remove(orderNumber)
+                            : rebateApplicationService.mutateReviewed(
+                                    orderNumber, null, true, revision));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     RebateCustomerController.class,
                     "removeRebate(String,HttpServletRequest)");
+        }
+    }
+
+    /** Parses an optional reviewed revision while preserving legacy API clients. */
+    private java.time.LocalDateTime reviewedRevision(HttpServletRequest request) {
+        final long started =
+                MethodTiming.start(
+                        RebateCustomerController.class, "reviewedRevision(HttpServletRequest)");
+        try {
+            String value = request.getParameter("expectedUpdatedAt");
+            if (value == null) return null;
+            try {
+                return java.time.LocalDateTime.parse(value);
+            } catch (java.time.format.DateTimeParseException invalid) {
+                throw new IllegalArgumentException("Invalid checkout revision.");
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    RebateCustomerController.class,
+                    "reviewedRevision(HttpServletRequest)");
         }
     }
 }

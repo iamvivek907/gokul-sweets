@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.rebate.dto;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * Immutable applied rebate response data contract.
@@ -14,6 +15,7 @@ import java.math.BigDecimal;
  * @param paymentFee the payment fee
  * @param paymentFeeTax the payment fee tax
  * @param paymentFeeRate the payment fee rate
+ * @param updatedAt revision of the resulting reservation
  */
 public record AppliedRebateResponse(
         String orderNumber,
@@ -24,7 +26,8 @@ public record AppliedRebateResponse(
         BigDecimal totalAmount,
         BigDecimal paymentFee,
         BigDecimal paymentFeeTax,
-        BigDecimal paymentFeeRate) {
+        BigDecimal paymentFeeRate,
+        LocalDateTime updatedAt) {
 
     /**
      * Creates a applied rebate response instance.
@@ -52,6 +55,31 @@ public record AppliedRebateResponse(
                 totalAmount,
                 BigDecimal.ZERO,
                 BigDecimal.ZERO,
-                BigDecimal.ZERO);
+                BigDecimal.ZERO,
+                null);
+    }
+
+    /** Compatibility constructor for callers not carrying a checkout revision. */
+    public AppliedRebateResponse(
+            String orderNumber,
+            String rebateCode,
+            String rebateName,
+            BigDecimal rebateAmount,
+            BigDecimal amountBeforeRebate,
+            BigDecimal totalAmount,
+            BigDecimal paymentFee,
+            BigDecimal paymentFeeTax,
+            BigDecimal paymentFeeRate) {
+        this(
+                orderNumber,
+                rebateCode,
+                rebateName,
+                rebateAmount,
+                amountBeforeRebate,
+                totalAmount,
+                paymentFee,
+                paymentFeeTax,
+                paymentFeeRate,
+                null);
     }
 }

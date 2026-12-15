@@ -78,6 +78,28 @@ public class OrderQueryService {
                             "SELECT state FROM paid_order_acceptance WHERE order_id=?",
                             String.class,
                             order.getId());
+            var tripEta =
+                    order.getFulfillmentType()
+                                    == com.gokulsweets.restaurant.order.enums.FulfillmentType
+                                            .DELIVERY
+                            ? jdbc
+                                    .query(
+                                            """
+SELECT s.eta FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
+JOIN rider_devices d ON d.rider_id=t.rider_id
+WHERE s.order_id=? AND t.branch_id=? AND s.active AND t.state IN ('ACCEPTED','IN_PROGRESS')
+AND s.eta>=clock_timestamp() AND d.location_at>clock_timestamp()-interval '2 minutes'
+AND d.last_seen>clock_timestamp()-interval '2 minutes' AND NOT d.revoked AND d.shift='ACTIVE'
+AND (t.state='ACCEPTED' OR t.updated_at>clock_timestamp()-interval '2 minutes')
+""",
+                                            (rs, row) ->
+                                                    rs.getObject(1, java.time.OffsetDateTime.class),
+                                            order.getId(),
+                                            order.getBranch().getId())
+                                    .stream()
+                                    .findFirst()
+                                    .orElse(null)
+                            : null;
             return new CustomerOrderResponse(
                     order.getOrderNumber(),
                     order.getCustomerOrderNumber(),
@@ -123,7 +145,8 @@ public class OrderQueryService {
                     order.getRebateDiscountAmount(),
                     order.getBranch().getId(),
                     slot == null ? null : slot.getId(),
-                    acceptance.isEmpty() ? null : acceptance.getFirst());
+                    acceptance.isEmpty() ? null : acceptance.getFirst(),
+                    tripEta);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, OrderQueryService.class, "getCustomerOrder(String)");

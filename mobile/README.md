@@ -17,7 +17,7 @@ Android Studio can open `mobile/` and run either `devDebug` variant for local te
 
 ## Signed DEV APKs from GitHub Actions
 
-Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes the signed `gokul-dev-android` artifact when the DEV secrets are configured. A manual run on `dev` fails with setup instructions if the secrets are missing. Automatic builds can pass without publishing while both secrets are unset.
+Pull requests build and lint both apps and verify the signing script with a temporary key. For repeatable installs and updates, run **Verify Android apps** on the `dev` branch. The distribution job publishes both signed APKs as a versioned GitHub prerelease and also retains the signed `gokul-dev-android` CI artifact when the DEV secrets are configured. Any distribution run on `dev` reports an explicit failure if the signing secrets are missing; PR builds still verify with a temporary key without publishing.
 
 1. In **Settings → Environments**, create `android-dev-signing`. Limit deployment branches to the `dev` branch.
 2. Generate a dedicated DEV key once and keep a secure backup of the keystore and its password. Use the same password for the PKCS12 store and key. Treat this key separately from future production signing.
@@ -32,11 +32,11 @@ gh secret set ANDROID_DEV_KEYSTORE_PASSWORD --env android-dev-signing
 
 Download `gokul-dev-android` and install the two APKs. Confirm an upgrade by downloading a later signed artifact and running `adb install -r` for each app without uninstalling it. Android may require a one-time uninstall of any earlier debug-signed DEV APK that used the same package ID. Uninstall clears local app data.
 
-GET-17 adds staff login, GET-28 adds rider identity, and GET-40 handles production signing and private distribution. The DEV scaffold only makes a public, read-only request.
+GET-40 handles production signing and distribution; DEV apps use only the DEV backend and cannot be treated as production apps.
 
 ## Gokul Staff and Rider on iPhone
 
-The SwiftUI DEV apps in `mobile/ios/` have the same connectivity check and separate DEV bundle IDs as the Android builds. They require iOS 16 or later. Native sign-in, staff orders, rider assignments, background location, and push notifications are future feature work across both platforms.
+The SwiftUI DEV apps in `mobile/ios/` have separate DEV bundle IDs and require iOS 16 or later. Staff and Rider now use their versioned backend workspaces and device approvals; see [Sprint 3 setup and notification configuration](../docs/sprint-3-native-staff.md). Background rider location is gated by an active shift and requires signed-device validation.
 
 1. On a Mac with Xcode, run `brew install xcodegen`, then `cd mobile/ios && xcodegen generate && open GokulDev.xcodeproj`.
 2. Select **GokulStaff** or **GokulRider** and an iPhone simulator. Press **Run**. Verify both apps display distinct names and can coexist.
@@ -45,3 +45,40 @@ The SwiftUI DEV apps in `mobile/ios/` have the same connectivity check and separ
 5. For installation without a Mac connection, sign and upload each build to its own App Store Connect app record using your Apple Developer Program team, then invite testers through TestFlight. The two targets include distinct AppIcon assets. GitHub's **Verify iOS apps** workflow checks their unsigned simulator builds and packaged icons. Before inviting testers, archive each scheme using the device destination and validate it in Xcode Organizer with your Apple team.
 
 See [Apple's guide to running on a simulator or device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) and [TestFlight](https://developer.apple.com/testflight/).
+
+### Rider delivery offers (build 3)
+
+The rider app has its own FCM application identifiers and APNs topic. Configure the
+`GOKUL_RIDER_FCM_APP_ID`, `GOKUL_RIDER_FCM_API_KEY`, `GOKUL_RIDER_FCM_PROJECT_ID`, and
+`GOKUL_RIDER_FCM_SENDER_ID` build variables for the registered Rider DEV application.
+The iOS Rider target has the APNs entitlement; a signed provisioning profile with
+Push Notifications enabled is required. Use the Rider **Enable delivery alerts**
+action and verify a real offer arrives while locked, with sound, appropriate expiry
+and correct navigation. With notifications disabled/unconfigured the app retains
+foreground polling; matching still requires a recent GPS fix and active shift.
+
+## Installation and update centre (build 4)
+
+The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after the frontend is deployed. Staff and Rider have an in-app **App installation & updates** action; the staff-notifications admin screen links to the same page. It is not a credential-sharing page: device approval remains mandatory.
+
+### Android — signed release publication
+
+The public GitHub repository is the default APK host. No extra bucket, web-server token or frontend redeployment is needed for each update. Configure the protected **android-dev-signing** environment with the two persistent signing secrets above, merge the reviewed change to DEV, and run **Verify Android apps** on DEV. The first successfully signed publication appears on the DEV installation centre within its five-minute refresh interval.
+
+- Each workflow run allocates a monotonic Android versionCode; reruns use the same code. Both APKs must have the same signing certificate, package IDs and version. The publisher compares certificate fingerprints and version history against retained release metadata and refuses downgraded or conflicting versions. Withdrawing an older APK asset does not block a higher correctly signed build; retain the historical release metadata for signing-key continuity. A retry of an incomplete or withdrawn same-build release fails closed rather than overwriting its assets.
+- The workflow first stages a draft prerelease, verifies both uploaded assets against the signed APK SHA-256 and size, then publishes. It never marks a DEV release as the repository's latest production release.
+- The website discovers the highest complete published release and validates the two canonical download URLs and matched asset digests. A draft or incomplete release cannot replace a working download. Transient upstream failures (timeouts, rate limits, invalid responses) retain the last verified
+  catalogue snapshot; a successful withdrawal clears availability. The data cache is isolated
+  by source URL, and an unconfigured or cold catalogue fails closed. Android apps check the same public catalogue for update availability without transmitting device credentials.
+- If an optional existing release-storage mirror is required, configure the dedicated bucket and keys `MOBILE_RELEASE_ACCESS_KEY_ID`, `MOBILE_RELEASE_SECRET_ACCESS_KEY`, `MOBILE_RELEASE_BUCKET`, `MOBILE_RELEASE_ENDPOINT`, `MOBILE_RELEASE_PUBLIC_BASE_URL`. The website defaults to GitHub; the optional environment variable `GOKUL_ANDROID_RELEASE_MANIFEST_URL` selects the dedicated mirror instead.
+- Production website must not serve test APKs; it links to the separate DEV centre. Production Android package/signing and backend separation remain GET-40. Retain secure backups of the permanent signing key: do not create a new key for a routine release or use the temporary CI rehearsal key.
+
+### iOS — App Store and TestFlight
+
+For production publish the two iOS production bundle IDs in App Store Connect (an unlisted App Store app is suitable for an internal team). Set frontend server variables `GOKUL_STAFF_APP_STORE_URL` and `GOKUL_RIDER_APP_STORE_URL` to their canonical HTTPS App Store listing links, then deploy the frontend. Production users will use Apple's normal App Store installation and updates. DEV continues to use `GOKUL_STAFF_TESTFLIGHT_URL` and `GOKUL_RIDER_TESTFLIGHT_URL` for optional beta testing. No direct unsigned IPA download is advertised.
+
+Set backend `GOKUL_MOBILE_RECOMMENDED_BUILD` only for the iOS compatibility hint after the matching iOS release is available: Android now discovers its own published version from the website. Never interrupt active work with a forced update. Rehearse upgrades on physical devices, including push and location permissions.
+
+### On-duty location and delivery handover
+
+Android now starts a location-typed foreground service from the visible app after an active shift is confirmed; iOS uses Core Location background mode with its visible indicator. Neither collects off duty. Pausing, ending the shift, signing out, revocation or a rejected location request stops sharing. A killed process, revoked permission, stale GPS or loss of network cannot be made available by a UI-only heartbeat. Actual lock-screen and navigation coverage must be rehearsed on signed Android and iPhone devices. The four-digit customer delivery code confirms grouped deliveries; supervisors can explicitly confirm an exception in the web desk, with a recorded actor. Customers without a verified order-owner session must contact their branch for the supervised exception.
