@@ -355,7 +355,18 @@ public class TripOptimizer {
                     && viable.size() > shortlist.size()
                     && baseline.trips().stream().mapToInt(t -> t.stops().size()).sum()
                             < fleetLimit) {
-                return augmentFleet(pool, riders, matrix, now, shortlist, viable, baseline);
+                var augmented =
+                        augmentFleet(pool, riders, matrix, now, shortlist, viable, baseline);
+                if (augmented.plan().trips().stream().mapToInt(t -> t.stops().size()).sum()
+                        >= fleetLimit) return augmented;
+                var exchanged =
+                        exchangeFleet(pool, riders, matrix, now, shortlist, viable, baseline);
+                return exchanged.plan().trips().stream().mapToInt(t -> t.stops().size()).sum()
+                                > augmented.plan().trips().stream()
+                                        .mapToInt(t -> t.stops().size())
+                                        .sum()
+                        ? exchanged
+                        : augmented;
             }
             return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
         } finally {
@@ -554,6 +565,101 @@ public class TripOptimizer {
     }
 
     /**
+     * Independently seeds cross-rider route exchanges from the original exact plan. The original
+     * served IDs are retained, but provisional ownership is not a constraint: the next exact solve
+     * may move any of them to another eligible rider. Retaining spare urgent candidates gives
+     * displaced riders replacement work. This is a bounded third solve, not a global optimum over
+     * all sixty horizon orders.
+     */
+    private CandidateSelection exchangeFleet(
+            List<Order> pool,
+            List<Rider> riders,
+            Matrix matrix,
+            long now,
+            List<Order> shortlist,
+            Set<Long> viable,
+            Plan baseline) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "exchangeFleet(List<Order>,List<Rider>,Matrix,long,List<Order>,Set<Long>,Plan)");
+        try {
+            Set<Long> committed = new LinkedHashSet<>();
+            Map<Long, Integer> sizes = new HashMap<>();
+            for (var trip : baseline.trips()) {
+                sizes.put(trip.riderId(), trip.stops().size());
+                trip.stops().forEach(stop -> committed.add(stop.orderId()));
+            }
+            int originalCount = committed.size();
+            // Prefer larger groups for under-utilised riders, including routes which share
+            // stops with other riders. Full riders can also exchange one of their existing
+            // stops for a new order, allowing the exact solve to chain the exchange.
+            var ordered =
+                    riders.stream()
+                            .sorted(
+                                    Comparator.comparingInt(
+                                                    (Rider rider) ->
+                                                            sizes.getOrDefault(rider.id(), 0))
+                                            .thenComparingLong(Rider::id))
+                            .toList();
+            for (var rider : ordered) {
+                if (committed.size() == 12) break;
+                var eligible =
+                        pool.stream()
+                                .filter(
+                                        o ->
+                                                viable.contains(o.id())
+                                                        && rider.eligible().contains(o.id()))
+                                .toList();
+                int size = sizes.getOrDefault(rider.id(), 0);
+                var alternative =
+                        largerRoute(
+                                eligible,
+                                rider,
+                                matrix,
+                                now,
+                                Math.max(0, size - (size >= Math.min(3, rider.capacity()) ? 1 : 0)),
+                                committed,
+                                12 - committed.size());
+                if (alternative.isEmpty()) {
+                    for (var target : eligible) {
+                        if (committed.contains(target.id())) continue;
+                        alternative =
+                                witness(
+                                        target,
+                                        eligible,
+                                        List.of(rider),
+                                        matrix,
+                                        now,
+                                        committed,
+                                        12 - committed.size(),
+                                        Set.of(),
+                                        false);
+                        if (!alternative.isEmpty()) break;
+                    }
+                }
+                alternative.forEach(order -> committed.add(order.id()));
+            }
+            if (committed.size() == originalCount)
+                return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
+            for (var order : shortlist) {
+                if (committed.size() == 12) break;
+                committed.add(order.id());
+            }
+            var candidates = pool.stream().filter(o -> committed.contains(o.id())).toList();
+            var plan = optimize(candidates, riders, matrix, now);
+            return plan.trips().stream().mapToInt(t -> t.stops().size()).sum() > originalCount
+                    ? new CandidateSelection(candidates, Set.copyOf(viable), plan)
+                    : new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "exchangeFleet(List<Order>,List<Rider>,Matrix,long,List<Order>,Set<Long>,Plan)");
+        }
+    }
+
+    /**
      * Finds a complete larger witness, including disjoint alternatives. At most three stops and
      * sixty horizon orders; prefer served count before taking the first feasible ordered witness.
      * The final twelve-candidate exact solve still chooses deadlines and cost.
@@ -571,13 +677,16 @@ public class TripOptimizer {
                         TripOptimizer.class,
                         "largerRoute(List<Order>,Rider,Matrix,long,int,Set<Long>,int)");
         try {
-            for (int size = Math.min(3, rider.capacity()); size > currentSize; size--) {
+            for (int size = Math.min(3, rider.capacity());
+                    size > Math.max(1, currentSize);
+                    size--) {
                 for (var a : pool) {
                     for (var b : pool) {
                         if (a.id() == b.id() || a.units() + b.units() > rider.capacity()) continue;
                         if (size == 2) {
                             var pair = List.of(a, b);
-                            if (fits(pair, selected, room, Set.of(), false)
+                            if ((!selected.contains(a.id()) || !selected.contains(b.id()))
+                                    && fits(pair, selected, room, Set.of(), false)
                                     && evaluate(pair, rider, matrix, now) != null) return pair;
                             continue;
                         }
@@ -587,7 +696,10 @@ public class TripOptimizer {
                                     || a.units() + b.units() + c.units() > rider.capacity())
                                 continue;
                             var triple = List.of(a, b, c);
-                            if (fits(triple, selected, room, Set.of(), false)
+                            if ((!selected.contains(a.id())
+                                            || !selected.contains(b.id())
+                                            || !selected.contains(c.id()))
+                                    && fits(triple, selected, room, Set.of(), false)
                                     && evaluate(triple, rider, matrix, now) != null) return triple;
                         }
                     }

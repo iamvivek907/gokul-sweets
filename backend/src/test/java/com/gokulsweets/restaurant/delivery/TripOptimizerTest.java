@@ -487,4 +487,62 @@ class TripOptimizerTest {
                                         .extracting(TripOptimizer.Stop::orderId)
                                         .containsExactlyInAnyOrder(13L, 14L, 15L));
     }
+
+    @Test
+    void exchangesSharedStopToUnlockLargerFleetPlan() {
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {
+                            {0, 120, 120, 400},
+                            {120, 0, 240, 500},
+                            {120, 240, 0, 280},
+                            {400, 500, 280, 0}
+                        },
+                        new long[][] {
+                            {0, 600, 600, 2000},
+                            {600, 0, 1200, 2500},
+                            {600, 1200, 0, 1400},
+                            {2000, 2500, 1400, 0}
+                        });
+        var pool = new ArrayList<TripOptimizer.Order>();
+        for (long id = 1; id <= 12; id++)
+            pool.add(new TripOptimizer.Order(id, now, now, now + 350, 300, 1, id == 1 ? 1 : 2));
+        for (long id = 13; id <= 14; id++)
+            pool.add(new TripOptimizer.Order(id, now, now + 850, now + 1200, 300, 1, 3));
+        Set<Long> other = new HashSet<>();
+        other.add(1L);
+        for (long id = 3; id <= 12; id++) other.add(id);
+        var fleet =
+                List.of(
+                        new TripOptimizer.Rider(1, now, 0, 3, Set.of(1L, 2L, 13L, 14L), 0),
+                        new TripOptimizer.Rider(2, now, 0, 3, other, 0));
+        // The same exchange must survive additional independent work on three/five riders.
+        for (int fleetSize : List.of(2, 3, 5)) {
+            var orders = new ArrayList<>(pool);
+            var riders = new ArrayList<>(fleet);
+            for (int i = 3; i <= fleetSize; i++) {
+                long id = 12L + i;
+                orders.add(new TripOptimizer.Order(id, now, now, now + 1300, 1200, 1, 2));
+                riders.add(new TripOptimizer.Rider(i, now, 0, 1, Set.of(id), 0));
+            }
+            var selection = optimizer.selectCandidates(orders, riders, matrix, now, Set.of());
+            assertThat(selection.selected()).hasSizeLessThanOrEqualTo(12);
+            assertThat(selection.plan().trips()).hasSize(fleetSize);
+            assertThat(
+                            selection.plan().trips().stream()
+                                    .flatMap(t -> t.stops().stream())
+                                    .map(TripOptimizer.Stop::orderId)
+                                    .toList())
+                    .hasSize(fleetSize + 2)
+                    .doesNotHaveDuplicates();
+            assertThat(
+                            selection.plan().trips().stream()
+                                    .filter(t -> t.riderId() == 1)
+                                    .findFirst()
+                                    .orElseThrow()
+                                    .stops())
+                    .extracting(TripOptimizer.Stop::orderId)
+                    .containsExactly(1L, 13L, 14L);
+        }
+    }
 }

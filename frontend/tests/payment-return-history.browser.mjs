@@ -134,6 +134,24 @@ try {
             if(laterChoice){assert.equal(JSON.parse(saved.pickup).slot.id,9);assert.equal(JSON.parse(saved.intent).date,'2026-10-11');assert.equal(JSON.parse(saved.mode).mode,'fixed');}
             else {assert.equal(saved.pickup,null);assert.equal(saved.intent,null);assert.equal(saved.mode,null);}
         }
+        // Historical recovery must neither claim today's unrelated cart nor replace
+        // a different order's payment marker, even when the old order is PAID.
+        status='PAID';
+        for(const otherMarker of [false,true]){
+            const saved=await page.evaluate(({payment,otherMarker})=>{
+                const cart=JSON.stringify({branchId:1,items:[{product:{id:99,name:'New cart item',price:100,available:true,saleMode:'UNIT',categoryName:'Sweet'},quantity:2,weightGrams:null}]});
+                const marker=otherMarker?JSON.stringify({...payment,paymentId:21,orderNumber:'OTHER',paymentStatus:'EXPIRED',cartFingerprint:'other'}):null;
+                localStorage.removeItem('gokul-pending-order');
+                localStorage.setItem('gokul-cart',cart);
+                if(marker)localStorage.setItem('gokul-pending-payment',marker);else localStorage.removeItem('gokul-pending-payment');
+                return {cart,marker};
+            },{payment:payment(),otherMarker});
+            await page.goto(`${base}/checkout/payment/TEST-HISTORY`);
+            await page.waitForURL('**/orders/TEST-HISTORY');
+            await (width<=640?page.getByText('Payment: PAID',{exact:true}):page.locator('p').filter({hasText:/^✓\s*Confirmed$/})).waitFor();
+            assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-cart')),saved.cart,'historical payment must preserve new cart');
+            assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-pending-payment')),saved.marker,'historical recovery must preserve unrelated marker');
+        }
         console.log(`PASS: payment history and restoration at ${width}px`);
         await context.close();
     }

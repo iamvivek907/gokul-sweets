@@ -10,6 +10,7 @@ export interface PendingOrderSession {
     totalAmount: number;
     offerRecheckRequired?: boolean;
     priceReviewRequired?: boolean;
+    reservationRecheckRequired?: boolean;
 
     reservationExpiresAt: string;
 

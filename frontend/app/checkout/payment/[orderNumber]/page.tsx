@@ -3,7 +3,7 @@ import Link from "next/link";
 import {checkoutIdentityGeneration} from "@/lib/checkoutAccount";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {mergePaymentResponse, refreshKnownPayment} from "@/lib/paymentRecovery";
-import {getCartSnapshot} from "@/lib/cartStorage";
+import {getCartSnapshot,parseCart} from "@/lib/cartStorage";
 
 import BrandLoading from "@/components/common/BrandLoading";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
@@ -222,7 +222,6 @@ const paymentInitializationPromises =
 export default function PaymentPage() {
     const translate = useTranslation();
     const {features, error: configurationError} = useStorefrontConfiguration();
-    const paidCartRecovery = features?.paidCartRecovery;
     const paymentPollingV2 = features?.paymentPollingV2 === true;
 
     const router =
@@ -253,11 +252,24 @@ export default function PaymentPage() {
         && (isPendingPaymentCurrent(accountGeneration.current,orderNumber,paymentId)
             || (isPendingOrderCurrent(accountGeneration.current,orderNumber,true)
                 && parsePendingPayment(originalPaymentSnapshot.current)?.orderNumber!==orderNumber
+                && parsePendingPayment(originalPaymentSnapshot.current)?.paymentStatus!=="PENDING"
                 && originalPaymentSnapshot.current===getPendingPaymentSnapshot())),[accountCurrent,orderNumber]);
 
+    // Historical recovery reads are order scoped by the server. Do not use a browser
+    // checkout ownership marker as an authorisation check for those reads.
+    const paymentActionCurrent=useCallback((paymentId?:number)=>{
+        if(!accountCurrent())return false;
+        if(checkoutCurrent(paymentId))return true;
+        const order=parsePendingOrder(getPendingOrderSnapshot());
+        const marker=parsePendingPayment(getPendingPaymentSnapshot());
+        if(order)return false;
+        if(!marker)return true;
+        if(marker.orderNumber===orderNumber)return paymentId===undefined || marker.paymentId===paymentId;
+        return marker.paymentStatus!=="PENDING";
+    },[accountCurrent,checkoutCurrent,orderNumber]);
+
     const {
-        items,
-        clearCart
+        items
     } =
         useCart();
 
@@ -426,19 +438,18 @@ export default function PaymentPage() {
             (
                 response: PaymentResponse
             ) => {
-                if(!checkoutCurrent())return;
+                if(!accountCurrent() || response.orderNumber!==orderNumber)return;
                 // Storage notifies subscribers synchronously. Mark this payment
                 // before writing so initialization cannot restart on that update.
                 initializedPaymentRef.current = {orderNumber: response.orderNumber, paymentId: response.paymentId};
 
-                const fingerprint =
-                    pendingOrder
-                        ?.cartFingerprint
-                    ??
-                    currentCartFingerprint;
-
-
-                savePendingPayment({
+                const liveOrder=parsePendingOrder(getPendingOrderSnapshot());
+                const livePayment=parsePendingPayment(getPendingPaymentSnapshot());
+                const fingerprint=liveOrder?.orderNumber===response.orderNumber
+                    ? liveOrder.cartFingerprint
+                    : livePayment?.orderNumber===response.orderNumber && livePayment.paymentId===response.paymentId
+                        ? livePayment.cartFingerprint : "";
+                if(checkoutCurrent(response.paymentId))savePendingPayment({
                     paymentId:
                         response.paymentId,
 
@@ -485,9 +496,9 @@ export default function PaymentPage() {
                 );
             },
             [
+                accountCurrent,
                 checkoutCurrent,
-                currentCartFingerprint,
-                pendingOrder
+                orderNumber
             ]
         );
 
@@ -504,32 +515,10 @@ export default function PaymentPage() {
                 response: PaymentResponse
             ) => {
 
-                if(!checkoutCurrent(response.paymentId))return;
-                if (paidCartRecovery !== false) {
-                    reconcilePaidCart(response.orderNumber);
-                } else {
-                    clearPendingPayment(accountGeneration.current,orderNumber);
-
-                    clearPendingOrder(accountGeneration.current,orderNumber);
-
-                    clearCart();
-
-
-                if (
-                    typeof window !==
-                    "undefined"
-                ) {
-
-                    window.localStorage.removeItem(
-                        "gokul-selected-pickup-slot"
-                    );
-
-                    window.localStorage.removeItem(
-                        "gokul-customer-details"
-                    );
-                }
-                }
-
+                if(!accountCurrent() || response.orderNumber!==orderNumber)return;
+                // A matching marker with an original fingerprint is the only proof of
+                // cart ownership. The legacy rollout must not clear unrelated drafts either.
+                if(checkoutCurrent(response.paymentId))reconcilePaidCart(response.orderNumber);
 
                 router.replace(
                     `/orders/${encodeURIComponent(
@@ -538,10 +527,9 @@ export default function PaymentPage() {
                 );
             },
             [
+                accountCurrent,
                 checkoutCurrent,
-                clearCart,
                 orderNumber,
-                paidCartRecovery,
                 router
             ]
         );
@@ -558,7 +546,7 @@ export default function PaymentPage() {
             (
                 response: PaymentResponse
             ) => {
-                if(response.orderNumber!==orderNumber || !checkoutCurrent(response.paymentId))return;
+                if(response.orderNumber!==orderNumber || !accountCurrent())return;
                 settledPaymentIdRef.current = response.paymentStatus === "PENDING"
                     ? null : response.paymentId;
 
@@ -613,7 +601,7 @@ export default function PaymentPage() {
                 ) {
                     clearPaymentGatewayVisit(response.orderNumber);
 
-                    if (!deliveryOrder) clearPendingOrder(accountGeneration.current,orderNumber);
+                    if (!deliveryOrder && checkoutCurrent(response.paymentId)) clearPendingOrder(accountGeneration.current,orderNumber);
                 }
 
 
@@ -622,6 +610,7 @@ export default function PaymentPage() {
                 );
             },
             [
+                accountCurrent,
                 checkoutCurrent,
                 completePaidPayment,
                 orderNumber,
@@ -671,7 +660,7 @@ export default function PaymentPage() {
                 initializationPromise =
                     (
                         async () => {
-                            if(!checkoutCurrent())return null;
+                            if(!accountCurrent())return null;
 
                             /*
                              * -------------------------------------------------
@@ -718,7 +707,7 @@ export default function PaymentPage() {
                                 );
 
 
-                            if(!checkoutCurrent())return null;
+                            if(!accountCurrent())return null;
                             const backendPayment =
                                 lookup.payment;
 
@@ -749,6 +738,7 @@ export default function PaymentPage() {
                              */
 
                             if (
+                                !checkoutCurrent() ||
                                 !pendingOrder
                                 ||
                                 pendingOrder.orderNumber !==
@@ -767,6 +757,10 @@ export default function PaymentPage() {
                              * -------------------------------------------------
                              */
 
+                            if(pendingOrder.reservationRecheckRequired){
+                                router.replace(`/checkout/offers/${encodeURIComponent(orderNumber)}`);
+                                return null;
+                            }
                             if (
                                 pendingOrder.cartFingerprint !==
                                 currentCartFingerprint
@@ -794,6 +788,7 @@ export default function PaymentPage() {
 
 
                             if(!checkoutCurrent() || !isPendingOrderCurrent(accountGeneration.current,orderNumber,true))return null;
+                            if(pendingOrderSnapshot!==getPendingOrderSnapshot() || pendingOrder.cartFingerprint!==createCartFingerprint(parseCart(getCartSnapshot()).items))return null;
                             const backendPaymentStatus =
                                 backendOrder.paymentStatus ===
                                     null
@@ -814,31 +809,7 @@ export default function PaymentPage() {
                                     "PAID"
                             ) {
 
-                                if (paidCartRecovery !== false) {
-                                    reconcilePaidCart(orderNumber,backendOrder);
-                                } else {
-                                    clearPendingPayment(accountGeneration.current,orderNumber);
-
-                                    clearPendingOrder(accountGeneration.current,orderNumber);
-
-                                    clearCart();
-
-
-                                if (
-                                    typeof window !==
-                                    "undefined"
-                                ) {
-
-                                    window.localStorage.removeItem(
-                                        "gokul-selected-pickup-slot"
-                                    );
-
-                                    window.localStorage.removeItem(
-                                        "gokul-customer-details"
-                                    );
-                                }
-                                }
-
+                                reconcilePaidCart(orderNumber,backendOrder);
 
                                 router.replace(
                                     `/orders/${encodeURIComponent(
@@ -965,7 +936,7 @@ export default function PaymentPage() {
 
 
                     if (
-                        cancelled || !checkoutCurrent()
+                        cancelled || !accountCurrent()
                     ) {
 
                         return;
@@ -983,14 +954,14 @@ export default function PaymentPage() {
                     applyPaymentResult(
                         response
                     );
-                    if(checkoutCurrent(response.paymentId))setGatewayOpened(hasOpenedPaymentGateway(response.orderNumber, response.paymentId));
+                    if(accountCurrent())setGatewayOpened(hasOpenedPaymentGateway(response.orderNumber, response.paymentId));
 
                 } catch (
                     exception
                 ) {
 
                     if (
-                        cancelled || !checkoutCurrent()
+                        cancelled || !accountCurrent()
                     ) {
 
                         return;
@@ -1037,10 +1008,9 @@ export default function PaymentPage() {
 
         },
         [
+            accountCurrent,
             applyPaymentResult,
             checkoutCurrent,
-            clearCart,
-            paidCartRecovery,
             features,
             configurationError,
             paymentPollingV2,
@@ -1048,6 +1018,7 @@ export default function PaymentPage() {
             deliveryOrder,
             orderNumber,
             pendingOrder,
+            pendingOrderSnapshot,
             router,
             storedPayment
         ]
@@ -1064,7 +1035,7 @@ export default function PaymentPage() {
         useCallback(
             async (automatic = false): Promise<PaymentPollResult> => {
 
-                if(!checkoutCurrent(payment?.paymentId))return undefined;
+                if(!accountCurrent())return undefined;
                 if (automatic && payment && (payment.paymentStatus !== "PENDING" ||
                     settledPaymentIdRef.current === payment.paymentId)) {
                     return {success: true, permanent: true};
@@ -1102,7 +1073,7 @@ export default function PaymentPage() {
                         );
 
 
-                    if(!checkoutCurrent(payment.paymentId))return undefined;
+                    if(!accountCurrent())return undefined;
                     const response =
                         mergePaymentResponse(
                             refreshed,
@@ -1124,7 +1095,7 @@ export default function PaymentPage() {
                     exception
                 ) {
 
-                    if(!checkoutCurrent(payment.paymentId))return undefined;
+                    if(!accountCurrent())return undefined;
                     console.error(
                         "Unable to refresh payment:",
                         exception
@@ -1150,8 +1121,8 @@ export default function PaymentPage() {
                 }
             },
             [
+                accountCurrent,
                 applyPaymentResult,
-                checkoutCurrent,
                 payment,
                 paymentPollingV2,
                 refreshing
@@ -1289,22 +1260,27 @@ export default function PaymentPage() {
     const cancellationRunning=useRef(false);
     const [confirmCancel,setConfirmCancel]=useState(false);
     async function cancelCheckout(destination?:string) {
-        if(!payment || !checkoutCurrent(payment.paymentId) || cancellationRunning.current || paymentLaunchRunning.current || openingPayment || refreshing) return;
+        if(payment && accountCurrent() && !paymentActionCurrent(payment.paymentId)){
+            setError("Another checkout is in progress. Review that order before changing this payment.");return;
+        }
+        if(!payment || !paymentActionCurrent(payment.paymentId) || cancellationRunning.current || paymentLaunchRunning.current || openingPayment || refreshing) return;
         cancellationRunning.current=true;
         setCancelling(true);setError(null);
         const signal=AbortSignal.timeout(15000);
         try {
             const recoveryOrder=await getCustomerOrder(payment.orderNumber,signal);
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             const result=await cancelPaymentCheckout(payment.paymentId,signal);
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             applyPaymentResult(result);
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             if(result.paymentStatus==="EXPIRED" || result.paymentStatus==="FAILED") {
-                clearPendingPayment(accountGeneration.current,orderNumber);clearPendingOrder(accountGeneration.current,orderNumber);clearPaymentGatewayVisit(payment.orderNumber);
-                router.replace(destination ?? (recoveryOrder.fulfillmentType === "DELIVERY" ? "/delivery/check" : `${window.matchMedia("(max-width: 640px)").matches&&localStorage.getItem(`gokul-mobile-checkout:${payment.orderNumber}`)==="1"?"/checkout/mobile":"/checkout/review"}${window.matchMedia("(max-width: 640px)").matches ? `?paymentRecovery=${result.paymentStatus.toLowerCase()}` : ""}`));
+                const ownsCheckout=checkoutCurrent(payment.paymentId);
+                if(ownsCheckout){clearPendingPayment(accountGeneration.current,orderNumber,payment.paymentId);clearPendingOrder(accountGeneration.current,orderNumber);}
+                clearPaymentGatewayVisit(payment.orderNumber);
+                router.replace(destination ?? (!ownsCheckout ? `/orders/${encodeURIComponent(payment.orderNumber)}` : (recoveryOrder.fulfillmentType === "DELIVERY" ? "/delivery/check" : `${window.matchMedia("(max-width: 640px)").matches&&localStorage.getItem(`gokul-mobile-checkout:${payment.orderNumber}`)==="1"?"/checkout/mobile":"/checkout/review"}${window.matchMedia("(max-width: 640px)").matches ? `?paymentRecovery=${result.paymentStatus.toLowerCase()}` : ""}`)));
             } else {setConfirmCancel(false);setError("Payment was already confirmed. View this order before starting another checkout.");}
-        } catch(error) {if(!checkoutCurrent())return;setError(signal.aborted ? "The payment check took too long. We haven’t confirmed whether cancellation completed. Stay here or retry to check the latest status." : error instanceof Error ? error.message : "Could not check payment. Stay here or retry to check the latest status.");}
+        } catch(error) {if(!accountCurrent())return;setError(signal.aborted ? "The payment check took too long. We haven’t confirmed whether cancellation completed. Stay here or retry to check the latest status." : error instanceof Error ? error.message : "Could not check payment. Stay here or retry to check the latest status.");}
         finally {cancellationRunning.current=false;setCancelling(false);}
     }
 
@@ -1318,20 +1294,23 @@ export default function PaymentPage() {
         let alive = true;
         const restored = (event: PageTransitionEvent) => {
             const state = recoveryState.current;
-            if (!event.persisted || !checkoutCurrent(state.payment?.paymentId) || !state.payment || state.payment.orderNumber !== orderNumber) return;
+            if (!event.persisted || !accountCurrent() || !state.payment || state.payment.orderNumber !== orderNumber) return;
             void refreshKnownPayment(state.payment, state.paymentPollingV2)
                 .then(current => { if (alive) recoveryState.current.applyPaymentResult(current); })
-                .catch(error => { if (alive && checkoutCurrent(state.payment?.paymentId)) setError(error instanceof Error ? error.message : "Unable to check payment. Please check My Orders."); });
+                .catch(error => { if (alive && accountCurrent()) setError(error instanceof Error ? error.message : "Unable to check payment. Please check My Orders."); });
         };
         window.addEventListener("pageshow", restored);
         return () => { alive = false; window.removeEventListener("pageshow", restored); };
-    }, [checkoutCurrent,orderNumber]);
+    }, [accountCurrent,orderNumber]);
 
     async function handlePayNow():
         Promise<void> {
 
+        if(payment && accountCurrent() && !paymentActionCurrent(payment.paymentId)){
+            setError("Another checkout is in progress. Review that order before continuing payment.");return;
+        }
         if (
-            !payment || !checkoutCurrent(payment.paymentId) || payment.orderNumber !== orderNumber || cancelling || cancellationRunning.current || refreshing || paymentLaunchRunning.current
+            !payment || !paymentActionCurrent(payment.paymentId) || payment.orderNumber !== orderNumber || cancelling || cancellationRunning.current || refreshing || paymentLaunchRunning.current
         ) {
 
             return;
@@ -1353,8 +1332,9 @@ export default function PaymentPage() {
         }
 
 
+        const activeOrder=parsePendingOrder(getPendingOrderSnapshot());
         if (
-            cartChanged
+            cartChanged || (activeOrder?.orderNumber===orderNumber && activeOrder.reservationRecheckRequired)
         ) {
 
             setError(
@@ -1373,7 +1353,7 @@ export default function PaymentPage() {
             const cartBeforeCheck = getCartSnapshot();
             const checkoutBeforeCheck = getPendingOrderSnapshot();
             const current = await refreshKnownPayment(payment, paymentPollingV2, {allowTemporaryFallback: false});
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             applyPaymentResult(current);
             if (current.paymentStatus !== "PENDING") return;
             if (cartBeforeCheck !== getCartSnapshot() || checkoutBeforeCheck !== getPendingOrderSnapshot()) {
@@ -1398,9 +1378,9 @@ export default function PaymentPage() {
                 setGatewayOpened(true);
             }
             gatewayInvoked = true;
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             const outcome = await openPaymentCheckout(current);
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
 
             if (
                 outcome.kind ===
@@ -1439,7 +1419,7 @@ export default function PaymentPage() {
         } catch (
             exception
         ) {
-            if(!checkoutCurrent(payment.paymentId))return;
+            if(!paymentActionCurrent(payment.paymentId))return;
             if (paymentPollingV2 && gatewayInvoked) {
                 clearPaymentGatewayVisit(payment.orderNumber);
                 setGatewayOpened(false);
@@ -1473,7 +1453,10 @@ export default function PaymentPage() {
      */
 
     function handleChooseNewPickupSlot() {
-        if(!checkoutCurrent())return;
+        if(!accountCurrent())return;
+        if(!isPendingOrderCurrent(accountGeneration.current,orderNumber,true)){
+            router.push("/orders");return;
+        }
 
         clearPendingOrder(accountGeneration.current,orderNumber);
 

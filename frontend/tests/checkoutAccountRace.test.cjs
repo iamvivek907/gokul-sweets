@@ -22,6 +22,7 @@ function fixture(changeAt){
  getCustomerOrder:async()=>{if(changeAt==="lookup")switchAccount();return {fulfillmentType:"PICKUP"};},
  cancelPaymentCheckout:async()=>{calls++;if(changeAt==="cancel")switchAccount();return {...payment("A",1),paymentStatus:"EXPIRED"};},
  applyPaymentResult:()=>events.push("apply"),clearPendingPayment:payments.clearPendingPayment,clearPendingOrder:orders.clearPendingOrder,clearPaymentGatewayVisit:()=>events.push("gateway"),router:{replace:()=>events.push("navigate")}};
+ env.accountCurrent=()=>storage.get("gokul-customer-identity-revision")==="a";env.paymentActionCurrent=env.checkoutCurrent;
  vm.runInNewContext(ts.transpileModule("export "+cancel,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,env);
  return {run:env.exports.cancelCheckout,orders,payments,events,get calls(){return calls}};
 }

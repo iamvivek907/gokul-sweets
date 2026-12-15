@@ -162,6 +162,7 @@ export function parsePendingOrder(
                 parsed.totalAmount,
             ...(parsed.offerRecheckRequired===true?{offerRecheckRequired:true}:{}),
             ...(parsed.priceReviewRequired===true?{priceReviewRequired:true}:{}),
+            ...(parsed.reservationRecheckRequired===true?{reservationRecheckRequired:true}:{}),
 
             reservationExpiresAt:
                 parsed.reservationExpiresAt,
@@ -237,4 +238,11 @@ export function isPendingOrderCurrent(generation: string, orderNumber?: string, 
     if ((window.localStorage.getItem("gokul-customer-identity-revision") ?? "") !== generation) return false;
     const pending = parsePendingOrder(getPendingOrderSnapshot());
     return pending ? pending.orderNumber === orderNumber : !requireExisting;
+}
+
+/** A mutation may have committed after the browser moved on; retain the latest draft but block payment until rechecked. */
+export function markReservationRecheck(generation:string, orderNumber:string):void {
+    if (!isPendingOrderCurrent(generation,orderNumber,true)) return;
+    const current=parsePendingOrder(getPendingOrderSnapshot());
+    if(current)savePendingOrder({...current,reservationRecheckRequired:true,priceReviewRequired:true},generation);
 }

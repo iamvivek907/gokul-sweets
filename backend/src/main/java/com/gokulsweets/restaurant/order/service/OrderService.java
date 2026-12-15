@@ -1,5 +1,6 @@
 package com.gokulsweets.restaurant.order.service;
 
+import com.gokulsweets.restaurant.config.ApplicationClock;
 import com.gokulsweets.restaurant.customer.CustomerContact;
 import com.gokulsweets.restaurant.customer.CustomerContactService;
 import com.gokulsweets.restaurant.customer.identity.VerifiedOrderOwnership;
@@ -267,6 +268,13 @@ public class OrderService {
                                                 "Order does not exist.");
                                     });
             validatePendingCheckoutCanBeUpdated(order);
+            // Compare the server revision under the existing pessimistic row lock. A stale
+            // browser must receive a recoverable conflict, not overwrite the winning mutation.
+            if (request.expectedUpdatedAt() != null
+                    && !request.expectedUpdatedAt().equals(order.getUpdatedAt()))
+                throw new IllegalStateException(
+                        "Your reservation changed in another window. Recheck the current cart and"
+                                + " total.");
             /*
              * Absolutely no Payment record may exist.
              *
@@ -378,6 +386,9 @@ public class OrderService {
              *
              * NEVER restart the reservation timer here.
              */
+            // Even a same-price dish swap changes checkout ownership. Explicitly dirty the
+            // parent timestamp so a child-only change cannot retain the previous revision.
+            order.setUpdatedAt(ApplicationClock.legacyTimestampNow());
             Order savedOrder = orderRepository.saveAndFlush(order);
             /*
              * Synchronize the whole reservation set atomically.

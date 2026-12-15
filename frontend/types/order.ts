@@ -68,6 +68,7 @@ export interface UpdatePendingOrderRequest {
     pickupType: PickupType;
     items: CreateOrderItemRequest[];
     quoteToken?: string;
+    expectedUpdatedAt?: string;
 }
 
 

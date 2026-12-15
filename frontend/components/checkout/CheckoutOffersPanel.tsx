@@ -1,4 +1,6 @@
 "use client";
+import {checkoutIdentityGeneration} from "@/lib/checkoutAccount";
+import {markReservationRecheck} from "@/lib/pendingOrderStorage";
 import {CheckoutSavingsUncertainError,CheckoutUpdateUncertainError} from "@/lib/checkoutRefresh";
 import {adjustCartItems} from "@/lib/cartMeals";
 import {availabilityItems} from "@/services/availabilityApi";
@@ -188,6 +190,7 @@ export default function CheckoutOffersPanel({
 
 
     const savingsRecheckRequired=savingsUncertain||pendingOrder?.offerRecheckRequired===true;
+    const reservationRecheckRequired=pendingOrder?.reservationRecheckRequired===true||(refreshFailed&&!savingsRecheckRequired);
     const needsPriceReview=priceReviewRequired||pendingOrder?.priceReviewRequired===true;
 
     const currentCartFingerprint =
@@ -687,22 +690,16 @@ export default function CheckoutOffersPanel({
         totalAmount: number
     ) {
 
-        if (
-            !pendingOrder
-            ||
-            pendingOrder.orderNumber !==
-                orderNumber
-        ) {
-
+        const live=parsePendingOrder(getPendingOrderSnapshot());
+        if(!live || live.orderNumber!==orderNumber)return;
+        // An offer response may have been delayed behind a reservation update.
+        // Never restore an old snapshot or clear another tab's recheck flag.
+        if(pendingOrderSnapshot!==getPendingOrderSnapshot()){
+            markReservationRecheck(checkoutIdentityGeneration(),orderNumber);
             return;
         }
+        savePendingOrder({...live,totalAmount});
 
-
-        savePendingOrder({
-            ...pendingOrder,
-
-            totalAmount
-        });
     }
 
 
@@ -951,7 +948,9 @@ export default function CheckoutOffersPanel({
 
     function handleContinueToPayment() {
         if(savingsBusy)return;
-        if(navigating || addonBusy || needsPriceReview || refreshFailed || savingsRecheckRequired || applyingCode || removing)return;
+        const liveReservation=parsePendingOrder(getPendingOrderSnapshot());
+        if(liveReservation?.orderNumber!==orderNumber || liveReservation.reservationRecheckRequired)return;
+        if(navigating || addonBusy || needsPriceReview || reservationRecheckRequired || savingsRecheckRequired || applyingCode || removing)return;
 
         if (
             !pendingOrder
@@ -1072,11 +1071,11 @@ export default function CheckoutOffersPanel({
         }catch(error){setRefreshFailed(true);setError(error instanceof Error?error.message:"Could not recover the reserved total. Try again.");setErrorSource("general");throw error;}
     }
     function confirmPriceReview(checked:boolean){
-        if(refreshFailed||savingsRecheckRequired)return;
+        if(reservationRecheckRequired||savingsRecheckRequired)return;
         setTotalChanged(true);
         setPriceReviewRequired(!checked);
         const saved=parsePendingOrder(getPendingOrderSnapshot());
-        if(saved?.orderNumber===orderNumber)savePendingOrder({...saved,priceReviewRequired:!checked});
+        if(saved?.orderNumber===orderNumber&&!saved.reservationRecheckRequired)savePendingOrder({...saved,priceReviewRequired:!checked});
     }
 
     async function savingsChanged(result:RewardCheckout){
@@ -1092,32 +1091,36 @@ export default function CheckoutOffersPanel({
     const [adjusting,setAdjusting]=useState(false);
     async function refreshAfterAddition(changedItems?:CartItem[],changedPickup?:PickupSelection, signal:AbortSignal=AbortSignal.timeout(15000)) {
         setTotalChanged(true);setPriceReviewRequired(true);setAppliedRebate(null);setSuccessMessage(null);
+        const generation=checkoutIdentityGeneration(),reservationSnapshot=getPendingOrderSnapshot();
         const cartSnapshot=getCartSnapshot(), pickupSnapshot=getPickupSlotSnapshot(), branchSnapshot=getStoredBranchSnapshot();
         const storedCart=parseCart(cartSnapshot),pickup=changedPickup??parsePickupSlot(pickupSnapshot),customer=parseCustomerDetails(getCustomerSnapshot());
         const saved=parsePendingOrder(getPendingOrderSnapshot());
-        const unchanged=()=>cartSnapshot===getCartSnapshot()&&pickupSnapshot===getPickupSlotSnapshot()&&branchSnapshot===getStoredBranchSnapshot()&&parsePendingOrder(getPendingOrderSnapshot())?.orderNumber===orderNumber;
+        const unchanged=()=>checkoutIdentityGeneration()===generation&&reservationSnapshot===getPendingOrderSnapshot()&&cartSnapshot===getCartSnapshot()&&pickupSnapshot===getPickupSlotSnapshot()&&branchSnapshot===getStoredBranchSnapshot()&&parsePendingOrder(getPendingOrderSnapshot())?.orderNumber===orderNumber;
         let updateStarted=false,cart=storedCart;
         try {
             cart=changedItems?adjustCartItems(storedCart,storedCart.branchId??-1,changedItems):storedCart;
-            if(!saved || saved.orderNumber!==orderNumber || saved.branchId!==cart.branchId || !pickup || pickup.pickupType!=="NORMAL" || !customer || !cart.items.length)throw new Error("Review your cart and pickup details before refreshing the price.");
+            if(!saved || saved.orderNumber!==orderNumber || saved.branchId!==cart.branchId || !pickup || !customer || !cart.items.length)throw new Error("Review your cart and pickup details before refreshing the price.");
             const current=await getCustomerOrder(orderNumber,signal);
+            if(!unchanged())throw new Error("Your checkout changed. Review it again.");
             if(current.orderStatus!=="PENDING_PAYMENT" || current.paymentStatus!==null)throw new Error("This order has a payment attempt or has changed. Review its payment status before adding items.");
             if((current.items??[]).some(item=>item.mealLabel)&&!storedCart.meals?.length)throw new Error("This reserved meal needs its saved choices. Return to your original cart or cancel this order and rebuild the meal.");
             const request={branchId:saved.branchId,pickupSlotId:pickup.slot.id,pickupType:pickup.pickupType,customerName:customer.name,customerPhone:customer.phone,items:availabilityItems(cart.items,cart)};
             const quote=features?.acceptedCheckoutQuote?await previewCheckoutQuote(request,orderNumber,signal):null;
             if(!unchanged())throw new Error("Your cart or pickup changed during the price check. Review it again.");
             updateStarted=true;
-            const updated=await updatePendingCheckout(orderNumber,{pickupSlotId:request.pickupSlotId,pickupType:request.pickupType,items:request.items,quoteToken:quote?.token},signal);
+            const updated=await updatePendingCheckout(orderNumber,{pickupSlotId:request.pickupSlotId,pickupType:request.pickupType,items:request.items,quoteToken:quote?.token,expectedUpdatedAt:current.updatedAt},signal);
             if(!unchanged() || updated.orderStatus!=="PENDING_PAYMENT")throw new Error("Your checkout changed. Review the cart before continuing.");
             if(changedItems)saveCart(cart);if(changedPickup)savePickupSlot(changedPickup);
             setOrderSummary({...current,pickupDate:pickup.date,pickupStartTime:pickup.slot.startTime,pickupEndTime:pickup.slot.endTime,pickupType:pickup.pickupType,items:updated.items,subtotal:updated.subtotal,taxAmount:updated.taxAmount,priorityCharge:updated.priorityCharge,convenienceFee:updated.convenienceFee,convenienceFeeTax:updated.convenienceFeeTax,paymentFee:updated.paymentFee,paymentFeeTax:updated.paymentFeeTax,paymentFeeRate:updated.paymentFeeRate,totalAmount:updated.totalAmount,reservationExpiresAt:updated.reservationExpiresAt});
-            savePendingOrder({...saved,pickupSlotId:pickup.slot.id,totalAmount:updated.totalAmount,reservationExpiresAt:updated.reservationExpiresAt,cartFingerprint:createCartFingerprint(cart.items)});
+            savePendingOrder({...saved,reservationRecheckRequired:false,offerRecheckRequired:false,priceReviewRequired:true,pickupSlotId:pickup.slot.id,totalAmount:updated.totalAmount,reservationExpiresAt:updated.reservationExpiresAt,cartFingerprint:createCartFingerprint(cart.items)},generation);
             setRefreshFailed(false);onRefreshRequiredChange?.(false);setError(null);setErrorSource(null);
             const [offers,targets]=await Promise.allSettled([getAvailableRebates(orderNumber,signal),apiClient<AvailableRebateResponse[]>(`/api/orders/${encodeURIComponent(orderNumber)}/rebate-spend-targets`,{credentials:"include",signal})]);
             setRebates(offers.status==="fulfilled"?offers.value:[]);setOffersLoadedSuccessfully(offers.status==="fulfilled");
             setSpendTargets(targets.status==="fulfilled"?targets.value:[]);
             setSuccessMessage("Addition checked. Review the updated total and choose any available offer before payment.");
         } catch(cause) {
+            if(updateStarted)markReservationRecheck(generation,orderNumber);
+            if(checkoutIdentityGeneration()!==generation)throw cause;
             const failure=updateStarted?new CheckoutUpdateUncertainError():cause;
             const message=failure instanceof Error?failure.message:"Could not refresh the price. Review your cart before payment.";
             setRefreshFailed(true);onRefreshRequiredChange?.(true);setRebates([]);setSpendTargets([]);setOffersLoadedSuccessfully(false);setError(message);setErrorSource("general");onUpdateError?.(message);throw failure;
@@ -1917,11 +1920,11 @@ export default function CheckoutOffersPanel({
                                         </p>
                                     </div>
 
-                                    {(totalChanged||pendingOrder?.priceReviewRequired) && <label className="mt-4 flex min-h-11 items-start gap-3 rounded-xl border border-[#d4e1d9] bg-[#fffaf2] p-3 text-sm text-[#173a37]"><input type="checkbox" className="mt-1 h-5 w-5" disabled={refreshFailed||savingsRecheckRequired||addonBusy} checked={!needsPriceReview} onChange={e=>confirmPriceReview(e.target.checked)} />{" "}<T text="I have reviewed the updated total and offers." /></label>}
+                                    {(totalChanged||pendingOrder?.priceReviewRequired) && <label className="mt-4 flex min-h-11 items-start gap-3 rounded-xl border border-[#d4e1d9] bg-[#fffaf2] p-3 text-sm text-[#173a37]"><input type="checkbox" className="mt-1 h-5 w-5" disabled={reservationRecheckRequired||savingsRecheckRequired||addonBusy} checked={!needsPriceReview} onChange={e=>confirmPriceReview(e.target.checked)} />{" "}<T text="I have reviewed the updated total and offers." /></label>}
                                     <button
                                         type="button"
                                         disabled={
-                                            savingsBusy || navigating || needsPriceReview || savingsRecheckRequired || refreshFailed || loading || addonBusy
+                                            savingsBusy || navigating || needsPriceReview || savingsRecheckRequired || reservationRecheckRequired || loading || addonBusy
                                             ||
                                             Boolean(
                                                 applyingCode
@@ -1972,9 +1975,9 @@ export default function CheckoutOffersPanel({
                         )
             }
 
-            {(refreshFailed||savingsRecheckRequired) && !reservationExpired && <button type="button" disabled={addonBusy} className="min-h-12 rounded-xl border px-4 font-semibold" onClick={async()=>{setAddonBusy(true);onCartMutationBusy?.(true);try{if(savingsRecheckRequired)await recoverSavingsTotal();else await refreshAfterAddition();}catch{/* The current-screen error already explains how to retry. */}finally{setAddonBusy(false);onCartMutationBusy?.(false);}}}><T text={savingsRecheckRequired?"Recheck reserved total":"Recheck current cart and total"} /></button>}
+            {(reservationRecheckRequired||savingsRecheckRequired) && !reservationExpired && <button type="button" disabled={addonBusy} className="min-h-12 rounded-xl border px-4 font-semibold" onClick={async()=>{setAddonBusy(true);onCartMutationBusy?.(true);try{if(reservationRecheckRequired)await refreshAfterAddition();else await recoverSavingsTotal();}catch{/* The current-screen error already explains how to retry. */}finally{setAddonBusy(false);onCartMutationBusy?.(false);}}}><T text={reservationRecheckRequired?"Recheck current cart and total":"Recheck reserved total"} /></button>}
             {adjusting && pendingOrder && parsePickupSlot(getPickupSlotSnapshot()) && <CheckoutAdjustmentDialog items={items} pickup={parsePickupSlot(getPickupSlotSnapshot())!} branchId={pendingOrder.branchId} days={features?.futureOrderingDays??30} onClose={()=>setAdjusting(false)} onApply={async(changedItems,changedPickup)=>{setAddonBusy(true);onCartMutationBusy?.(true);try{await refreshAfterAddition(changedItems,changedPickup);}finally{setAddonBusy(false);onCartMutationBusy?.(false);}}}/>}
-            {!reservationExpired && !cartChanged && <CheckoutMobileAction label={navigating?translate("Opening secure payment…"):needsPriceReview ? translate("Review updated total") : translate("Continue to payment")} amount={displayTotal} disabled={savingsBusy || navigating || needsPriceReview || savingsRecheckRequired || refreshFailed || addonBusy || loading || !!applyingCode || removing} onContinue={handleContinueToPayment} />}
+            {!reservationExpired && !cartChanged && <CheckoutMobileAction label={navigating?translate("Opening secure payment…"):needsPriceReview ? translate("Review updated total") : translate("Continue to payment")} amount={displayTotal} disabled={savingsBusy || navigating || needsPriceReview || savingsRecheckRequired || reservationRecheckRequired || addonBusy || loading || !!applyingCode || removing} onContinue={handleContinueToPayment} />}
         </div>
     );
 }
