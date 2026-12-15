@@ -30,7 +30,8 @@ within the supplied bounded candidates and model. Future orders and actual traff
 The larger 60-order scan builds the shortlist using complete feasible route witnesses. A stop
 that needs a preceding delivery keeps that dependency even if it ranks beyond the first 12.
 Replacement planning reserves committed stops and a compatible expansion before other candidates.
-If a deadline-first shortlist leaves fleet capacity unused, a second bounded solve retains its
+If a deadline-first shortlist leaves fleet capacity unused, even when only one rider is
+available, a second bounded solve retains its
 assigned stops and adds feasible, disjoint witnesses for idle riders, then compatible expansions.
 It replaces the first plan only if it serves more orders. Viable overflow is deferred, not labelled
 unserviceable; neither bounded solve claims a fleet-wide optimum over all sixty orders.
@@ -38,6 +39,9 @@ A busy rider may receive a future offer only if the projected return plus the tw
 buffer fits the departure. Reservation, acceptance and background revalidation use that same
 boundary. Live location updates recalculate remaining confirmed trip ETAs without changing stop
 order, and synchronize return predictions with reservation and acceptance under the rider lock.
+Route results computed outside locks are applied only if the GPS sample, trip revision and
+ordered active destinations (including coordinates and window starts) still match under the
+rider and trip locks; otherwise the next refresh recomputes the route.
 Admin previews and revision comparisons do not advance the dispatch cursor. A successful
 reservation restarts the scan from the earliest deadline; an empty full page advances the cursor.
 

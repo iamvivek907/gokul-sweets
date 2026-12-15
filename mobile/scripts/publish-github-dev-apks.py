@@ -58,14 +58,27 @@ def inspect_apks(directory, tools, commit):
     return {"build": build, "version": version, "commit": commit, "signerSha256": signers.pop(), "apps": apps}
 
 
-def read_release(release):
-    """Only trust a Gokul DEV release whose metadata and two uploaded assets agree."""
+def read_release_identity(release):
+    """Validate the retained release history independently of downloadable APK availability."""
     tag = TAG.fullmatch(release.get("tag_name", ""))
     if not tag or not release.get("prerelease"):
         raise ValueError("Invalid Android release tag")
     metadata = json.loads(release.get("body") or "")
-    if metadata.get("build") != int(tag[1]) or metadata.get("commit") != tag[2] or not HEX.fullmatch(metadata.get("signerSha256", "")):
+    if (not isinstance(metadata, dict)
+            or type(metadata.get("build")) is not int
+            or metadata["build"] != int(tag[1])
+            or not 1 <= metadata["build"] <= 2_100_000_000
+            or metadata.get("commit") != tag[2]
+            or not isinstance(metadata.get("signerSha256"), str)
+            or not HEX.fullmatch(metadata["signerSha256"])):
         raise ValueError("Android release metadata does not match its tag")
+    # Even withdrawn builds retain their original validated signer and version history.
+    return metadata
+
+
+def read_release(release):
+    """Verify both uploaded assets before publishing or confirming the same published release."""
+    metadata = read_release_identity(release)
     assets = release.get("assets", [])
     for role in ROLES:
         candidates = [a for a in assets if a.get("name") == names(role)]
@@ -85,12 +98,18 @@ def plan(releases, current):
     released = [r for r in matching if not r.get("draft")]
     drafts = [r for r in matching if r.get("draft") and r.get("tag_name") == tag]
     for r in released:
-        old = read_release(r)
+        old = read_release_identity(r)
         if old["signerSha256"] != current["signerSha256"]:
             raise ValueError("Signing key changed: restore the original DEV keystore before publishing")
         if old["build"] > current["build"] or old["build"] == current["build"] and old["commit"] != current["commit"]:
             raise ValueError("Refusing a downgrade or a different commit with the same versionCode")
-    if any(r["tag_name"] == tag for r in released):
+    published = [r for r in released if r["tag_name"] == tag]
+    if published:
+        if len(published) != 1:
+            raise ValueError("Ambiguous published Android release")
+        # A retry must never pretend that a withdrawn or incomplete same-build release
+        # is still downloadable. A new workflow run can publish a higher build instead.
+        read_release(published[0])
         return "published", tag
     if drafts:
         if len(drafts) != 1 or json.loads(drafts[0]["body"]) != current:

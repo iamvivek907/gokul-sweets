@@ -53,6 +53,30 @@ class PublisherTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher.plan([old], invalid)
 
+    def test_withdrawn_historical_assets_allow_new_release_but_not_same_build_retry(self):
+        old = release(metadata())
+        old["assets"] = old["assets"][:1]
+        next_build = metadata(1000002, "d" * 40)
+        self.assertEqual(publisher.plan([old], next_build)[0], "new")
+        with self.assertRaises(ValueError):
+            publisher.plan([old], metadata())
+        old["assets"] = []
+        self.assertEqual(publisher.plan([old], next_build)[0], "new")
+        for invalid in [metadata(1000000), metadata(1000001, "d" * 40),
+                        metadata(1000002, signer="f" * 64)]:
+            with self.assertRaises(ValueError):
+                publisher.plan([old], invalid)
+
+    def test_withdrawn_history_must_still_have_valid_signer_and_tag(self):
+        for key, value in [("signerSha256", None), ("build", 99), ("commit", "invalid")]:
+            old = release(metadata())
+            old["assets"] = []
+            body = json.loads(old["body"])
+            body[key] = value
+            old["body"] = json.dumps(body)
+            with self.assertRaises(ValueError):
+                publisher.plan([old], metadata(1000002, "d" * 40))
+
     def test_conflicting_draft_and_invalid_asset(self):
         m = metadata()
         self.assertEqual(publisher.plan([release(m, True)], m)[0], "draft")

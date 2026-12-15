@@ -86,7 +86,11 @@ public class DeliveryTrips {
 
     /** Live trip sample for remaining-route ETA refresh. */
     private record RunningTrip(
-            UUID id, DispatchTravelMatrix.Point position, DispatchTravelMatrix.Point origin) {}
+            UUID id,
+            DispatchTravelMatrix.Point position,
+            DispatchTravelMatrix.Point origin,
+            OffsetDateTime locationAt,
+            OffsetDateTime tripUpdatedAt) {}
 
     /** Remaining active destination. */
     private record RunningStop(long id, DispatchTravelMatrix.Point point, long earliest) {}
@@ -1554,40 +1558,8 @@ VALUES (?,?,?,?,?,?)
     public void refreshRunning(long branch) {
         final long started = MethodTiming.start(DeliveryTrips.class, "refreshRunning(long)");
         try {
-            var live =
-                    jdbc.query(
-                            """
-SELECT t.id,d.latitude,d.longitude,b.latitude,b.longitude FROM delivery_trips t
-JOIN rider_devices d ON d.rider_id=t.rider_id JOIN branches b ON b.id=t.branch_id
-WHERE t.branch_id=? AND t.state='IN_PROGRESS' AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
-AND NOT d.revoked AND d.expires_at>clock_timestamp()
-AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND b.latitude IS NOT NULL AND b.longitude IS NOT NULL
-""",
-                            (rs, row) ->
-                                    new RunningTrip(
-                                            rs.getObject(1, UUID.class),
-                                            new DispatchTravelMatrix.Point(
-                                                    rs.getDouble(2), rs.getDouble(3)),
-                                            new DispatchTravelMatrix.Point(
-                                                    rs.getDouble(4), rs.getDouble(5))),
-                            branch);
-            for (var trip : live) {
-                var stops =
-                        jdbc.query(
-                                """
-SELECT s.order_id,p.latitude,p.longitude,
-extract(epoch FROM ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'))::bigint
-FROM delivery_trip_stops s JOIN delivery_order_points p ON p.order_id=s.order_id
-JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE s.trip_id=? AND s.active AND o.branch_id=? AND o.order_status='OUT_FOR_DELIVERY' ORDER BY s.sequence
-""",
-                                (rs, row) ->
-                                        new RunningStop(
-                                                rs.getLong(1),
-                                                new DispatchTravelMatrix.Point(
-                                                        rs.getDouble(2), rs.getDouble(3)),
-                                                rs.getLong(4)),
-                                trip.id(),
-                                branch);
+            for (var trip : runningTrips(branch, null)) {
+                var stops = runningStops(branch, trip.id());
                 if (stops.isEmpty()) continue;
                 List<DispatchTravelMatrix.Point> points = new ArrayList<>();
                 points.add(trip.position());
@@ -1619,7 +1591,20 @@ JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.deli
                                             + " ON t.rider_id=r.id WHERE t.id=? FOR UPDATE OF r",
                                     Long.class,
                                     trip.id());
-                            // Never resurrect closed stops.
+                            // A completion can lock the trip directly. Lock it before re-reading
+                            // the snapshot, using the same rider -> trip -> stop ordering.
+                            if (jdbc.queryForList(
+                                            "SELECT id FROM delivery_trips WHERE id=? AND"
+                                                + " branch_id=? AND state='IN_PROGRESS' FOR UPDATE",
+                                            UUID.class,
+                                            trip.id(),
+                                            branch)
+                                    .isEmpty()) return;
+                            // Routing takes place outside locks. A newer GPS sample, another ETA
+                            // refresh, stop completion, changed point/window or revoked device
+                            // invalidates the entire result, including the projected return.
+                            if (!runningTrips(branch, trip.id()).equals(List.of(trip))
+                                    || !runningStops(branch, trip.id()).equals(stops)) return;
                             if (jdbc.update(
                                             "UPDATE delivery_trips SET"
                                                 + " return_at=to_timestamp(?),updated_at=clock_timestamp()"
@@ -1638,6 +1623,63 @@ JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.deli
             }
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "refreshRunning(long)");
+        }
+    }
+
+    /** Reads the exact GPS and trip revision used by a running-route calculation. */
+    private List<RunningTrip> runningTrips(long branch, UUID trip) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "runningTrips(long,UUID)");
+        try {
+            return jdbc.query(
+                    """
+SELECT t.id,d.latitude,d.longitude,b.latitude,b.longitude,d.location_at,t.updated_at
+FROM delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
+JOIN branches b ON b.id=t.branch_id
+WHERE t.branch_id=? AND (?::uuid IS NULL OR t.id=?::uuid) AND t.state='IN_PROGRESS'
+AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
+AND NOT d.revoked AND d.expires_at>clock_timestamp()
+AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND b.latitude IS NOT NULL AND b.longitude IS NOT NULL
+""",
+                    (rs, row) ->
+                            new RunningTrip(
+                                    rs.getObject(1, UUID.class),
+                                    new DispatchTravelMatrix.Point(
+                                            rs.getDouble(2), rs.getDouble(3)),
+                                    new DispatchTravelMatrix.Point(
+                                            rs.getDouble(4), rs.getDouble(5)),
+                                    rs.getObject(6, OffsetDateTime.class),
+                                    rs.getObject(7, OffsetDateTime.class)),
+                    branch,
+                    trip,
+                    trip);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "runningTrips(long,UUID)");
+        }
+    }
+
+    /** Reads ordered active destinations, including the window start used for each ETA. */
+    private List<RunningStop> runningStops(long branch, UUID trip) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "runningStops(long,UUID)");
+        try {
+            return jdbc.query(
+                    """
+SELECT s.order_id,p.latitude,p.longitude,
+extract(epoch FROM ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'))::bigint
+FROM delivery_trip_stops s JOIN delivery_order_points p ON p.order_id=s.order_id
+JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+WHERE s.trip_id=? AND s.active AND o.branch_id=? AND o.order_status='OUT_FOR_DELIVERY'
+ORDER BY s.sequence
+""",
+                    (rs, row) ->
+                            new RunningStop(
+                                    rs.getLong(1),
+                                    new DispatchTravelMatrix.Point(
+                                            rs.getDouble(2), rs.getDouble(3)),
+                                    rs.getLong(4)),
+                    trip,
+                    branch);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "runningStops(long,UUID)");
         }
     }
 }

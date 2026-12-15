@@ -422,4 +422,37 @@ class TripOptimizerTest {
             }
         }
     }
+
+    @Test
+    void singleAvailableRiderCanGroupUrgentOrderWithLaterCandidates() {
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120}, {120, 0}}, new long[][] {{0, 600}, {600, 0}});
+        var pool = new ArrayList<TripOptimizer.Order>();
+        Set<Long> eligible = new HashSet<>();
+        for (long id = 1; id <= 14; id++) {
+            pool.add(
+                    new TripOptimizer.Order(
+                            id, now, now, now + (id <= 12 ? 350 : 900), 1200, 1, 1));
+            eligible.add(id);
+        }
+        var fleet = List.of(new TripOptimizer.Rider(1, now, 0, 3, eligible, 0));
+        assertThat(
+                        optimizer
+                                .optimize(pool.subList(0, 12), fleet, matrix, now)
+                                .trips()
+                                .getFirst()
+                                .stops())
+                .hasSize(1);
+        var selection = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+        assertThat(selection.selected()).hasSizeLessThanOrEqualTo(12);
+        assertThat(selection.feasibleIds()).hasSize(14);
+        assertThat(selection.plan().trips())
+                .singleElement()
+                .satisfies(
+                        trip ->
+                                assertThat(trip.stops())
+                                        .extracting(TripOptimizer.Stop::orderId)
+                                        .containsExactly(1L, 13L, 14L));
+    }
 }

@@ -44,6 +44,10 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired RiderDevices riderDevices;
     @Autowired com.gokulsweets.restaurant.delivery.RiderTripCompletion completion;
     @Autowired DeliveryTrips deliveryTrips;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.gokulsweets.restaurant.delivery.DispatchTravelMatrix routing;
+
     @Autowired DeliveryDispatchPilotService pilot;
     @Autowired NativeStaffPush nativePush;
     @Autowired com.gokulsweets.restaurant.staff.notification.RiderOfferPush riderPush;
@@ -1375,6 +1379,199 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void staleRouteCannotOverwriteReturnAfterIntermediateStopCompletion() {
+        var fixture = tripFixture(2);
+        UUID trip = startRunningTrip(fixture);
+        long first = fixture.ids().getFirst();
+        long remaining = fixture.ids().getLast();
+        jdbc.update(
+                "UPDATE delivery_trips SET return_at=clock_timestamp()+interval '30 minutes' WHERE"
+                        + " id=?",
+                trip);
+        var oldReturn =
+                jdbc.queryForObject(
+                        "SELECT return_at FROM delivery_trips WHERE id=?",
+                        OffsetDateTime.class,
+                        trip);
+        var oldEta =
+                jdbc.queryForObject(
+                        "SELECT eta FROM delivery_trip_stops WHERE trip_id=? AND order_id=?",
+                        OffsetDateTime.class,
+                        trip,
+                        remaining);
+        var testThread = Thread.currentThread();
+        // Force the delivery to occur after the route's input snapshot but before the result
+        // can be persisted. The trip itself stays IN_PROGRESS and the other stop stays active.
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            var matrix = invocation.callRealMethod();
+                            if (Thread.currentThread() == testThread) {
+                                jdbc.update(
+                                        "UPDATE orders SET order_status='DELIVERED' WHERE id=?",
+                                        first);
+                                pilot.recordTransition(first, "DELIVERED");
+                            }
+                            return matrix;
+                        })
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        deliveryTrips.refreshRunning(fixture.branch());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT active FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " order_id=?",
+                                Boolean.class,
+                                trip,
+                                first))
+                .isFalse();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT return_at FROM delivery_trips WHERE id=?",
+                                OffsetDateTime.class,
+                                trip))
+                .isEqualTo(oldReturn);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT eta FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " order_id=?",
+                                OffsetDateTime.class,
+                                trip,
+                                remaining))
+                .isEqualTo(oldEta);
+        org.mockito.Mockito.doCallRealMethod()
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        deliveryTrips.refreshRunning(fixture.branch());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT return_at FROM delivery_trips WHERE id=?",
+                                OffsetDateTime.class,
+                                trip))
+                .isNotEqualTo(oldReturn);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT active FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " order_id=?",
+                                Boolean.class,
+                                trip,
+                                first))
+                .isFalse();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void staleRouteCannotOverwriteNewGpsOrNewerPrediction() {
+        var fixture = tripFixture(1);
+        UUID trip = startRunningTrip(fixture);
+        long order = fixture.ids().getFirst();
+        jdbc.update(
+                "UPDATE delivery_trips SET return_at=clock_timestamp()+interval '30 minutes' WHERE"
+                        + " id=?",
+                trip);
+        var oldReturn =
+                jdbc.queryForObject(
+                        "SELECT return_at FROM delivery_trips WHERE id=?",
+                        OffsetDateTime.class,
+                        trip);
+        var oldEta =
+                jdbc.queryForObject(
+                        "SELECT eta FROM delivery_trip_stops WHERE trip_id=? AND order_id=?",
+                        OffsetDateTime.class,
+                        trip,
+                        order);
+        var testThread = Thread.currentThread();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            var matrix = invocation.callRealMethod();
+                            if (Thread.currentThread() == testThread) {
+                                long sampled =
+                                        jdbc.queryForObject(
+                                                "SELECT (extract(epoch FROM"
+                                                        + " location_at)*1000)::bigint FROM"
+                                                        + " rider_devices WHERE rider_id=?",
+                                                Long.class,
+                                                fixture.rider());
+                                riderDevices.location(
+                                        fixture.token(), 26.802, 84.102, sampled + 1, 10);
+                            }
+                            return matrix;
+                        })
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        deliveryTrips.refreshRunning(fixture.branch());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT return_at FROM delivery_trips WHERE id=?",
+                                OffsetDateTime.class,
+                                trip))
+                .isEqualTo(oldReturn);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT eta FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " order_id=?",
+                                OffsetDateTime.class,
+                                trip,
+                                order))
+                .isEqualTo(oldEta);
+
+        // With the GPS unchanged, a more recent persisted prediction also wins.
+        var newerReturn = oldReturn.plusMinutes(1);
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            var matrix = invocation.callRealMethod();
+                            if (Thread.currentThread() == testThread) {
+                                jdbc.update(
+                                        "UPDATE delivery_trips SET"
+                                                + " return_at=?,updated_at=clock_timestamp() WHERE"
+                                                + " id=?",
+                                        newerReturn,
+                                        trip);
+                            }
+                            return matrix;
+                        })
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        deliveryTrips.refreshRunning(fixture.branch());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT return_at FROM delivery_trips WHERE id=?",
+                                OffsetDateTime.class,
+                                trip))
+                .isEqualTo(newerReturn);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT eta FROM delivery_trip_stops WHERE trip_id=? AND"
+                                        + " order_id=?",
+                                OffsetDateTime.class,
+                                trip,
+                                order))
+                .isEqualTo(oldEta);
+        org.mockito.Mockito.doCallRealMethod()
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        deliveryTrips.refreshRunning(fixture.branch());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT return_at FROM delivery_trips WHERE id=?",
+                                OffsetDateTime.class,
+                                trip))
+                .isNotEqualTo(newerReturn);
+    }
+
+    private UUID startRunningTrip(TripFixture fixture) {
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        deliveryTrips.lockForDispatch(fixture.branch(), trip);
+        for (long order : fixture.ids()) {
+            pilot.requireAssignment(order, trip);
+            jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", order);
+            pilot.recordTransition(order, "DISPATCHED");
+        }
+        return trip;
     }
 
     @Test

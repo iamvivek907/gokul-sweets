@@ -345,10 +345,16 @@ public class TripOptimizer {
             }
             var shortlist = pool.stream().filter(o -> selected.contains(o.id())).toList();
             var baseline = optimize(shortlist, riders, matrix, now, mandatory);
+            int fleetLimit =
+                    Math.min(
+                            12,
+                            riders.stream()
+                                    .mapToInt(r -> Math.max(0, Math.min(3, r.capacity())))
+                                    .sum());
             if (mandatory.isEmpty()
-                    && riders.size() > 1
                     && viable.size() > shortlist.size()
-                    && baseline.trips().stream().mapToInt(t -> t.stops().size()).sum() < 12) {
+                    && baseline.trips().stream().mapToInt(t -> t.stops().size()).sum()
+                            < fleetLimit) {
                 return augmentFleet(pool, riders, matrix, now, shortlist, viable, baseline);
             }
             return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
