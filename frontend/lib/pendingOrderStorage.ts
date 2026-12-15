@@ -181,7 +181,8 @@ export function parsePendingOrder(
 
 
 export function savePendingOrder(
-    order: PendingOrderSession
+    order: PendingOrderSession,
+    generation?: string
 ): void {
 
     if (
@@ -192,9 +193,10 @@ export function savePendingOrder(
     }
 
 
+    if (generation !== undefined && !isPendingOrderCurrent(generation,order.orderNumber)) return;
     window.localStorage.setItem(
         PENDING_ORDER_STORAGE_KEY,
-        JSON.stringify({...order, identityGeneration:window.localStorage.getItem("gokul-customer-identity-revision")??""})
+        JSON.stringify({...order, identityGeneration:generation??(window.localStorage.getItem("gokul-customer-identity-revision")??"")})
     );
 
 
@@ -206,7 +208,7 @@ export function savePendingOrder(
 }
 
 
-export function clearPendingOrder():
+export function clearPendingOrder(generation?:string, orderNumber?:string):
     void {
 
     if (
@@ -217,6 +219,7 @@ export function clearPendingOrder():
     }
 
 
+    if (generation !== undefined && !isPendingOrderCurrent(generation,orderNumber,true)) return;
     window.localStorage.removeItem(
         PENDING_ORDER_STORAGE_KEY
     );
@@ -227,4 +230,11 @@ export function clearPendingOrder():
             PENDING_ORDER_CHANGE_EVENT
         )
     );
+}
+
+/** Recheck the live account and reservation before applying an asynchronous checkout result. */
+export function isPendingOrderCurrent(generation: string, orderNumber?: string, requireExisting = false): boolean {
+    if ((window.localStorage.getItem("gokul-customer-identity-revision") ?? "") !== generation) return false;
+    const pending = parsePendingOrder(getPendingOrderSnapshot());
+    return pending ? pending.orderNumber === orderNumber : !requireExisting;
 }

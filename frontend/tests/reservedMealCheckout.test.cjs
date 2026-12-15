@@ -35,7 +35,8 @@ function findReviewHandler(node){
 findReviewHandler(reviewAst);assert.ok(reviewHandler);
 function reviewFixture(options={}){
  const f=fixture(options),env=f.env;
- Object.assign(env,{branch:{id:1},pendingOrder:{...f.pending,orderStatus:'PENDING_PAYMENT'},quoteEnabled:true,checkoutQuoteKey:()=> 'quote-key'});
+ let generation='a';
+ Object.assign(env,{checkoutIdentityGeneration:()=>generation,isPendingOrderCurrent:(captured,number)=>captured===generation&&f.pending.orderNumber===number,switchAccount:()=>{generation='b';},branch:{id:1},pendingOrder:{...f.pending,orderStatus:'PENDING_PAYMENT'},quoteEnabled:true,checkoutQuoteKey:()=> 'quote-key'});
  for(const [,name] of reviewHandler.matchAll(/\b(set[A-Z]\w*)\(/g))env[name]=()=>{};
  vm.runInNewContext(ts.transpileModule('exports.apply='+reviewHandler,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,env);
  return {f,apply:env.exports.apply};
@@ -56,4 +57,19 @@ test('review permits explicit removal of an included dish with a visible notice'
 test('review permits ordinary reserved orders without meal choices',async()=>{
  const {f,apply}=reviewFixture({missingChoices:true});f.env.getCustomerOrder=async()=>({orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:[{productName:'Main'}]});
  await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});assert.ok(f.updated);assert.equal(f.updated.items[0].mealSelections,undefined);
+});
+
+test('review ignores an update that completes after the customer account changes',async()=>{
+ const {f,apply}=reviewFixture();
+ const update=f.env.updatePendingCheckout;
+ f.env.updatePendingCheckout=async(...args)=>{const result=await update(...args);f.env.switchAccount();return result;};
+ await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});
+ assert.equal(f.pickup.slot.id,1);assert.equal(f.raw,f.original);assert.equal(f.pending.totalAmount,undefined);
+});
+test('review never submits the update if the account changes during quote retrieval',async()=>{
+ const {f,apply}=reviewFixture();
+ const preview=f.env.previewCheckoutQuote;
+ f.env.previewCheckoutQuote=async(...args)=>{const result=await preview(...args);f.env.switchAccount();return result;};
+ await apply(f.cart.items,{date:'2026-10-31',slot:{id:2},pickupType:'NORMAL'});
+ assert.equal(f.updated,undefined);assert.equal(f.raw,f.original);
 });

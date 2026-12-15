@@ -655,6 +655,140 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
                 .isEqualTo(1);
     }
 
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void movedIdleRiderCannotAcceptUnreachablePickup() {
+        var fixture = tripFixture(1);
+        UUID trip = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        jdbc.update(
+                "UPDATE rider_devices SET"
+                        + " latitude=27.8,longitude=85.1,location_at=clock_timestamp() WHERE"
+                        + " rider_id=?",
+                fixture.rider());
+        assertThatThrownBy(() -> deliveryTrips.decide(fixture.token(), trip, true))
+                .isInstanceOfSatisfying(
+                        org.springframework.web.server.ResponseStatusException.class,
+                        error -> assertThat(error.getReason()).contains("Pickup travel"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
+                .isEqualTo("OFFERED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?",
+                                Integer.class,
+                                trip))
+                .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void feasiblePickupDelayMovesDepartureAndAllStopEtasTogether() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        long departure =
+                jdbc.queryForObject(
+                        "SELECT extract(epoch FROM depart_at)::bigint FROM delivery_trips WHERE"
+                                + " id=?",
+                        Long.class,
+                        trip);
+        var etas =
+                jdbc.queryForList(
+                        "SELECT extract(epoch FROM eta)::bigint FROM delivery_trip_stops WHERE"
+                                + " trip_id=? ORDER BY order_id",
+                        Long.class,
+                        trip);
+        jdbc.update(
+                "UPDATE rider_devices SET latitude=26.805,location_at=clock_timestamp() WHERE"
+                        + " rider_id=?",
+                fixture.rider());
+        deliveryTrips.decide(fixture.token(), trip, true);
+        long updatedDeparture =
+                jdbc.queryForObject(
+                        "SELECT extract(epoch FROM depart_at)::bigint FROM delivery_trips WHERE"
+                                + " id=?",
+                        Long.class,
+                        trip);
+        assertThat(updatedDeparture).isGreaterThan(departure);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT extract(epoch FROM eta)::bigint FROM delivery_trip_stops"
+                                        + " WHERE trip_id=? ORDER BY order_id",
+                                Long.class,
+                                trip))
+                .containsExactlyElementsOf(
+                        etas.stream().map(eta -> eta + updatedDeparture - departure).toList());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void acceptedIdleRiderMovingOutOfReachIsReleased() {
+        var fixture = tripFixture(1);
+        UUID trip = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        jdbc.update(
+                "UPDATE rider_devices SET"
+                        + " latitude=27.8,longitude=85.1,location_at=clock_timestamp() WHERE"
+                        + " rider_id=?",
+                fixture.rider());
+        deliveryTrips.release(fixture.branch(), trip, false);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
+                .isEqualTo("CANCELLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?"
+                                        + " AND state='ASSIGNED'",
+                                Integer.class,
+                                trip))
+                .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void heartbeatCannotSubstituteForFreshGpsAtGroupedPickup() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offerBranch(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        jdbc.update(
+                "UPDATE rider_devices SET location_at=clock_timestamp()-interval '3"
+                        + " minutes',last_seen=clock_timestamp() WHERE rider_id=?",
+                fixture.rider());
+        assertThatThrownBy(() -> pilot.requireAssignment(fixture.ids().getFirst(), trip))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("location");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
+                .isEqualTo("ACCEPTED");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void locationChangingDuringRoutingCannotReserveStalePlan() {
+        var fixture = tripFixture(1);
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            var result = invocation.callRealMethod();
+                            jdbc.update(
+                                    "UPDATE rider_devices SET"
+                                        + " latitude=27.8,longitude=85.1,location_at=clock_timestamp()"
+                                        + " WHERE rider_id=?",
+                                    fixture.rider());
+                            return result;
+                        })
+                .when(routing)
+                .compute(org.mockito.ArgumentMatchers.anyList());
+        assertThat(deliveryTrips.offerBranch(fixture.branch())).isEmpty();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trips WHERE branch_id=?",
+                                Integer.class,
+                                fixture.branch()))
+                .isZero();
+    }
+
     private record FutureOffer(TripFixture fixture, UUID running, UUID offered) {}
 
     private FutureOffer futureOffer() {

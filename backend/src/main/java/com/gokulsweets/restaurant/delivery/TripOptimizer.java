@@ -501,6 +501,37 @@ public class TripOptimizer {
                     break;
                 }
             }
+            // An occupied rider may need to exchange the entire provisional route, not
+            // merely append a stop. Search complete alternatives with other riders' seeded
+            // orders excluded; preserve the baseline IDs for the exact comparison.
+            for (var rider : orderedRiders) {
+                if (committed.size() == 12) break;
+                var route = routes.get(rider.id());
+                if (route == null || route.size() >= Math.min(3, rider.capacity())) continue;
+                Set<Long> otherRoutes = new HashSet<>();
+                routes.forEach(
+                        (id, stops) -> {
+                            if (id != rider.id()) stops.forEach(o -> otherRoutes.add(o.id()));
+                        });
+                var eligible =
+                        pool.stream()
+                                .filter(
+                                        o ->
+                                                viable.contains(o.id())
+                                                        && rider.eligible().contains(o.id())
+                                                        && !otherRoutes.contains(o.id()))
+                                .toList();
+                var alternative =
+                        largerRoute(
+                                eligible,
+                                rider,
+                                matrix,
+                                now,
+                                route.size(),
+                                committed,
+                                12 - committed.size());
+                alternative.forEach(o -> committed.add(o.id()));
+            }
             // No new witness: avoid another exact solve.
             if (committed.size() == originalCount)
                 return new CandidateSelection(shortlist, Set.copyOf(viable), baseline);
@@ -519,6 +550,55 @@ public class TripOptimizer {
                     started,
                     TripOptimizer.class,
                     "augmentFleet(List<Order>,List<Rider>,Matrix,long,List<Order>,Set<Long>,Plan)");
+        }
+    }
+
+    /**
+     * Finds a complete larger witness, including disjoint alternatives. At most three stops and
+     * sixty horizon orders; prefer served count before taking the first feasible ordered witness.
+     * The final twelve-candidate exact solve still chooses deadlines and cost.
+     */
+    private List<Order> largerRoute(
+            List<Order> pool,
+            Rider rider,
+            Matrix matrix,
+            long now,
+            int currentSize,
+            Set<Long> selected,
+            int room) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "largerRoute(List<Order>,Rider,Matrix,long,int,Set<Long>,int)");
+        try {
+            for (int size = Math.min(3, rider.capacity()); size > currentSize; size--) {
+                for (var a : pool) {
+                    for (var b : pool) {
+                        if (a.id() == b.id() || a.units() + b.units() > rider.capacity()) continue;
+                        if (size == 2) {
+                            var pair = List.of(a, b);
+                            if (fits(pair, selected, room, Set.of(), false)
+                                    && evaluate(pair, rider, matrix, now) != null) return pair;
+                            continue;
+                        }
+                        for (var c : pool) {
+                            if (a.id() == c.id()
+                                    || b.id() == c.id()
+                                    || a.units() + b.units() + c.units() > rider.capacity())
+                                continue;
+                            var triple = List.of(a, b, c);
+                            if (fits(triple, selected, room, Set.of(), false)
+                                    && evaluate(triple, rider, matrix, now) != null) return triple;
+                        }
+                    }
+                }
+            }
+            return List.of();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "largerRoute(List<Order>,Rider,Matrix,long,int,Set<Long>,int)");
         }
     }
 

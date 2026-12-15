@@ -455,4 +455,36 @@ class TripOptimizerTest {
                                         .extracting(TripOptimizer.Stop::orderId)
                                         .containsExactly(1L, 13L, 14L));
     }
+
+    @Test
+    void singleRiderCanReplaceProvisionalRouteWithDisjointLargerGroup() {
+        var matrix =
+                new TripOptimizer.Matrix(
+                        new long[][] {{0, 120, 1000}, {120, 0, 1120}, {1000, 1120, 0}},
+                        new long[][] {{0, 600, 5000}, {600, 0, 5600}, {5000, 5600, 0}});
+        var pool = new ArrayList<TripOptimizer.Order>();
+        Set<Long> eligible = new HashSet<>();
+        for (long id = 1; id <= 15; id++) {
+            pool.add(
+                    new TripOptimizer.Order(
+                            id,
+                            now,
+                            now,
+                            now + (id <= 12 ? 350 : 1500),
+                            1200,
+                            1,
+                            id <= 12 ? 1 : 2));
+            eligible.add(id);
+        }
+        var fleet = List.of(new TripOptimizer.Rider(1, now, 0, 3, eligible, 0));
+        var selected = optimizer.selectCandidates(pool, fleet, matrix, now, Set.of());
+        assertThat(selected.selected()).hasSizeLessThanOrEqualTo(12);
+        assertThat(selected.plan().trips())
+                .singleElement()
+                .satisfies(
+                        t ->
+                                assertThat(t.stops())
+                                        .extracting(TripOptimizer.Stop::orderId)
+                                        .containsExactlyInAnyOrder(13L, 14L, 15L));
+    }
 }

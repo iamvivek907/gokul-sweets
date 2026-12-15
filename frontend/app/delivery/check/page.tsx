@@ -1,7 +1,8 @@
 "use client";
+import {isPendingOrderCurrent} from "@/lib/pendingOrderStorage";
 
 import FulfillmentNavigation from "@/components/checkout/FulfillmentNavigation";
-import {verifiedCheckoutScope} from "@/lib/checkoutAccount";
+import {checkoutIdentityGeneration,verifiedCheckoutScope} from "@/lib/checkoutAccount";
 import CheckoutRecoveryAction from "@/components/checkout/CheckoutRecoveryAction";
 import {claimCheckout, releaseCheckout} from "@/lib/checkoutClaim";
 import {checkoutConflict} from "@/lib/checkoutFulfillment";
@@ -468,36 +469,37 @@ export default function DeliveryCheckPage() {
         }
         const draft: DeliveryOrderDraft = {quote: checked.request, windowId: selectedWindowId,
             addressLine: addressLine.trim(), customerName: customerName.trim(), customerPhone: phone};
+        const browserGeneration=checkoutIdentityGeneration();
         const requestRevision = revision.current;
         startCheckoutAction();
         try {
             const price = await previewDeliveryPrice(draft);
-            if (revision.current !== requestRevision ||
+            if (checkoutIdentityGeneration()!==browserGeneration || revision.current !== requestRevision ||
                 checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
             checkoutAttempt.current = null;
         } catch (error) {
-            if (revision.current === requestRevision)
+            if (checkoutIdentityGeneration()===browserGeneration && revision.current === requestRevision)
                 setCheckoutMessage(error instanceof Error ? error.message : "Could not prepare a delivery price. Try again.");
         } finally {finishCheckoutAction();}
     }
 
-    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt) {
+    function openReservation(order: CreatedDeliveryOrder, attempt: DeliveryCheckoutAttempt, generation:string) {
+        if(!isPendingOrderCurrent(generation,order.orderNumber))return;
         const pending = order.orderStatus === "PENDING_PAYMENT";
         const expired = order.reservationExpired ?? (parseBusinessTimestamp(order.reservationExpiresAt).getTime() <= Date.now());
         const paymentNeedsFollowUp = order.paymentStatus != null && order.paymentStatus !== "FAILED" && order.paymentStatus !== "EXPIRED";
         const closed = order.orderStatus === "CANCELLED" || order.orderStatus === "PAYMENT_FAILED" || (pending && expired);
-        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
-        checkoutAttempt.current = null;
-        setRecovery(null);
         if (closed && !paymentNeedsFollowUp) {
+            clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
             void releaseCheckout(attempt.idempotencyKey);
             void refreshAfterClosedReservation("That delivery reservation is closed.");
             return;
         }
         addOrderToHistory({orderNumber: order.orderNumber, createdAt: order.createdAt});
         if (!pending) {
+            clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
             void releaseCheckout(attempt.idempotencyKey);
             router.push(`/orders/${encodeURIComponent(order.orderNumber)}`);
             return;
@@ -505,7 +507,9 @@ export default function DeliveryCheckPage() {
         savePendingOrder({orderId: order.id, orderNumber: order.orderNumber, orderStatus: order.orderStatus,
             branchId: order.branchId, pickupSlotId: null, fulfillmentType: "DELIVERY",
             totalAmount: order.totalAmount, reservationExpiresAt: order.reservationExpiresAt,
-            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint});
+            createdAt: order.createdAt, cartFingerprint: attempt.cartFingerprint},generation);
+        if(!isPendingOrderCurrent(generation,order.orderNumber,true))return;
+        clearDeliveryCheckoutAttempt(attempt.idempotencyKey);checkoutAttempt.current=null;setRecovery(null);
         void releaseCheckout(attempt.idempotencyKey);
         router.push(`/checkout/payment/${encodeURIComponent(order.orderNumber)}`);
     }
@@ -513,16 +517,18 @@ export default function DeliveryCheckPage() {
     async function resolvePreviousReservation(action: "recover" | "retire") {
         if (!recovery || checkoutBusy.current || !identityChecked) return;
         const attempt = recovery;
+        const browserGeneration=checkoutIdentityGeneration();
         const accountGeneration = identityGeneration.current;
         const identityAtStart = observedPhone.current;
         startCheckoutAction();
         setRecoveryMessage("");
         function current() {
-            return !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
+            return checkoutIdentityGeneration()===browserGeneration && !leftPage.current && accountGeneration === identityGeneration.current && observedPhone.current === identityAtStart;
         }
         try {
             if (action === "retire") {
                 await retireDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey, attempt.proof);
+                if (!current()) return;
                 clearDeliveryCheckoutAttempt(attempt.idempotencyKey);
                 void releaseCheckout(attempt.idempotencyKey);
                 if (checkoutAttempt.current?.idempotencyKey === attempt.idempotencyKey) checkoutAttempt.current = null;
@@ -535,7 +541,7 @@ export default function DeliveryCheckPage() {
             const order = await recoverDeliveryOrder(attempt.idempotencyKey, attempt.releaseKey);
             if (!current()) return;
             setVerificationAttemptKey(null);
-            if (order) openReservation(order, attempt);
+            if (order && isPendingOrderCurrent(browserGeneration,order.orderNumber)) openReservation(order, attempt,browserGeneration);
             else setRecoveryMessage("We could not find the reservation yet. Check again, or review the same delivery details to retry.");
         } catch (error) {
             if (!current()) return;
@@ -569,11 +575,12 @@ export default function DeliveryCheckPage() {
             (parseBusinessTimestamp(accepted.quote.expiresAt).getTime() <= Date.now() && !checkoutAttempt.current)) {
             setAccepted(null); setCheckoutMessage("Your cart or price quote changed. Review the delivery price again."); return;
         }
+        const browserGeneration=checkoutIdentityGeneration();
         const requestRevision = revision.current;
         const pageSuspensionCountAtSubmission = pageSuspensionCount.current;
         function stillCurrent() {
             const liveCart = parseCart(getCartSnapshot());
-            return !leftPage.current && revision.current === requestRevision
+            return checkoutIdentityGeneration()===browserGeneration && !leftPage.current && revision.current === requestRevision
                 && parseStoredBranch(getStoredBranchSnapshot())?.id === branchAtSubmission
                 && liveCart.branchId === submitted.draft.quote.branchId
                 && createCartFingerprint(liveCart.items) === submitted.fingerprint;
@@ -610,13 +617,14 @@ export default function DeliveryCheckPage() {
             const order = await createDeliveryOrder({...submitted.draft,
                 acceptedQuoteToken: submitted.quote.token, reservationReleaseKey: attempt.releaseKey, attemptProof: attempt.proof},
                 attempt.idempotencyKey);
+            if (checkoutIdentityGeneration()!==browserGeneration || !isPendingOrderCurrent(browserGeneration,order.orderNumber))return;
             if (!stillCurrent()) {
                 if ((leftPage.current || pageSuspensionCount.current !== pageSuspensionCountAtSubmission) &&
                     readDeliveryCheckoutAttempt(attempt.accountScope)?.idempotencyKey === attempt.idempotencyKey) return;
                 await abandonDeliveryOrder(order.orderNumber, attempt.releaseKey).catch(() => undefined);
                 return;
             }
-            openReservation(order, attempt);
+            openReservation(order, attempt,browserGeneration);
         } catch (error) {
             if (stillCurrent()) {
                 setRecovery(checkoutAttempt.current);

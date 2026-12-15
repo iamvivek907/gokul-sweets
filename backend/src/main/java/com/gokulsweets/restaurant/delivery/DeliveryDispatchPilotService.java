@@ -444,6 +444,19 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND
                     || (tripIds.isEmpty() && expectedTrip != null))
                 throw new IllegalStateException(
                         "Use Confirm all pickups for the currently assigned trip.");
+            if (expectedTrip != null
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND shift='ACTIVE'
+ AND expires_at>clock_timestamp() AND last_seen>clock_timestamp()-interval '2 minutes'
+ AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL
+ AND latitude IS NOT NULL AND longitude IS NOT NULL)
+""",
+                                    Boolean.class,
+                                    rider.getFirst())))
+                throw new IllegalStateException(
+                        "Refresh the rider's on-duty location before confirming pickups.");
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """

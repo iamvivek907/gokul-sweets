@@ -89,15 +89,25 @@ export function parsePendingPayment(
 }
 
 export function savePendingPayment(
-    payment: PendingPaymentSession
+    payment: PendingPaymentSession,
+    generation?:string
 ): void {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({...payment, identityGeneration:window.localStorage.getItem("gokul-customer-identity-revision")??""}));
+    if (generation!==undefined && (window.localStorage.getItem("gokul-customer-identity-revision")??"")!==generation) return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({...payment, identityGeneration:generation??(window.localStorage.getItem("gokul-customer-identity-revision")??"")}));
     window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-export function clearPendingPayment(): void {
+export function clearPendingPayment(generation?:string, orderNumber?:string, paymentId?:number): void {
     if (typeof window === "undefined") return;
+    if (generation!==undefined && (!orderNumber || !isPendingPaymentCurrent(generation,orderNumber,paymentId))) return;
     window.localStorage.removeItem(STORAGE_KEY);
     window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
+/** A delayed payment response may not replace a different checkout or account. */
+export function isPendingPaymentCurrent(generation: string, orderNumber: string, paymentId?: number): boolean {
+    if ((window.localStorage.getItem("gokul-customer-identity-revision") ?? "") !== generation) return false;
+    const pending = parsePendingPayment(getPendingPaymentSnapshot());
+    return !pending || (pending.orderNumber === orderNumber && (paymentId === undefined || pending.paymentId === paymentId));
 }
