@@ -742,7 +742,7 @@ UPDATE delivery_trips SET return_at=(SELECT depart_at-interval '119 seconds'
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT count(*) FROM delivery_pilot_assignments WHERE trip_id=?"
-                                    + " AND state='ASSIGNED'",
+                                        + " AND state='ASSIGNED'",
                                 Integer.class,
                                 offer.offered()))
                 .isEqualTo(1);
@@ -826,7 +826,7 @@ UPDATE delivery_trips SET return_at=(SELECT depart_at-interval '120 seconds'
         assertThat(
                         jdbc.queryForList(
                                 "SELECT order_id FROM delivery_pilot_assignments WHERE trip_id=?"
-                                    + " AND state='ASSIGNED'",
+                                        + " AND state='ASSIGNED'",
                                 Long.class,
                                 revision))
                 .containsExactlyInAnyOrder(initial, fresh);
