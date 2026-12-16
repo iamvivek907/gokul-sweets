@@ -21,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.sql.Date;
 import java.sql.Time;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -31,6 +32,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class DeliveryCapacityService {
+
+    /** Time allowed to reach the payment page after reserving a PhonePe delivery window. */
+    private static final Duration PHONEPE_CHECKOUT_HANDOFF = Duration.ofMinutes(1);
 
     private final EnhancementProperties flags;
 
@@ -226,12 +230,14 @@ RETURNING id, reserved_count
                     || request.serviceDate().isBefore(today)
                     || request.serviceDate().isAfter(today.plusDays(30)))
                 return unavailable("Choose a date within the next 30 IST business days.");
-            // Reservation rechecks this quote under the window lock. A window that
-            // crossed the provider deadline after being displayed cannot be held.
+            // The payment page opens in a separate request after reservation. Leave time for
+            // that handoff above the provider minimum. The hold rechecks this under the lock.
             boolean phonePeActive = paymentRouting.activeProvider() == PaymentProviderType.PHONEPE;
             LocalDateTime firstPayableStart =
                     phonePeActive
-                            ? businessNow.plusSeconds(phonePe.minimumCheckoutSeconds())
+                            ? businessNow
+                                    .plusSeconds(phonePe.minimumCheckoutSeconds())
+                                    .plus(PHONEPE_CHECKOUT_HANDOFF)
                             : businessNow.plusNanos(1);
             boolean future = request.serviceDate().isAfter(today);
             if (future && !flags.isPlannedDeliveryProduction())

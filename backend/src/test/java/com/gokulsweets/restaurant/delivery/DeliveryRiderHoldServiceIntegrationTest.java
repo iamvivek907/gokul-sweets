@@ -18,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -114,12 +115,11 @@ class DeliveryRiderHoldServiceIntegrationTest {
         phonePe.setRequestTimeoutSeconds(25);
         var routing = mock(PaymentRoutingService.class);
         when(routing.activeProvider()).thenReturn(PaymentProviderType.PHONEPE);
-        var cutoff =
-                window.serviceDate()
-                        .atTime(window.startsAt())
-                        .atZone(IST.getZone())
-                        .toInstant()
-                        .minusSeconds(phonePe.minimumCheckoutSeconds());
+        var windowOpens =
+                window.serviceDate().atTime(window.startsAt()).atZone(IST.getZone()).toInstant();
+        var gatewayMinimum = Duration.ofSeconds(phonePe.minimumCheckoutSeconds());
+        var handoff = Duration.ofMinutes(1);
+        var cutoff = windowOpens.minus(gatewayMinimum).minus(handoff);
         var atCutoff =
                 new DeliveryCapacityService(
                         flags,
@@ -131,6 +131,14 @@ class DeliveryRiderHoldServiceIntegrationTest {
                         routing,
                         phonePe);
         assertThat(atCutoff.quote(request).provisionalWindows()).hasSize(1);
+        var atCutoffHolds =
+                new DeliveryRiderHoldService(
+                        flags, atCutoff, jdbc, Clock.fixed(cutoff, IST.getZone()));
+        String boundaryHold = "boundary-" + random;
+        assertThat(atCutoffHolds.hold(boundaryHold, fingerprint, request, window.id())).isTrue();
+        var paymentStartedAt = cutoff.plus(handoff);
+        assertThat(Duration.between(paymentStartedAt, windowOpens)).isEqualTo(gatewayMinimum);
+        assertThat(atCutoffHolds.release(boundaryHold)).isTrue();
 
         var tooLate = Clock.fixed(cutoff.plusMillis(1), IST.getZone());
         var nearStart =
@@ -139,6 +147,19 @@ class DeliveryRiderHoldServiceIntegrationTest {
         assertThat(nearStart.quote(request).provisionalWindows()).isEmpty();
         var freshHold = new DeliveryRiderHoldService(flags, nearStart, jdbc, tooLate);
         assertThat(freshHold.hold("unpayable-" + random, fingerprint, request, window.id()))
+                .isFalse();
+        assertThat(reserved(window.id())).isZero();
+
+        // Before the handoff allowance this instant could reserve, but payment one tick later
+        // would be too late. It can now neither advertise nor consume this window.
+        var gatewayOnly = Clock.fixed(windowOpens.minus(gatewayMinimum), IST.getZone());
+        var noHandoff =
+                new DeliveryCapacityService(
+                        flags, zones, jdbc, gatewayOnly, stock, boundaries, routing, phonePe);
+        assertThat(noHandoff.quote(request).provisionalWindows()).isEmpty();
+        assertThat(
+                        new DeliveryRiderHoldService(flags, noHandoff, jdbc, gatewayOnly)
+                                .hold("gateway-only-" + random, fingerprint, request, window.id()))
                 .isFalse();
         assertThat(reserved(window.id())).isZero();
 
