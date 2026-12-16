@@ -257,7 +257,10 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var nearOpening =
                 java.time.Clock.fixed(
                         date.atTime(10, 58).atZone(ist.getZone()).toInstant(), ist.getZone());
-        var closingQuote = new DeliveryAcceptedQuoteService(flags, preparation, nearOpening);
+        var nearOpeningPreparation = mock(DeliveryOrderPreparationService.class);
+        when(nearOpeningPreparation.prepare(quote, windowId)).thenReturn(prepared);
+        var closingQuote =
+                new DeliveryAcceptedQuoteService(flags, nearOpeningPreparation, nearOpening);
         ReflectionTestUtils.setField(
                 closingQuote,
                 "signingKey",
