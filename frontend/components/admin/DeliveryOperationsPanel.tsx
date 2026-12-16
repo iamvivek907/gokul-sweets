@@ -20,6 +20,10 @@ const inputClass = "min-h-11 rounded-lg border border-stone-300 bg-white px-3";
 const buttonClass = "min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50";
 const time = new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short"});
 
+function bookingVersion(order: string, booking?: Booking) {
+    return JSON.stringify([order, booking?.key, booking?.state, booking?.reference]);
+}
+
 export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch, canComplete, refreshBoard}: {
     path: string; authorization: string; rows: Order[]; canPause: boolean;
     canDispatch: boolean; canComplete: boolean; refreshBoard: (signal: AbortSignal) => Promise<void>;
@@ -33,7 +37,10 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
     const [order, setOrder] = useState("");
-    const activeBooking = snapshot?.bookings.find(value => value.orderId === Number(order) && value.state !== "RELEASED");
+    const activeBooking = snapshot?.bookings.find(value => value.orderId === Number(order));
+    const bookingScope = bookingVersion(order, activeBooking);
+    const [selectedAction, setSelectedAction] = useState<{order: string; scope: string; value: string} | null>(null);
+    const action = selectedAction?.scope === bookingScope ? selectedAction.value : "";
     const eligibleOrders = rows.filter(row => {
         const booking = snapshot?.bookings.find(value => value.orderId === row.orderId);
         if (booking?.state === "COLLECTED") return canComplete;
@@ -45,7 +52,13 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         const response = await adminFetch(endpoint, authorization, {signal});
         if (!response.ok) throw new Error("Delivery exceptions could not be loaded.");
         const data = await response.json() as Snapshot;
-        if (!signal.aborted && revision === snapshots.current) setSnapshot(data);
+        if (signal.aborted || revision !== snapshots.current) return;
+        setSnapshot(data);
+        setSelectedAction(current => {
+            if (!current || !current.scope) return current;
+            const booking = data.bookings.find(value => value.orderId === Number(current.order));
+            return current.scope === bookingVersion(current.order, booking) ? current : {...current, scope: ""};
+        });
     }, [endpoint, authorization]);
 
     useEffect(() => {
@@ -106,19 +119,26 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     function submitBooking(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const orderId = Number(order);
-        if (!eligibleOrders.some(row => row.orderId === orderId)) return;
+        if (!action || !eligibleOrders.some(row => row.orderId === orderId)) return;
         const form = event.currentTarget;
         const data = new FormData(form);
+        const reason = String(data.get("reason") ?? "").trim();
+        if (!reason) return;
         if (!bookingDraft.current || bookingDraft.current.order !== orderId) {
             bookingDraft.current = {order: orderId, key: crypto.randomUUID()};
         }
         const key = activeBooking?.key ?? bookingDraft.current.key;
-        const state = data.get("state");
-        const reference = state === "COLLECTED" || state === "DELIVERED"
+        const reference = action === "COLLECTED" || action === "DELIVERED"
             ? activeBooking?.reference
             : String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
-        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state, reason: data.get("reason")}, true)
-            .then(saved => { if (saved) { bookingDraft.current = null; form.reset(); setOrder(""); } });
+        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state: action, reason}, true)
+            .then(saved => {
+                if (saved) {
+                    bookingDraft.current = null;
+                    setSelectedAction(null);
+                    setOrder("");
+                }
+            });
     }
 
     return <section className="space-y-4 rounded-2xl border border-stone-200 bg-[#fffaf5] p-4 sm:p-5" aria-label="Delivery exceptions">
@@ -151,11 +171,16 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                 <h3 className="font-semibold">Partner fallback</h3>
                 <p className="text-sm text-stone-700">Record the booking from the partner. If the outcome is unclear, verify it before arranging another pickup.</p>
                 <div className="flex flex-wrap gap-2">
-                    <select required value={order} onChange={event => setOrder(event.target.value)} aria-label="Partner booking order" className={inputClass}>
+                    <select required disabled={busy} value={order} onChange={event => {
+                        setOrder(event.target.value);
+                        setSelectedAction(null);
+                    }} aria-label="Partner booking order" className={inputClass}>
                         <option value="">Choose a delivery</option>
                         {eligibleOrders.map(row => <option key={row.orderId} value={row.orderId}>{row.orderNumber}</option>)}
                     </select>
-                    <select key={`${order}:${activeBooking?.state}`} name="state" aria-label="Partner booking status" className={inputClass}>
+                    <select required disabled={busy || !order} value={action} name="state" aria-label="Partner booking status" className={inputClass}
+                        onChange={event => setSelectedAction({order, scope: bookingScope, value: event.target.value})}>
+                        <option value="">Choose an action</option>
                         {activeBooking?.state === "COLLECTED" ? <option value="DELIVERED">Verify partner delivery</option> :
                             activeBooking?.state === "CONFIRMED" ? <>
                                 <option value="COLLECTED">Verify partner pickup</option>
@@ -167,10 +192,13 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                             </>}
                     </select>
                     {activeBooking?.state !== "COLLECTED" && activeBooking?.state !== "CONFIRMED" &&
-                        <input key={order} name="reference" aria-label="Partner reference" placeholder={activeBooking?.reference ?? "Partner reference"} maxLength={100} className={inputClass} />}
-                    <input key={order} required name="reason" aria-label="Partner update reason" placeholder="Describe what you verified" maxLength={240} className={inputClass} />
-                    <button disabled={busy || !order} className={buttonClass}>Record partner update</button>
+                        <input key={`reference:${bookingScope}`} name="reference" aria-label="Partner reference" placeholder={activeBooking?.reference ?? "Partner reference"} maxLength={100} className={inputClass} />}
+                    <input key={`reason:${bookingScope}`} required name="reason" aria-label="Partner update reason" placeholder="Describe what you verified" maxLength={240} className={inputClass} />
+                    <button disabled={busy || !action} className={buttonClass}>Record partner update</button>
                 </div>
+                {selectedAction && !action && <p role="status" className="text-sm text-stone-800">
+                    The booking changed. Check the current record and choose an action again.
+                </p>}
                 {activeBooking && <p role="status" className="text-sm text-stone-800">Current record {activeBooking.state.toLowerCase()} {activeBooking.reference ?? ""}</p>}
             </form>}
             {snapshot.audit.length > 0 && <details className="rounded-xl border bg-white p-3 text-sm">

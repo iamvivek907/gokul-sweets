@@ -114,7 +114,8 @@ LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIM
 SELECT f.order_id,f.booking_key,f.reference,f.state
 FROM delivery_partner_fallback f JOIN orders o ON o.id=f.order_id
 WHERE o.branch_id=? AND o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
-ORDER BY f.updated_at DESC LIMIT 100
+  AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED')
+ORDER BY f.updated_at DESC,f.order_id
 """,
                             (rs, i) ->
                                     new Booking(

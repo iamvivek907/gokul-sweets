@@ -112,6 +112,10 @@ class DeliveryOperationsIntegrationTest {
                 "UPDATE delivery_capacity_windows SET service_date=current_date-1"
                         + " WHERE id=(SELECT delivery_window_id FROM orders WHERE id=?)",
                 order);
+        assertThat(dispatch.board(branch))
+                .extracting(DeliveryDispatchPilotService.BoardRow::orderId)
+                .contains(order);
+        assertThat(service.snapshot(branch).bookings()).containsExactly(collected);
         var delivery =
                 new DeliveryOperations.BookingCommand(
                         key, reference, "DELIVERED", "Delivery receipt verified");
