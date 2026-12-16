@@ -23,7 +23,21 @@ public final class ShiftLocationService extends Service {
     private boolean sending;
     private DeviceCredential vault;
     private String token;
-    private final LocationListener listener=fix->latest=fix;
+    // API 26–29 require explicit provider and status callbacks. A lambda only
+    // implements onLocationChanged and can crash when GPS is toggled on duty.
+    private final LocationListener listener = new LocationListener() {
+        @Override public void onLocationChanged(Location fix) { latest = fix; }
+
+        @Override public void onProviderDisabled(String provider) { latest = null; }
+
+        @Override public void onProviderEnabled(String provider) {
+            // Wait for a fresh fix before resuming uploads.
+        }
+
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) {
+            // The sample timestamp and accuracy determine whether a fix is usable.
+        }
+    };
     private final Runnable poll=new Runnable(){
         public void run(){
             if(!running)return;
