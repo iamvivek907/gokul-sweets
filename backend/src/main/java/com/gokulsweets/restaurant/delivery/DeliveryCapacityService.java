@@ -19,6 +19,7 @@ import java.sql.Date;
 import java.sql.Time;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Collections;
 import java.util.List;
@@ -213,8 +214,10 @@ RETURNING id, reserved_count
                                             || item.productId() == null
                                             || item.productId() <= 0))
                 return unavailable("Review the items in your cart.");
-            LocalDate today = LocalDate.now(inventoryClock);
-            if (request.serviceDate().isBefore(today)
+            LocalDateTime businessNow = LocalDateTime.now(inventoryClock);
+            LocalDate today = businessNow.toLocalDate();
+            if (request.serviceDate() == null
+                    || request.serviceDate().isBefore(today)
                     || request.serviceDate().isAfter(today.plusDays(30)))
                 return unavailable("Choose a date within the next 30 IST business days.");
             boolean future = request.serviceDate().isAfter(today);
@@ -308,7 +311,7 @@ ORDER BY w.starts_at
                                     window ->
                                             request.serviceDate().isAfter(today)
                                                     || window.startsAt()
-                                                            .isAfter(LocalTime.now(inventoryClock)))
+                                                            .isAfter(businessNow.toLocalTime()))
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()

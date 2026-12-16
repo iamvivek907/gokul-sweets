@@ -235,6 +235,36 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         UUID attemptKey = offer.attempt().idempotencyKey();
         String idempotencyKey = attemptKey.toString();
 
+        var rescheduled =
+                new DeliveryCapacityService.Window(
+                        windowId,
+                        zoneId,
+                        date,
+                        LocalTime.of(11, 30),
+                        LocalTime.of(12, 30),
+                        1,
+                        0,
+                        false);
+        assertThatThrownBy(
+                        () ->
+                                accepted.accept(
+                                        request,
+                                        prepared.price(),
+                                        prepared.economics(),
+                                        rescheduled))
+                .hasMessageContaining("Review the updated quote");
+
+        var nearOpening =
+                java.time.Clock.fixed(
+                        date.atTime(10, 58).atZone(ist.getZone()).toInstant(), ist.getZone());
+        var closingQuote = new DeliveryAcceptedQuoteService(flags, preparation, nearOpening);
+        ReflectionTestUtils.setField(
+                closingQuote,
+                "signingKey",
+                "delivery-quote-test-signing-key-at-least-32-characters");
+        assertThat(closingQuote.preview(draft).expiresAt())
+                .isEqualTo(date.atTime(11, 0).atZone(ist.getZone()).toInstant().toString());
+
         var first = service.create(request, idempotencyKey, null);
         var retry = service.create(request, idempotencyKey, null);
 

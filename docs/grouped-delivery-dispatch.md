@@ -185,3 +185,20 @@ Use an approved DEV rider on API 26–29 and repeat on API 30 or newer.
    and the rider cannot receive a new assignment.
 4. Enable location again. Confirm a new accurate fix restores eligibility without
    reenrollment or a shift restart. Verify the original trip is still available.
+
+### Sprint 4 pilot verification
+
+| Jira | Check in DEV | Expected result |
+| --- | --- | --- |
+| GET-23 | Review a delivery near its IST window start. Change the day, branch, stock or fulfilment mode before paying. Repeat from a second time zone. | An expired or changed promise requires review. Existing paid commitments are preserved. Recover an uncertain reservation before starting checkout in another mode. |
+| GET-29 | Start a shift, deny precise location, open navigation in another app, lock the phone and disconnect it. Pause and end the shift. | Matching requires a fresh sample. The Rider app shows location health separately from alert health. Pausing stops collection on the phone and the server clears the coordinates once the shift change is confirmed. |
+| GET-30 | Lose the response to Accept, dispatch the trip, then retry the same decision. Check an active trip and a queued pickup, then attempt to accept an expired offer. | The decision is recorded once. A retry preserves the current assignment. The active trip stays ahead of queued pickups and the server rejects late decisions. |
+| GET-31 | Open current and expired notifications, including after force-closing the app. Check sound and notification settings on both platforms. Open directions from an in-progress stop. | Notification taps reload the authenticated workspace. Expired offers cannot be acted on. Directions open only on an explicit tap and receive only the displayed address. |
+
+Rider location becomes stale after two minutes and is ineligible for matching.
+The server clears coordinates for samples older than ten minutes on its next
+cleanup pass. Older clients continue to use the existing shift and jobs fields.
+
+In-flight delivery quotes issued before deployment may require a new price
+review. The new quote signature includes the promised IST window hours. Recovery
+of a previously created order still uses its original checkout attempt.

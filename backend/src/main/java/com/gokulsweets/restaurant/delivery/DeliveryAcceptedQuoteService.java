@@ -178,7 +178,14 @@ public class DeliveryAcceptedQuoteService {
             requireEnabled();
             DeliveryOrderCreationService.validate(request);
             var prepared = preparation.prepare(request.quote(), request.windowId());
-            long expiry = Instant.now(clock).plusSeconds(300).getEpochSecond();
+            var window = prepared.window();
+            long expiry =
+                    Math.min(
+                            Instant.now(clock).plusSeconds(300).getEpochSecond(),
+                            window.serviceDate()
+                                    .atTime(window.startsAt())
+                                    .atZone(clock.getZone())
+                                    .toEpochSecond());
             String token =
                     expiry
                             + "."
@@ -188,8 +195,8 @@ public class DeliveryAcceptedQuoteService {
                                             + payload(
                                                     request,
                                                     prepared.price(),
-                                                    prepared.economics()));
-            var window = prepared.window();
+                                                    prepared.economics(),
+                                                    window));
             var price = prepared.price();
             return new Quote(
                     window.id(),
@@ -232,6 +239,7 @@ public class DeliveryAcceptedQuoteService {
      * @param request the request supplied to this method
      * @param price the price supplied to this method
      * @param economics the economics supplied to this method
+     * @param window the current window whose dates and hours must match the reviewed quote
      * @throws IllegalStateException when the method rejects the request with {@code Review the
      *     current delivery price before continuing.}; {@code This delivery price expired. Review
      *     the current price again.}; {@code Your delivery details or price changed. Review the
@@ -240,11 +248,12 @@ public class DeliveryAcceptedQuoteService {
     public void accept(
             DeliveryOrderCreationService.CreateRequest request,
             OrderCalculationResult price,
-            DeliveryEconomicsService.Assessment economics) {
+            DeliveryEconomicsService.Assessment economics,
+            DeliveryCapacityService.Window window) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
-                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment)");
+                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
         try {
             requireEnabled();
             String token = request.acceptedQuoteToken();
@@ -257,7 +266,7 @@ public class DeliveryAcceptedQuoteService {
             if (expiry <= now || expiry > now + 300)
                 throw new IllegalStateException(
                         "This delivery price expired. Review the current price again.");
-            String expected = sign(parts[0] + ":" + payload(request, price, economics));
+            String expected = sign(parts[0] + ":" + payload(request, price, economics, window));
             if (!MessageDigest.isEqual(
                     expected.getBytes(StandardCharsets.US_ASCII),
                     parts[1].getBytes(StandardCharsets.US_ASCII)))
@@ -267,7 +276,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment)");
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
         }
     }
 
@@ -354,22 +363,26 @@ public class DeliveryAcceptedQuoteService {
      * @param request the request supplied to this method
      * @param price the price supplied to this method
      * @param economics the economics supplied to this method
-     * @return the value of {@code value.toString()}
+     * @param window the promised date and start/end times in Asia/Kolkata
+     * @return canonical quote payload used to sign and verify the promise
      */
     private static String payload(
             DeliveryOrderCreationService.CreateRequest request,
             OrderCalculationResult price,
-            DeliveryEconomicsService.Assessment economics) {
+            DeliveryEconomicsService.Assessment economics,
+            DeliveryCapacityService.Window window) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
-                        "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment)");
+                        "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
         try {
             var quote = request.quote();
-            StringBuilder value = new StringBuilder("delivery-price-v1|");
+            StringBuilder value = new StringBuilder("delivery-price-v2|");
             append(value, Long.toString(quote.branchId()));
             append(value, Long.toString(request.windowId()));
             append(value, quote.serviceDate().toString());
+            append(value, window.startsAt().toString());
+            append(value, window.endsAt().toString());
             append(value, quote.locality().trim());
             append(value, quote.postalCode());
             append(value, Double.toString(quote.latitude()));
@@ -413,7 +426,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment)");
+                    "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
         }
     }
 

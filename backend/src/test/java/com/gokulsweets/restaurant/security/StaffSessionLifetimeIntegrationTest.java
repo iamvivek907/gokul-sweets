@@ -392,6 +392,35 @@ WHERE o.order_number=?
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    void shiftReplayKeepsFreshGpsAndPruningRemovesOnlyExpiredSamples() {
+        var fixture = tripFixture(1);
+        var token = fixture.token();
+        riderDevices.location(token, 26.8, 84.1, System.currentTimeMillis(), 10);
+        assertThat(riderDevices.workspace(token).locationStatus()).isEqualTo("FRESH");
+        riderDevices.shift(token, "ACTIVE");
+        riderDevices.pruneStaleLocation();
+        assertThat(riderDevices.workspace(token).locationStatus()).isEqualTo("FRESH");
+
+        jdbc.update(
+                "UPDATE rider_devices SET location_at=clock_timestamp()-interval '11 minutes'"
+                        + " WHERE rider_id=?",
+                fixture.rider());
+        riderDevices.shift(token, "HEARTBEAT");
+        assertThat(riderDevices.workspace(token).locationStatus()).isEqualTo("STALE");
+        riderDevices.pruneStaleLocation();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT latitude FROM rider_devices WHERE rider_id=? AND"
+                                        + " location_at IS NULL",
+                                Double.class,
+                                fixture.rider()))
+                .containsExactly((Double) null);
+        riderDevices.shift(token, "OFF_DUTY");
+        assertThat(riderDevices.workspace(token).locationStatus()).isEqualTo("OFF_SHIFT");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
     void groupedTripReservesAllOrdersAndBlocksDispatchAfterRiderLogout() {
         var fixture = tripFixture(3);
         long branch = fixture.branch(), window = fixture.window(), rider = fixture.rider();
@@ -1412,6 +1441,15 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                         com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
         completion.complete(fixture.token(), trip, id, "1234");
         completion.complete(fixture.token(), trip, id, "1234");
+        riderDevices.shift(fixture.token(), "OFF_DUTY");
+        deliveryTrips.decide(fixture.token(), trip, true);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trip_events WHERE trip_id=? AND"
+                                        + " kind='ACCEPTED'",
+                                Integer.class,
+                                trip))
+                .isEqualTo(1);
         // The test holds the outer transaction; production request completion flushes on commit.
         entities.flush();
         assertThat(

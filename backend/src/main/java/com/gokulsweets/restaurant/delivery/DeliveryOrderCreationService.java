@@ -114,10 +114,14 @@ public class DeliveryOrderCreationService {
                         HttpStatus.GONE,
                         "This delivery attempt expired. Review the current price again.");
             var prepared = preparation.prepare(request.quote(), request.windowId());
-            acceptedQuotes.accept(request, prepared.price(), prepared.economics());
+            acceptedQuotes.accept(
+                    request, prepared.price(), prepared.economics(), prepared.window());
             String holdKey = "delivery-" + digest(idempotencyKey);
-            // The 14-minute checkout deadline fits inside the server's 15-minute rider hold.
+            // Preserve the selected promise. A new payment cannot start after its window opens,
+            // and the checkout deadline always fits within the rider hold's 15-minute lifetime.
             LocalDateTime expiresAt = LocalDateTime.now(inventoryClock).plusMinutes(14);
+            var startsAt = prepared.window().serviceDate().atTime(prepared.window().startsAt());
+            if (startsAt.isBefore(expiresAt)) expiresAt = startsAt;
             if (!riders.hold(holdKey, fingerprint, request.quote(), request.windowId()))
                 throw new IllegalStateException(
                         "The selected delivery window is no longer available.");

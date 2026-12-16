@@ -6,6 +6,7 @@ import Combine
 @MainActor
 final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published private(set) var health="Delivery alerts: sign in to enable."
+    @Published private(set) var openedOffer = 0
     private var providerToken: String?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -23,6 +24,14 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
             let expiry=info["expiresAt"] as? NSNumber, expiry.doubleValue>Date().timeIntervalSince1970 else{return []}
         return [.banner,.list,.sound]
     }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.content.userInfo["route"] as? String == "rider",
+              !DeviceAccess.read().isEmpty else { return }
+        // Load authenticated workspace state even when the offer in the alert has expired.
+        openedOffer += 1
+    }
+
     func enable() async -> String {
         guard !DeviceAccess.read().isEmpty else{return "Sign in before enabling delivery alerts."}
         do {
