@@ -1282,6 +1282,7 @@ WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','R
        AND (o.estimated_ready_at IS NULL OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
   AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at+make_interval(secs=>?)>t.depart_at)
   AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
+  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
 ON CONFLICT(order_id) DO UPDATE SET rider_id=excluded.rider_id,window_id=excluded.window_id,state='ASSIGNED',trip_id=excluded.trip_id,outcome=NULL,updated_at=CURRENT_TIMESTAMP
 WHERE delivery_pilot_assignments.state='EXCEPTION'
 """,

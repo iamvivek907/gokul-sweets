@@ -232,8 +232,10 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
             if (!known.isEmpty() && known.getFirst().equals(next)) return next;
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE order_id=? AND"
-                                    + " active)",
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
+WHERE s.order_id=? AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS') AND (s.active OR t.pending_revision))
+""",
                             Boolean.class,
                             order))) {
                 throw new ResponseStatusException(
@@ -257,7 +259,8 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "Resolve the existing partner booking first.");
                 }
-                if ("RELEASED".equals(previous.state()) && previous.key().equals(next.key())) {
+                if ("RELEASED".equals(previous.state())
+                        && (previous.key().equals(next.key()) || "RELEASED".equals(state))) {
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "This partner booking has already been released.");
                 }
