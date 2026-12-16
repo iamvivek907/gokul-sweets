@@ -117,12 +117,9 @@ public class PhonePeClient {
                 MethodTiming.start(
                         PhonePeClient.class, "createPayment(String,BigDecimal,String,Instant)");
         try {
-            return createPayment(
-                    merchantOrderId,
-                    amount,
-                    redirectUrl,
-                    0,
-                    java.util.Objects.requireNonNull(deadline));
+            // An unpayable reservation should fail before even requesting a provider token.
+            remainingCheckoutSeconds(java.util.Objects.requireNonNull(deadline));
+            return createPayment(merchantOrderId, amount, redirectUrl, 0, deadline);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -568,12 +565,7 @@ public class PhonePeClient {
                 MethodTiming.start(PhonePeClient.class, "requestBody(JsonNode,Instant)");
         try {
             if (deadline != null) {
-                // Leave a full request timeout for transit and provider processing.
-                long seconds =
-                        Duration.between(Instant.now(), deadline).toSeconds()
-                                - properties.getRequestTimeoutSeconds();
-                if (seconds < MIN_EXPIRY_SECONDS) throw new CheckoutDeadlineException();
-                ((ObjectNode) body).put("expireAfter", Math.min(seconds, 3600));
+                ((ObjectNode) body).put("expireAfter", remainingCheckoutSeconds(deadline));
             }
             return objectMapper.writeValueAsString(body);
         } finally {
@@ -581,6 +573,21 @@ public class PhonePeClient {
                     __gokulMethodStartedNanos,
                     PhonePeClient.class,
                     "requestBody(JsonNode,Instant)");
+        }
+    }
+
+    /** Returns a gateway lifetime that reserves time for transit and provider processing. */
+    private long remainingCheckoutSeconds(Instant deadline) {
+        final long started =
+                MethodTiming.start(PhonePeClient.class, "remainingCheckoutSeconds(Instant)");
+        try {
+            long seconds =
+                    Duration.between(Instant.now(), deadline).toSeconds()
+                            - properties.getRequestTimeoutSeconds();
+            if (seconds < MIN_EXPIRY_SECONDS) throw new CheckoutDeadlineException();
+            return Math.min(seconds, 3600);
+        } finally {
+            MethodTiming.finish(started, PhonePeClient.class, "remainingCheckoutSeconds(Instant)");
         }
     }
 

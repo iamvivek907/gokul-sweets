@@ -202,3 +202,9 @@ cleanup pass. Older clients continue to use the existing shift and jobs fields.
 In-flight delivery quotes issued before deployment may require a new price
 review. The new quote signature includes the promised IST window hours. Recovery
 of a previously created order still uses its original checkout attempt.
+
+Before enabling the Sprint 4 pilot, repeat these cases on the updated builds.
+
+- Start a PhonePe delivery checkout with more than five minutes plus the configured request timeout remaining. Check that the gateway closes within the reservation. With less time remaining, confirm payment cannot open and a later window can be reviewed.
+- Tap Pause or End shift while offline, force-close the app, and reopen it while still offline. Connect again and confirm the saved command reaches dispatch before location sharing can restart.
+- Set the phone clock two minutes ahead and then two minutes behind. Open the Rider workspace during a live offer and confirm the countdown and decision availability follow the server deadline.

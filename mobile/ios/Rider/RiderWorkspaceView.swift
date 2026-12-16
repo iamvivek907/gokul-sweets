@@ -22,7 +22,23 @@ struct RiderWorkspaceView: View {
         var id: String { orderNumber }
     }
 
-    private struct TripList: Decodable { let trips: [Trip] }
+    private struct TripList: Decodable {
+        let trips: [Trip]
+        let serverTimeMillis: Int64?
+    }
+
+    private struct TripClock {
+        let serverTimeMillis: Int64
+        let receivedAt = ContinuousClock().now
+
+        func secondsRemaining(until deadline: Int64) -> Int64 {
+            let elapsed = receivedAt.duration(to: ContinuousClock().now)
+            let millis = elapsed.components.seconds * 1_000
+                + elapsed.components.attoseconds / 1_000_000_000_000_000
+            let remaining = max(0, deadline * 1_000 - serverTimeMillis - millis)
+            return (remaining + 999) / 1_000
+        }
+    }
     private struct Trip: Decodable, Identifiable {
         let id: String
         let state: String
@@ -57,7 +73,8 @@ struct RiderWorkspaceView: View {
     @State private var updateAvailable = false
     @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
-    @State private var locationPausedLocally = false
+    @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
+    @State private var tripClock: TripClock?
 
     var body: some View {
         NavigationStack {
@@ -70,6 +87,7 @@ struct RiderWorkspaceView: View {
                             .onChange(of: token) { value in
                                 if value != DeviceAccess.read() {
                                     let old = DeviceAccess.read()
+                                    if !old.isEmpty { pendingShiftStop = "" }
                                     DeviceAccess.clear(); workspace = nil; trips = []; activeShift = false
                                     position.stop()
                                     if !old.isEmpty { Task { _ = try? await DeviceAPI.request("rider/session", method: "DELETE", token: old) } }
@@ -86,8 +104,8 @@ struct RiderWorkspaceView: View {
                     if let workspace {
                         Section("\(workspace.name) · Branch \(workspace.branchId)") {
                             Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
-                            Text(activeShift && locationPausedLocally
-                                 ? "Location stopped on this phone. Retry pausing or ending the shift."
+                            Text(activeShift && !pendingShiftStop.isEmpty
+                                 ? "Location stopped on this phone. The shift change will sync when connected."
                                  : position.health(workspace.locationStatus, onDuty: activeShift))
                                 .foregroundStyle(.secondary)
                             Button("Enable location for matching") { position.enable() }
@@ -125,9 +143,10 @@ struct RiderWorkspaceView: View {
                                 }
                                 if trip.state == "OFFERED" {
                                     if trip.revisionOf != nil {Text("Revised offer — review stops and payout. Declining keeps your accepted trip.").font(.headline)}
-                                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                                        let remaining = max(0, trip.expiresAt - Int64(context.date.timeIntervalSince1970))
-                                        Text(remaining == 0 ? "Offer expired" : "Respond within \(remaining) seconds")
+                                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                        let remaining = tripClock?.secondsRemaining(until: trip.expiresAt)
+                                        let deadline = remaining.map { $0 == 0 ? "Offer expired" : "Respond within \($0) seconds" }
+                                        Text(deadline ?? "Respond before the offer closes")
                                             .font(.footnote).monospacedDigit()
                                         Button("Accept trip") { Task { await decide(trip, accept: true) } }
                                             .buttonStyle(.borderedProminent).disabled(busy || remaining == 0)
@@ -181,14 +200,18 @@ struct RiderWorkspaceView: View {
         let requestRevision = revision
         defer { busy = false }
         do {
-            if let command {
-                if command == "PAUSED" || command == "OFF_DUTY" {
-                    locationPausedLocally = true
-                    position.stop()
-                } else if command == "ACTIVE" {
-                    locationPausedLocally = false
-                }
-                _ = try await DeviceAPI.request("rider/shift", method: "POST", token: entered, body: ["state": command])
+            if command == "PAUSED" || command == "OFF_DUTY" {
+                guard let command, entered == DeviceAccess.read() else { return }
+                pendingShiftStop = command
+                position.stop()
+            }
+            let replayStop = !pendingShiftStop.isEmpty && entered == DeviceAccess.read()
+                && (command == nil || command == "HEARTBEAT")
+            if let shiftCommand = replayStop ? pendingShiftStop : command {
+                _ = try await DeviceAPI.request("rider/shift", method: "POST", token: entered, body: ["state": shiftCommand])
+                guard !Task.isCancelled, revision == requestRevision,
+                      token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
+                if shiftCommand != "HEARTBEAT" { pendingShiftStop = "" }
             }
             let data = try await DeviceAPI.request("rider/workspace", token: entered)
             let result = try JSONDecoder().decode(Workspace.self, from: data)
@@ -198,13 +221,14 @@ struct RiderWorkspaceView: View {
             workspace = result
             if Date().timeIntervalSince(lastPushSync)>60 {lastPushSync=Date();Task{await push.sync()}}
             activeShift = result.shift == "ACTIVE" || result.shift == "STALE"
-            if activeShift && !locationPausedLocally {
+            if activeShift && pendingShiftStop.isEmpty {
                 position.start(token:entered)
             } else { position.stop() }
             if let tripData=try? await DeviceAPI.request("rider/trips",token:entered),
                let live=try? JSONDecoder().decode(TripList.self,from:tripData),
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
-                trips=live.trips
+                tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
+                trips = live.trips
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }
@@ -220,6 +244,7 @@ struct RiderWorkspaceView: View {
             workspace = nil
             trips = []
             if let failure = error as? DeviceAPI.Failure, [401,403].contains(failure.status) {
+                pendingShiftStop = ""
                 DeviceAccess.clear()
                 token = ""
                 activeShift = false
@@ -250,7 +275,6 @@ struct RiderWorkspaceView: View {
     }
 
     private func decide(_ trip: Trip, accept: Bool) async {
-        guard trip.expiresAt > Int64(Date().timeIntervalSince1970) else { await refresh(); return }
         await tripAction("rider/trips/\(trip.id)/decision", body: ["accept": accept ? "true" : "false"])
     }
 
@@ -273,6 +297,7 @@ struct RiderWorkspaceView: View {
     private func signOut() {
         let old = DeviceAccess.read()
         revision += 1
+        pendingShiftStop = ""
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast

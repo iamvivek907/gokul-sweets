@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -61,7 +62,10 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean foreground;
     private boolean onShift;
-    private boolean locationPausedLocally;
+    private static final String PENDING_SHIFT_STOP = "pending_shift_stop";
+    private String pendingShiftStop;
+    private long tripServerTimeMillis;
+    private long tripResponseElapsedMillis;
     private long lastPushSync;
     private long lastUpdateCheck;
     private boolean updateAvailable;
@@ -80,6 +84,9 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         vault = new DeviceCredential(this);
+        if (!vault.read().isEmpty()) {
+            pendingShiftStop = getPreferences(MODE_PRIVATE).getString(PENDING_SHIFT_STOP, null);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         var scroll = new ScrollView(this);
         var content = new LinearLayout(this);
@@ -159,6 +166,7 @@ public final class MainActivity extends Activity {
                         locationHealth.setText("");
                         if (!text.toString().trim().equals(vault.read())) {
                             String previous = vault.read();
+                            if (!previous.isEmpty()) rememberShiftStop(null);
                             vault.clear();
                             lastPushSync = 0;
                             getSystemService(android.app.NotificationManager.class).cancelAll();
@@ -210,11 +218,13 @@ public final class MainActivity extends Activity {
             onShift = false;
         }
         if ("PAUSED".equals(command) || "OFF_DUTY".equals(command)) {
-            locationPausedLocally = true;
+            rememberShiftStop(command);
             stopLocation();
-        } else if ("ACTIVE".equals(command)) {
-            locationPausedLocally = false;
         }
+        final String shiftCommand =
+                pendingShiftStop != null && (command == null || "HEARTBEAT".equals(command))
+                        ? pendingShiftStop
+                        : command;
         busy = true;
         int requestRevision = ++revision;
         worker.execute(
@@ -223,19 +233,26 @@ public final class MainActivity extends Activity {
                     boolean expired = false;
                     boolean update = updateAvailable;
                     org.json.JSONArray tripRows = null;
+                    long serverTime = 0;
+                    long responseElapsed = 0;
+                    boolean shiftAcknowledged = false;
                     try {
-                        if (command != null)
+                        if (shiftCommand != null) {
                             PrivateApi.request(
                                     "rider/shift",
                                     "POST",
                                     token,
-                                    new JSONObject().put("state", command),
+                                    new JSONObject().put("state", shiftCommand),
                                     null);
+                            shiftAcknowledged = true;
+                        }
                         result = PrivateApi.request("rider/workspace", "GET", token, null, null);
                         try {
-                            tripRows =
-                                    PrivateApi.request("rider/trips", "GET", token, null, null)
-                                            .optJSONArray("trips");
+                            var tripResponse =
+                                    PrivateApi.request("rider/trips", "GET", token, null, null);
+                            responseElapsed = SystemClock.elapsedRealtime();
+                            serverTime = tripResponse.optLong("serverTimeMillis");
+                            tripRows = tripResponse.optJSONArray("trips");
                         } catch (PrivateApi.Rejected error) {
                             if (error.status == 401 || error.status == 403) throw error;
                             // Older compatible APIs may omit grouped trips.
@@ -261,6 +278,9 @@ public final class MainActivity extends Activity {
                     final org.json.JSONArray currentTrips = tripRows;
                     final boolean invalid = expired;
                     final boolean needsUpdate = update;
+                    final boolean acknowledged = shiftAcknowledged;
+                    final long sampledServerTime = serverTime;
+                    final long sampledElapsed = responseElapsed;
                     runOnUiThread(
                             () -> {
                                 busy = false;
@@ -269,7 +289,12 @@ public final class MainActivity extends Activity {
                                         || requestRevision != revision
                                         || !token.equals(credential.getText().toString().trim()))
                                     return;
+                                if (acknowledged
+                                        && pendingShiftStop != null
+                                        && !"HEARTBEAT".equals(shiftCommand))
+                                    rememberShiftStop(null);
                                 if (invalid) {
+                                    rememberShiftStop(null);
                                     vault.clear();
                                     onShift = false;
                                     stopLocation();
@@ -293,9 +318,11 @@ public final class MainActivity extends Activity {
                                         lastPushSync = System.currentTimeMillis();
                                         syncAlerts(false);
                                     }
-                                    if (onShift && !locationPausedLocally) startLocation();
+                                    if (onShift && pendingShiftStop == null) startLocation();
                                     else stopLocation();
                                     showLocationHealth(workspace.optString("locationStatus"));
+                                    tripServerTimeMillis = sampledServerTime;
+                                    tripResponseElapsedMillis = sampledElapsed;
                                     renderTrips(currentTrips, token);
                                     updateAvailable = needsUpdate;
                                     status.setText(
@@ -423,6 +450,12 @@ public final class MainActivity extends Activity {
                         });
     }
 
+    private void rememberShiftStop(String command) {
+        pendingShiftStop = command;
+        // Write the rider's intent before sending the command, including while offline.
+        getPreferences(MODE_PRIVATE).edit().putString(PENDING_SHIFT_STOP, command).commit();
+    }
+
     private void enableLocation() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -448,7 +481,7 @@ public final class MainActivity extends Activity {
      */
     private void startLocation() {
         if (!foreground
-                || locationPausedLocally
+                || pendingShiftStop != null
                 || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                         != PackageManager.PERMISSION_GRANTED) return;
         try {
@@ -463,9 +496,9 @@ public final class MainActivity extends Activity {
     }
 
     private void showLocationHealth(String health) {
-        if (onShift && locationPausedLocally) {
+        if (onShift && pendingShiftStop != null) {
             locationHealth.setText(
-                    "Location stopped on this phone. Retry pausing or ending the shift.");
+                    "Location stopped on this phone. The shift change will sync when connected.");
         } else if (!onShift) {
             locationHealth.setText(
                     "STALE".equals(health)
@@ -485,7 +518,16 @@ public final class MainActivity extends Activity {
     }
 
     private void updateOfferControls(OfferControls offer) {
-        long seconds = Math.max(0, offer.expiresAt() - System.currentTimeMillis() / 1000);
+        if (tripServerTimeMillis == 0) {
+            offer.deadline().setText("Respond before the offer closes");
+            offer.accept().setEnabled(!busy);
+            offer.decline().setEnabled(!busy);
+            return;
+        }
+        long serverNow =
+                tripServerTimeMillis + SystemClock.elapsedRealtime() - tripResponseElapsedMillis;
+        long remainingMillis = Math.max(0, offer.expiresAt() * 1000 - serverNow);
+        long seconds = (remainingMillis + 999) / 1000;
         offer.deadline()
                 .setText(seconds == 0 ? "Offer expired" : "Respond within " + seconds + " seconds");
         offer.accept().setEnabled(seconds > 0 && !busy);
@@ -632,28 +674,14 @@ public final class MainActivity extends Activity {
                 String decision = "rider/trips/" + id + "/decision";
                 long expiresAt = trip.optLong("expiresAt");
                 Button accept =
-                        action(
-                                card,
-                                "Accept trip",
-                                () -> decideBeforeExpiry(token, decision, true, expiresAt));
+                        action(card, "Accept trip", () -> tripAction(token, decision, true));
                 Button decline =
-                        action(
-                                card,
-                                "Decline trip",
-                                () -> decideBeforeExpiry(token, decision, false, expiresAt));
+                        action(card, "Decline trip", () -> tripAction(token, decision, false));
                 var controls = new OfferControls(expiresAt, expiry, accept, decline);
                 offerControls.add(controls);
                 updateOfferControls(controls);
             }
         }
-    }
-
-    private void decideBeforeExpiry(String token, String path, boolean accept, long expiresAt) {
-        if (System.currentTimeMillis() / 1000 >= expiresAt) {
-            refresh(null);
-            return;
-        }
-        tripAction(token, path, accept);
     }
 
     private void tripAction(String token, String path, Boolean accept) {
@@ -696,6 +724,7 @@ public final class MainActivity extends Activity {
     private void signOut() {
         String token = vault.read();
         ++revision;
+        rememberShiftStop(null);
         vault.clear();
         lastPushSync = 0;
         alertHealth.setText("Delivery alerts: sign in to enable.");
