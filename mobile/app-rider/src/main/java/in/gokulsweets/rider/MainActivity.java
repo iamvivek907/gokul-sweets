@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private boolean onShift;
     private static final String PENDING_SHIFT_STOP = "pending_shift_stop";
     private String pendingShiftStop;
+    private int shiftStopRevision;
     private long tripServerTimeMillis;
     private long tripResponseElapsedMillis;
     private long lastPushSync;
@@ -123,8 +124,8 @@ public final class MainActivity extends Activity {
         content.addView(locationHealth);
         action(content, "Enable delivery alerts", this::enableAlerts);
         action(content, "Start shift", () -> refresh("ACTIVE"));
-        action(content, "Pause shift", () -> refresh("PAUSED"));
-        action(content, "End shift", () -> refresh("OFF_DUTY"));
+        action(content, "Pause shift", () -> requestShiftStop("PAUSED"));
+        action(content, "End shift", () -> requestShiftStop("OFF_DUTY"));
         action(
                 content,
                 "App installation & updates",
@@ -217,16 +218,13 @@ public final class MainActivity extends Activity {
             vault.clear();
             onShift = false;
         }
-        if ("PAUSED".equals(command) || "OFF_DUTY".equals(command)) {
-            rememberShiftStop(command);
-            stopLocation();
-        }
         final String shiftCommand =
                 pendingShiftStop != null && (command == null || "HEARTBEAT".equals(command))
                         ? pendingShiftStop
                         : command;
         busy = true;
         int requestRevision = ++revision;
+        int requestedStopRevision = shiftStopRevision;
         worker.execute(
                 () -> {
                     JSONObject result = null;
@@ -290,6 +288,7 @@ public final class MainActivity extends Activity {
                                         || !token.equals(credential.getText().toString().trim()))
                                     return;
                                 if (acknowledged
+                                        && requestedStopRevision == shiftStopRevision
                                         && pendingShiftStop != null
                                         && !"HEARTBEAT".equals(shiftCommand))
                                     rememberShiftStop(null);
@@ -355,6 +354,10 @@ public final class MainActivity extends Activity {
                                                         .append(order.optString("state"));
                                         }
                                     jobs.setText(detail);
+                                }
+                                if (pendingShiftStop != null
+                                        && requestedStopRevision != shiftStopRevision) {
+                                    refresh(null);
                                 }
                             });
                 });
@@ -450,7 +453,22 @@ public final class MainActivity extends Activity {
                         });
     }
 
+    private void requestShiftStop(String command) {
+        String approved = vault.read();
+        if (approved.isEmpty() || !approved.equals(credential.getText().toString().trim())) {
+            status.setText("Sign in before changing your shift.");
+            return;
+        }
+        rememberShiftStop(command);
+        stopLocation();
+        locationHealth.setText(
+                "Location stopped on this phone. The shift change will sync when connected.");
+        // The current request can finish first. Its acknowledgement cannot clear this stop.
+        refresh(null);
+    }
+
     private void rememberShiftStop(String command) {
+        shiftStopRevision++;
         pendingShiftStop = command;
         // Write the rider's intent before sending the command, including while offline.
         getPreferences(MODE_PRIVATE).edit().putString(PENDING_SHIFT_STOP, command).commit();

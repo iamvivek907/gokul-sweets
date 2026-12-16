@@ -12,6 +12,8 @@ import static org.mockito.Mockito.when;
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
+import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,7 +46,16 @@ class DeliveryCapacityServiceIntegrationTest {
         when(stock.check(anyLong(), any(), anyList()))
                 .thenReturn(new DeliveryStockCheck.Check(true, null));
         var boundaries = mock(DeliveryBoundaryService.class);
-        var service = new DeliveryCapacityService(flags, zones, jdbc, IST, stock, boundaries);
+        var service =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        IST,
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
@@ -169,7 +180,9 @@ class DeliveryCapacityServiceIntegrationTest {
                         jdbc,
                         IST,
                         mock(DeliveryStockCheck.class),
-                        mock(DeliveryBoundaryService.class));
+                        mock(DeliveryBoundaryService.class),
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
         var request =
                 new DeliveryCapacityService.QuoteRequest(
                         1,
@@ -190,7 +203,14 @@ class DeliveryCapacityServiceIntegrationTest {
         var stock = mock(DeliveryStockCheck.class);
         var service =
                 new DeliveryCapacityService(
-                        flags, zones, jdbc, IST, stock, mock(DeliveryBoundaryService.class));
+                        flags,
+                        zones,
+                        jdbc,
+                        IST,
+                        stock,
+                        mock(DeliveryBoundaryService.class),
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(

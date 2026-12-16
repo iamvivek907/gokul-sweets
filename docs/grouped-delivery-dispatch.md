@@ -208,3 +208,7 @@ Before enabling the Sprint 4 pilot, repeat these cases on the updated builds.
 - Start a PhonePe delivery checkout with more than five minutes plus the configured request timeout remaining. Check that the gateway closes within the reservation. With less time remaining, confirm payment cannot open and a later window can be reviewed.
 - Tap Pause or End shift while offline, force-close the app, and reopen it while still offline. Connect again and confirm the saved command reaches dispatch before location sharing can restart.
 - Set the phone clock two minutes ahead and then two minutes behind. Open the Rider workspace during a live offer and confirm the countdown and decision availability follow the server deadline.
+
+- Repeat Pause and End Shift on Android while a slow workspace refresh is running. The phone must save the stop and stop sharing immediately. If an earlier request completes, it must not clear the newer stop.
+- With PhonePe selected, check a delivery window just inside its payment minimum plus the request timeout. It must no longer appear as available or accept a new reservation. Verify that a later window can still be selected.
+- Set the device clock ahead and behind before receiving a Rider offer push. Check that the alert arrives while the provider can deliver it and tapping the alert loads live offer state.

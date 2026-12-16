@@ -3,6 +3,9 @@ package com.gokulsweets.restaurant.delivery;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
+import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
+import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -40,6 +43,9 @@ public class DeliveryCapacityService {
     private final DeliveryStockCheck stock;
 
     private final DeliveryBoundaryService boundaries;
+
+    private final PaymentRoutingService paymentRouting;
+    private final PhonePeProperties phonePe;
 
     /**
      * Returns whether the configured prerequisites for this feature are enabled.
@@ -220,6 +226,13 @@ RETURNING id, reserved_count
                     || request.serviceDate().isBefore(today)
                     || request.serviceDate().isAfter(today.plusDays(30)))
                 return unavailable("Choose a date within the next 30 IST business days.");
+            // Reservation rechecks this quote under the window lock. A window that
+            // crossed the provider deadline after being displayed cannot be held.
+            boolean phonePeActive = paymentRouting.activeProvider() == PaymentProviderType.PHONEPE;
+            LocalDateTime firstPayableStart =
+                    phonePeActive
+                            ? businessNow.plusSeconds(phonePe.minimumCheckoutSeconds())
+                            : businessNow.plusNanos(1);
             boolean future = request.serviceDate().isAfter(today);
             if (future && !flags.isPlannedDeliveryProduction())
                 return unavailable(
@@ -309,9 +322,9 @@ ORDER BY w.starts_at
                             .stream()
                             .filter(
                                     window ->
-                                            request.serviceDate().isAfter(today)
-                                                    || window.startsAt()
-                                                            .isAfter(businessNow.toLocalTime()))
+                                            !window.serviceDate()
+                                                    .atTime(window.startsAt())
+                                                    .isBefore(firstPayableStart))
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()
@@ -343,8 +356,8 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                     ? "No rider window can support the approved production and"
                                           + " delivery capacity for this cart. Choose another date"
                                           + " or pickup."
-                                    : "No delivery windows are currently configured with rider"
-                                            + " capacity."
+                                    : "No delivery windows are available for checkout. Choose a"
+                                            + " later date or pickup."
                             : "Windows are provisional; product inventory and rider capacity are"
                                     + " not reserved. Delivery checkout is not open yet.");
         } finally {

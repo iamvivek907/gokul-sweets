@@ -20,12 +20,14 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let info=notification.request.content.userInfo
+        // APNs enforces transport expiry. The workspace verifies live offer state on tap.
         guard !DeviceAccess.read().isEmpty, info["route"] as? String == "rider",
-            let expiry=info["expiresAt"] as? NSNumber, expiry.doubleValue>Date().timeIntervalSince1970 else{return []}
+              notification.request.content.categoryIdentifier == "rider_offers" else { return [] }
         return [.banner,.list,.sound]
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.content.categoryIdentifier == "rider_offers",
               response.notification.request.content.userInfo["route"] as? String == "rider",
               !DeviceAccess.read().isEmpty else { return }
         // Load authenticated workspace state even when the offer in the alert has expired.

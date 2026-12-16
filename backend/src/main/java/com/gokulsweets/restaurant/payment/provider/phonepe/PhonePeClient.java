@@ -581,11 +581,10 @@ public class PhonePeClient {
         final long started =
                 MethodTiming.start(PhonePeClient.class, "remainingCheckoutSeconds(Instant)");
         try {
-            long seconds =
-                    Duration.between(Instant.now(), deadline).toSeconds()
-                            - properties.getRequestTimeoutSeconds();
-            if (seconds < MIN_EXPIRY_SECONDS) throw new CheckoutDeadlineException();
-            return Math.min(seconds, 3600);
+            long remaining = Duration.between(Instant.now(), deadline).toSeconds();
+            if (remaining < properties.minimumCheckoutSeconds())
+                throw new CheckoutDeadlineException();
+            return Math.min(remaining - properties.getRequestTimeoutSeconds(), 3600);
         } finally {
             MethodTiming.finish(started, PhonePeClient.class, "remainingCheckoutSeconds(Instant)");
         }
