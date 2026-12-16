@@ -117,6 +117,10 @@ public class DeliveryRiderHoldService {
                                 || existing.state().equals("HELD")
                                         && existing.expiresAt().isAfter(inventoryClock.instant()));
             }
+            // Serialize the final quote with the branch's delivery-only pause. An existing
+            // hold returned above remains recoverable and does not require this check.
+            jdbc.queryForObject(
+                    "SELECT id FROM branches WHERE id=? FOR SHARE", Long.class, request.branchId());
             boolean eligible =
                     capacity.quote(request).provisionalWindows().stream()
                             .anyMatch(w -> w.id() == windowId);

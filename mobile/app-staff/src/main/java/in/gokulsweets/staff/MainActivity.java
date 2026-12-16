@@ -142,7 +142,16 @@ public final class MainActivity extends Activity {
                 content,
                 "Check alert health",
                 () -> pushAction("push", "GET", "Alert registration"));
-        action(content, "App installation & updates", () -> startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://dev.gokulsweets.in/downloads/apps"))));
+        action(
+                content,
+                "App installation & updates",
+                () ->
+                        startActivity(
+                                new android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(
+                                                in.gokulsweets.mobile.core.BuildConfig
+                                                        .APP_CATALOGUE))));
         action(content, "Sign out", this::signOut);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -222,7 +231,9 @@ public final class MainActivity extends Activity {
                                             > 300_000) {
                                 lastCompatibilityCheck = System.currentTimeMillis();
                                 try {
-                                    updateAvailable = in.gokulsweets.mobile.core.AndroidUpdates.updateAvailable(BuildConfig.VERSION_CODE);
+                                    updateAvailable =
+                                            in.gokulsweets.mobile.core.AndroidUpdates
+                                                    .updateAvailable(BuildConfig.VERSION_CODE);
                                 } catch (Exception ignored) {
                                     /* The queue remains available during an update check. */
                                 }

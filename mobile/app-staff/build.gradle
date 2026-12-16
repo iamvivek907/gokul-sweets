@@ -8,12 +8,15 @@ android {
     namespace 'in.gokulsweets.staff'
     buildFeatures { buildConfig = true }
     defaultConfig {
-        for (key in ['GOKUL_FCM_APP_ID', 'GOKUL_FCM_API_KEY', 'GOKUL_FCM_PROJECT_ID', 'GOKUL_FCM_SENDER_ID']) {
-            def value = System.getenv(key) ?: ''
-            if (!(value ==~ /[A-Za-z0-9_:.\-]*/)) throw new GradleException("Invalid Firebase build setting: " + key)
-            buildConfigField 'String', key, '"' + value + '"'
-        }
         applicationId 'in.gokulsweets.staff'
+    }
+    productFlavors.configureEach { flavor ->
+        for (key in ['GOKUL_FCM_APP_ID', 'GOKUL_FCM_API_KEY', 'GOKUL_FCM_PROJECT_ID', 'GOKUL_FCM_SENDER_ID']) {
+            def envName = flavor.name == 'production' ? 'PRODUCTION_' + key : key
+            def value = System.getenv(envName) ?: ''
+            if (!(value ==~ /[A-Za-z0-9_:.\-]*/)) throw new GradleException("Invalid Firebase build setting: " + key)
+            flavor.buildConfigField 'String', key, '"' + value + '"'
+        }
     }
 }
 

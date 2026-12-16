@@ -86,11 +86,13 @@ public class OrderQueryService {
                                     .query(
                                             """
 SELECT s.eta FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
-JOIN rider_devices d ON d.rider_id=t.rider_id
-WHERE s.order_id=? AND t.branch_id=? AND s.active AND t.state IN ('ACCEPTED','IN_PROGRESS')
+JOIN rider_devices d ON d.rider_id=t.rider_id JOIN orders o ON o.id=s.order_id
+WHERE s.order_id=? AND t.branch_id=? AND s.active AND t.state='IN_PROGRESS'
 AND s.eta>=clock_timestamp() AND d.location_at>clock_timestamp()-interval '2 minutes'
 AND d.last_seen>clock_timestamp()-interval '2 minutes' AND NOT d.revoked AND d.shift='ACTIVE'
-AND (t.state='ACCEPTED' OR t.updated_at>clock_timestamp()-interval '2 minutes')
+AND d.expires_at>clock_timestamp()
+AND t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
+AND o.order_status='OUT_FOR_DELIVERY'
 """,
                                             (rs, row) ->
                                                     rs.getObject(1, java.time.OffsetDateTime.class),

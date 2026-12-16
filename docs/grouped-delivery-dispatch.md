@@ -212,3 +212,19 @@ Before enabling the Sprint 4 pilot, repeat these cases on the updated builds.
 - Repeat Pause and End Shift on Android while a slow workspace refresh is running. The phone must save the stop and stop sharing immediately. If an earlier request completes, it must not clear the newer stop.
 - With PhonePe selected, check a delivery window that leaves less than the provider minimum, the request timeout and one minute to reach payment. It must no longer appear as available or accept a new reservation. For an eligible window, allow time for the separate reservation and payment requests and verify that checkout still opens within the provider deadline.
 - Set the device clock ahead and behind before receiving a Rider offer push. Check that the alert arrives while the provider can deliver it and tapping the alert loads live offer state.
+
+## Sprint 5 operations and recovery
+
+| Story | DEV check |
+| --- | --- |
+| GET-25 | Drop a response after payment, a staff decision or rider handover. Refresh the authorized order or workspace. A pending outcome should prompt verification of the current state before any deliberate retry. Delivery codes remain only in the handover dialog and request. |
+| GET-32 | On the delivery dispatch page, record an unconfirmed partner booking, reconcile it with its external reference and confirm pickup. Only record a replacement after release or verified custody transfer. Verify that a retry of the same reference creates no second booking record. A partner booking is recorded manually and does not place an external order. |
+| GET-33 | Compare last-stop completion with the later branch return. Check the running route with fresh and stale GPS and a routing outage. The board gives a manual dispatch path when there is no road route. A customer estimate requires a fresh road calculation and rider sample. |
+| GET-37 | Publish a revised kitchen readiness time on a delivery order. Open its notification on the authorized account and confirm that the booked window stays visible. Paid, accepted, ready, collected and delivered appear separately. |
+| GET-39 | On the delivery exceptions panel, check missed acceptance, unassigned deliveries, custody exceptions and pending refunds. Pause new delivery checkout for one branch and confirm pickup and active order or payment recovery remain available. Review the named audit entries. |
+| GET-40 | From the protected DEV workflows, decrypt the pilot archive and install both signed apps on approved devices. Upgrade in place and verify independent identities, the DEV backend and push registration. |
+
+Delivery-only pauses apply to new reservations and are serialized with the final window hold.
+An unconfirmed external booking blocks handover until staff resolves it. The existing verified
+transfer flow still owns changes to collected grouped trips. Save proof codes in neither the
+dispatch notes nor partner references.

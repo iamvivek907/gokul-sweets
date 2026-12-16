@@ -12,6 +12,11 @@ on:
       - 'mobile/ios/**'
       - '.github/workflows/mobile-ios.yml'
   workflow_dispatch:
+    inputs:
+      private_pilot:
+        description: Sign DEV iPhone packages for approved pilot devices
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,9 +44,39 @@ jobs:
             app="DerivedData/Build/Products/Debug-iphonesimulator/$scheme.app"
             /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist" | grep -Fx AppIcon
             test -s "$app/Assets.car"
+            role=$(printf '%s' "${scheme#Gokul}" | tr '[:upper:]' '[:lower:]')
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" | grep -Fx "in.gokulsweets.$role.dev"
+            xcodebuild -project GokulDev.xcodeproj -scheme "$scheme" -configuration Production -showBuildSettings \
+              | grep -F "PRODUCT_BUNDLE_IDENTIFIER = in.gokulsweets.$role"
             icon="${scheme#Gokul}/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
             sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon" | tee "$RUNNER_TEMP/$scheme-app-icon.txt"
             grep -q 'pixelWidth: 1024' "$RUNNER_TEMP/$scheme-app-icon.txt"
             grep -q 'pixelHeight: 1024' "$RUNNER_TEMP/$scheme-app-icon.txt"
             grep -q 'hasAlpha: no' "$RUNNER_TEMP/$scheme-app-icon.txt"
           done
+
+  ios-private-pilot:
+    if: github.repository == 'iamvivek907/gokul-sweets' && github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' && inputs.private_pilot
+    needs: ios-dev
+    runs-on: macos-15
+    timeout-minutes: 25
+    environment: ios-dev-signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen gnupg
+      - name: Sign and encrypt both DEV pilot packages
+        env:
+          IOS_DEV_CERTIFICATE_BASE64: ${{ secrets.IOS_DEV_CERTIFICATE_BASE64 }}
+          IOS_DEV_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DEV_CERTIFICATE_PASSWORD }}
+          IOS_DEV_STAFF_PROFILE_BASE64: ${{ secrets.IOS_DEV_STAFF_PROFILE_BASE64 }}
+          IOS_DEV_RIDER_PROFILE_BASE64: ${{ secrets.IOS_DEV_RIDER_PROFILE_BASE64 }}
+          IOS_DEV_TEAM_ID: ${{ vars.IOS_DEV_TEAM_ID }}
+          MOBILE_PILOT_PASSPHRASE: ${{ secrets.MOBILE_PILOT_PASSPHRASE }}
+        run: bash mobile/scripts/build-ios-pilot.sh "$RUNNER_TEMP/ios-pilot.tar.gpg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-private-pilot
+          path: ${{ runner.temp }}/ios-pilot.tar.gpg
+          if-no-files-found: error
+          retention-days: 7

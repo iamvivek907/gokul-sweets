@@ -6,6 +6,8 @@ import {ApiError} from "@/services/apiClient";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {orderDisplayNumber} from "@/lib/orderDisplayNumber";
 import OrderCancellation from "@/components/order/OrderCancellation";
+import DeliveryTimeline from "@/components/order/DeliveryTimeline";
+import {preservesDeliveryProgress} from "@/lib/deliveryTimeline";
 import MobileOrderDetail from "@/components/order/MobileOrderDetail";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import PickupCodeCard from "@/components/order/PickupCodeCard";
@@ -165,9 +167,12 @@ export default function OrderDetailPage() {
         setIdentityRevision(value => value + 1);
     }, {revalidateOnResume: false}), []);
     const applyResult = useCallback((result: LoadedOrder) => {
-        setLoadedOrder(previous => result.error && result.retainOnError && previous?.orderNumber === result.orderNumber && previous.order
-            ? {...previous, refreshError: result.error}
-            : result);
+        setLoadedOrder(previous => {
+            if (previous?.orderNumber !== result.orderNumber || !previous.order) return result;
+            if (result.error && result.retainOnError) return {...previous, refreshError: result.error};
+            if (result.order && !preservesDeliveryProgress(previous.order, result.order)) return previous;
+            return result;
+        });
     }, []);
 
     const currentOrder =
@@ -412,7 +417,7 @@ export default function OrderDetailPage() {
     if (phone && features?.simplifiedCheckout && features.checkoutExperienceV2 && features.acceptedCheckoutQuote) return <AppShell orderConfirmed={order.paymentStatus==="PAID"}>
         <NotificationReadOnOpen orderNumber={orderNumber} />
         {currentOrder.refreshError && <p role="alert" className="m-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">{currentOrder.refreshError} <button type="button" disabled={refreshing} onClick={() => void handleRefresh()}><T text="Try again" /></button></p>}
-        <MobileOrderDetail order={order} status={status} onRefresh={() => void handleRefresh()} trackingEnabled={trackingEnabled} pastPickupWindow={pastPickupWindow} />
+        <MobileOrderDetail order={order} status={status} onRefresh={() => void handleRefresh()} trackingEnabled={trackingEnabled} pastPickupWindow={pastPickupWindow} liveTrackingUnavailable={!!currentOrder.refreshError} />
     </AppShell>;
 
     return (
@@ -455,8 +460,9 @@ export default function OrderDetailPage() {
                     </div>
 
                     {order.fulfillmentType==="DELIVERY" && order.orderStatus==="OUT_FOR_DELIVERY" && order.paymentStatus==="PAID" && <PickupCodeCard orderNumber={order.orderNumber} delivery/>}
-                    {order.fulfillmentType === "DELIVERY" && order.orderStatus==="OUT_FOR_DELIVERY" && !order.estimatedDeliveryAt && <p role="status" className="my-3 rounded-xl bg-amber-50 p-4 text-amber-900"><T text="Live arrival estimate unavailable. Check your delivery window or contact the branch."/></p>}
-                    {order.fulfillmentType === "DELIVERY" && order.estimatedDeliveryAt && <p className="my-3 rounded-xl border border-[#eadbd2] bg-white p-4 text-lg font-semibold text-[#7a1625]"><T text="Estimated delivery arrival"/> {formatUpdatedAt(order.estimatedDeliveryAt)} IST</p>}
+                    {trackingEnabled && <DeliveryTimeline order={order}/>}
+                    {order.fulfillmentType === "DELIVERY" && order.orderStatus==="OUT_FOR_DELIVERY" && (!order.estimatedDeliveryAt || currentOrder.refreshError) && <p role="status" className="my-3 rounded-xl bg-amber-50 p-4 text-amber-900"><T text="Live arrival estimate unavailable. Check your delivery window or contact the branch."/></p>}
+                    {order.fulfillmentType === "DELIVERY" && order.estimatedDeliveryAt && !currentOrder.refreshError && <p className="my-3 rounded-xl border border-[#eadbd2] bg-white p-4 text-lg font-semibold text-[#7a1625]"><T text="Estimated delivery arrival"/> {formatUpdatedAt(order.estimatedDeliveryAt)} IST</p>}
                     {trackingEnabled && order.fulfillmentType === "PICKUP" && order.estimatedReadyAt && order.delayReportedAt && (
                         <div role="status" className="mt-5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-[#241715]">
                             <p className="font-bold">{pendingPreparation ? "Revised ready estimate" : "Previous ready time update"}</p>

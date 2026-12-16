@@ -5662,7 +5662,7 @@ function OrderDetailDrawer({
                                     }
 
 
-                                    {trackingEnabled && order?.fulfillmentType === "PICKUP" && (
+                                    {trackingEnabled && order && (
                                         <section className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm" aria-label="Order delay">
                                             <h3 className="font-bold">Customer ready time update · {orderDisplayNumber(order)}</h3>
                                             {order.estimatedReadyAt && order.delayReportedAt && (

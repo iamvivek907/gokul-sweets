@@ -29,6 +29,8 @@ class OrderDelayServiceTest {
     private final OrderRepository orders = mock(OrderRepository.class);
     private final StaffAuthorizationService authorization = mock(StaffAuthorizationService.class);
     private final AdminOrderQueryService queries = mock(AdminOrderQueryService.class);
+    private final com.gokulsweets.restaurant.delivery.DeliveryOrderWindowLookup deliveryWindows =
+            mock(com.gokulsweets.restaurant.delivery.DeliveryOrderWindowLookup.class);
     private final OrderDelayService service =
             new OrderDelayService(
                     features,
@@ -36,6 +38,7 @@ class OrderDelayServiceTest {
                     orders,
                     authorization,
                     queries,
+                    deliveryWindows,
                     mock(
                             com.gokulsweets.restaurant.customer.notification
                                     .CustomerNotificationInbox.class));

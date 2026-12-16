@@ -12,6 +12,11 @@ on:
       - 'mobile/**'
       - '.github/workflows/mobile-android.yml'
   workflow_dispatch:
+    inputs:
+      private_pilot:
+        description: Encrypt signed DEV packages for the approved pilot
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
           :app-staff:assembleDevDebug :app-rider:assembleDevDebug
           :app-staff:assembleDevRelease :app-rider:assembleDevRelease
           :app-staff:lintDevDebug :app-rider:lintDevDebug
+          :app-staff:assembleProductionDebug :app-rider:assembleProductionDebug
       - name: Verify installation-centre publication contract
         run: |
           bash mobile/scripts/test-publish-dev-apks.sh
@@ -126,19 +132,33 @@ jobs:
           bash mobile/scripts/sign-dev-apks.sh "$RUNNER_TEMP/dev-unsigned" "$RUNNER_TEMP/dev-signed"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Upload signed DEV APKs
-        if: steps.sign.outputs.signed == 'true'
+        if: steps.sign.outputs.signed == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.private_pilot)
         uses: actions/upload-artifact@v4
         with:
           name: gokul-dev-android
           path: ${{ runner.temp }}/dev-signed/*.apk
           if-no-files-found: error
+      - name: Encrypt signed Android pilot packages
+        if: steps.sign.outputs.signed == 'true' && github.event_name == 'workflow_dispatch' && inputs.private_pilot
+        env:
+          MOBILE_PILOT_PASSPHRASE: ${{ secrets.MOBILE_PILOT_PASSPHRASE }}
+        run: |
+          bash mobile/scripts/pack-private-pilot.sh "$RUNNER_TEMP/android-pilot.tar.gpg" \
+            "$RUNNER_TEMP/dev-signed/app-staff-dev.apk" "$RUNNER_TEMP/dev-signed/app-rider-dev.apk"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.signed == 'true' && github.event_name == 'workflow_dispatch' && inputs.private_pilot
+        with:
+          name: android-private-pilot
+          path: ${{ runner.temp }}/android-pilot.tar.gpg
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish signed APKs to public GitHub Releases
-        if: steps.sign.outputs.signed == 'true'
+        if: steps.sign.outputs.signed == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.private_pilot)
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 mobile/scripts/publish-github-dev-apks.py "$RUNNER_TEMP/dev-signed"
       - name: Optionally mirror signed APKs to installation storage
-        if: steps.sign.outputs.signed == 'true'
+        if: steps.sign.outputs.signed == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.private_pilot)
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.MOBILE_RELEASE_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_RELEASE_SECRET_ACCESS_KEY }}

@@ -83,7 +83,8 @@ public class DeliveryTrips {
             double payout,
             long expiresAt,
             List<StopView> stops,
-            UUID revisionOf) {}
+            UUID revisionOf,
+            boolean liveRoadForecast) {}
 
     /** Order reference and authorized destination for a trip stop. */
     public record StopView(
@@ -289,6 +290,7 @@ LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
 WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
   AND (a.order_id IS NULL OR a.state='ACCEPTED')
   AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
+  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
   AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes'
   AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()+interval '2 minutes'
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=clock_timestamp()+interval '2 minutes')
@@ -727,6 +729,7 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
  LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
  WHERE o.id=? AND o.branch_id=? AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
  AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY') AND (a.order_id IS NULL OR a.state='ACCEPTED')
+ AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=to_timestamp(?) AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?)
  AND (o.estimated_ready_at IS NULL OR o.order_status='READY_FOR_DELIVERY'
       OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?))
@@ -910,8 +913,12 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
             return jdbc.query(
                     """
 SELECT t.id,t.rider_id,r.display_name,t.state,extract(epoch FROM t.depart_at)::bigint,extract(epoch FROM t.return_at)::bigint,
-t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of
+t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of,
+coalesce(t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
+    AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.shift='ACTIVE'
+    AND NOT d.revoked AND d.expires_at>clock_timestamp(),false)
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
+LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
 WHERE t.branch_id=? AND (?::bigint IS NULL OR t.rider_id=?) AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
 AND (t.state<>'OFFERED' OR t.offer_expires_at>clock_timestamp())
 ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
@@ -947,7 +954,8 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                             rider,
                                             rs.getObject(1, UUID.class),
                                             branch),
-                                    rs.getObject(11, UUID.class)),
+                                    rs.getObject(11, UUID.class),
+                                    rs.getBoolean(12)),
                     branch,
                     rider,
                     rider,
@@ -1744,7 +1752,8 @@ VALUES (?,?,?,?,?,?)
                                                                             s.eta(),
                                                                             ""))
                                                     .toList(),
-                                            t.revisionOf()))
+                                            t.revisionOf(),
+                                            t.liveRoadForecast()))
                     .toList();
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "staffBoard(long)");
@@ -1807,9 +1816,11 @@ VALUES (?,?,?,?,?,?)
                                     || !runningStops(branch, trip.id()).equals(stops)) return;
                             if (jdbc.update(
                                             "UPDATE delivery_trips SET"
-                                                + " return_at=to_timestamp(?),updated_at=clock_timestamp()"
+                                                + " return_at=to_timestamp(?),updated_at=clock_timestamp(),"
+                                                + " forecast_at=clock_timestamp(),forecast_road_based=?"
                                                 + " WHERE id=? AND state='IN_PROGRESS'",
                                             returnAt,
+                                            matrix.roadBased(),
                                             trip.id())
                                     == 0) return;
                             for (int i = 0; i < stops.size(); i++)

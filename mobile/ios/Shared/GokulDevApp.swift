@@ -24,10 +24,10 @@ struct EnvironmentView: View {
     let appName: String
 
     private enum Connection: String {
-        case idle = "Check whether the DEV backend is reachable."
+        case idle = "Check whether the backend is reachable."
         case checking = "Checking connection…"
-        case available = "Connected to the DEV backend."
-        case unavailable = "Could not reach the DEV backend. Check your connection and retry."
+        case available = "Connected to the backend."
+        case unavailable = "Could not reach the backend. Check your connection and retry."
     }
 
     @State private var connection = Connection.idle
@@ -36,10 +36,10 @@ struct EnvironmentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Development environment")
+                    Text("App connection")
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
-                    Text("https://api-dev.gokulsweets.in")
+                    Text(EnvironmentProbe.origin.absoluteString)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                     Text(connection.rawValue)

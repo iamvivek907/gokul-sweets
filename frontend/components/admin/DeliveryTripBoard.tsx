@@ -4,7 +4,7 @@ import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
-type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
+type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; liveRoadForecast?: boolean; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
 type Proposal = {roadBased: boolean; canOffer: boolean; deferred: number[]; attention: number[]; revisionPossible?: boolean; plan: {
     trips: {riderId: number; stops: {orderId: number; eta: number}[]; departure: number; returnAt: number; metres: number; cost: number; payout: number}[];
     unserved: number[]; candidates: number;
@@ -89,18 +89,18 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             {proposal.attention?.length>0&&<p role="alert" className="mt-3 text-sm font-medium text-[#7a1625]">Orders need attention (overdue, holding limit, missing pin, or currently infeasible): {proposal.attention.map(id=>"#"+id).join(", ")}. Use the dispatch desk to resolve safely.</p>}
             {proposal.deferred.length>0&&<p className="text-sm">{proposal.deferred.length} orders have a short batching wait.</p>}
             {proposal.revisionPossible&&<p className="mt-2 text-sm">Accepted uncollected trips may be expanded if a safe revised offer is available; the rider must accept again.</p>}
-            {!proposal.canOffer&&<p role="status" className="mt-3 text-sm">Road routing must be configured before automatically offering these trips.</p>}
+            {!proposal.canOffer&&<p role="status" className="mt-3 text-sm">Live road routing is unavailable. Review the manual dispatch options before assigning a rider.</p>}
             {canDispatch&&<button disabled={busy||!proposal.canOffer||(!proposal.plan.trips.length&&!proposal.revisionPossible)} onClick={()=>void action("offer")} className="mt-4 min-h-12 w-full rounded-xl bg-[#7a1625] font-semibold text-white disabled:opacity-50">Offer optimized trips</button>}
         </div>}
         {!trips.length&&<p className="rounded-xl border border-dashed p-5 text-center text-sm text-stone-700">No live trip offers or grouped deliveries.</p>}
         <div className="grid gap-3 lg:grid-cols-2">{trips.map(trip=><article key={trip.id} className="rounded-xl border border-[#e8ded6] bg-white p-4 shadow-sm">
             <div className="flex items-start justify-between gap-2"><div><h3 className="font-bold">{trip.rider} · {trip.stops.length} stops</h3><p className="text-sm text-stone-700">{(trip.metres/1000).toFixed(1)} km · {money(trip.payout)} est. payout</p></div><span className="rounded-full bg-[#f7ecdc] px-3 py-1 text-sm font-semibold capitalize text-[#7a1625]">{label(trip.state)}</span></div>
-            <p className="mt-3 text-sm">Pickup {ist(trip.departure)} · Return {ist(trip.returnAt)} IST</p>
+            <p className="mt-3 text-sm">Pickup {ist(trip.departure)} · {trip.state === "IN_PROGRESS" ? (trip.liveRoadForecast ? `Expected branch return ${ist(trip.returnAt)} IST` : "Live return estimate unavailable") : `Planned return ${ist(trip.returnAt)} IST`}</p>
             {trip.revisionOf&&<p className="text-sm font-semibold">Revised trip · original remains assigned until rider accepts</p>}
             {trip.state==="OFFERED"&&<p className="text-sm">Response by {ist(trip.expiresAt)}</p>}
             <ol className="my-3 space-y-2">{trip.stops.map(stop=><li key={stop.orderId} className="flex gap-3 rounded-lg bg-stone-50 p-3">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#7a1625] font-bold text-white">{stop.sequence}</span>
-                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)} · ETA {ist(stop.eta)}</p></div>
+                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)}{(trip.state !== "IN_PROGRESS" || trip.liveRoadForecast) && <> · ETA {ist(stop.eta)}</>}</p></div>
             </li>)}</ol>
             {canDispatch&&["OFFERED","ACCEPTED"].includes(trip.state)&&<button disabled={busy} onClick={()=>void action("cancel",trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Release trip</button>}
             {canRescue&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>

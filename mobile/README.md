@@ -82,3 +82,34 @@ Set backend `GOKUL_MOBILE_RECOMMENDED_BUILD` only for the iOS compatibility hint
 ### On-duty location and delivery handover
 
 Android now starts a location-typed foreground service from the visible app after an active shift is confirmed; iOS uses Core Location background mode with its visible indicator. Neither collects off duty. Pausing, ending the shift, signing out, revocation or a rejected location request stops sharing. A killed process, revoked permission, stale GPS or loss of network cannot be made available by a UI-only heartbeat. Actual lock-screen and navigation coverage must be rehearsed on signed Android and iPhone devices. The four-digit customer delivery code confirms grouped deliveries; supervisors can explicitly confirm an exception in the web desk, with a recorded actor. Customers without a verified order-owner session must contact their branch for the supervised exception.
+
+### Protected pilot distribution
+
+The owner administrator is accountable for release approval. The branch pilot
+lead verifies device installation, in-place upgrade and push registration for
+Staff and Rider before widening distribution.
+
+- Android DEV uses the existing Staff and Rider signing key and app IDs.
+  Run **Verify Android apps** on `dev` with **private_pilot** enabled to obtain
+  an encrypted signed pilot archive. The private run skips catalogue publication.
+  The existing public DEV catalogue still serves the normal DEV release workflow.
+- iOS DEV uses `in.gokulsweets.staff.dev` and `in.gokulsweets.rider.dev`. Run
+  **Verify iOS apps** on `dev` with **private_pilot** enabled after setting up
+  `ios-dev-signing` with the DEV team variable, an Apple Distribution
+  certificate and its password, and individual Ad Hoc profiles containing the
+  authorized devices. Distribution-signed DEV apps use the APNs production
+  transport with DEV bundle IDs and the DEV backend. Simulator workflows
+  require none of these secrets.
+- Both pilot workflows require the `MOBILE_PILOT_PASSPHRASE` environment secret.
+  Exchange the passphrase only through an approved private channel. Download the
+  encrypted artifact, decrypt with `gpg --decrypt`, and extract the resulting
+  tar archive. Keep raw packages and signing materials off public storage.
+- Production build configurations have distinct IDs, API origins and push
+  settings. Android production variables start with `PRODUCTION_` and never
+  read the DEV Firebase values. iOS Production uses the production bundle IDs
+  and APNs environment. Production signing and distribution require protected
+  production credentials and explicit release approval.
+
+The DEV signing environments should allow only the DEV branch. Configure
+required reviewers where supported and leave production credentials out of DEV.
+Physical-device installation and upgrade remain release acceptance checks.

@@ -1,0 +1,340 @@
+package com.gokulsweets.restaurant.delivery;
+
+import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.PermissionName;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+
+/** Branch-scoped support, checkout controls and manually reconciled partner bookings. */
+@Service
+@RequiredArgsConstructor
+public class DeliveryOperations {
+    private final JdbcTemplate jdbc;
+    private final StaffAuthorizationService staff;
+    private final EnhancementProperties flags;
+
+    /** A support case with its operational owner and the time ageing started. */
+    public record Case(
+            long orderId, String orderNumber, String kind, String owner, OffsetDateTime since) {}
+
+    /** New delivery checkout control for one branch. */
+    public record Pause(boolean paused, String reason) {}
+
+    /** Immutable audit row. */
+    public record Event(String action, String reason, String actor, OffsetDateTime at) {}
+
+    /** Current fallback state plus the stable reference for reconciling a lost reply. */
+    public record Booking(long orderId, UUID key, String reference, String state) {}
+
+    /** Dashboard snapshot for one authorized branch. */
+    public record Snapshot(
+            Pause checkout, List<Case> cases, List<Booking> bookings, List<Event> audit) {}
+
+    /** Updates one manually recorded booking. The application never calls a partner booking API. */
+    public record BookingCommand(UUID key, String reference, String state, String reason) {}
+
+    /** Reads a branch's open exceptions, checkout control and recent audit without customer PII. */
+    @Transactional(readOnly = true)
+    public Snapshot snapshot(long branch) {
+        final long started = MethodTiming.start(DeliveryOperations.class, "snapshot(long)");
+        try {
+            authorize(branch, PermissionName.ORDER_VIEW);
+            var pauses =
+                    jdbc.query(
+                            "SELECT paused,reason FROM delivery_checkout_pauses WHERE branch_id=?",
+                            (rs, i) -> new Pause(rs.getBoolean(1), rs.getString(2)),
+                            branch);
+            var cases =
+                    jdbc.query(
+                            """
+WITH branch_orders AS (
+    SELECT id,order_number,order_status,updated_at
+    FROM orders WHERE branch_id=? AND fulfillment_type='DELIVERY'
+), attention AS (
+    SELECT o.id,o.order_number,'STAFF_RESPONSE' AS kind,pa.manager_id AS owner,pa.deadline AS since
+    FROM branch_orders o JOIN paid_order_acceptance pa ON pa.order_id=o.id
+    WHERE (pa.state='PENDING' AND pa.deadline<=clock_timestamp())
+       OR (pa.state='TIMED_OUT' AND pa.reconciled_at IS NULL)
+    UNION ALL
+    SELECT o.id,o.order_number,'NO_RIDER',s.duty_lead_id,o.updated_at AT TIME ZONE 'Asia/Kolkata'
+    FROM branch_orders o LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
+    WHERE o.order_status='READY_FOR_DELIVERY'
+      AND NOT EXISTS (SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state='ASSIGNED')
+    UNION ALL
+    SELECT o.id,o.order_number,'CUSTODY',s.duty_lead_id,e.occurred_at AT TIME ZONE 'UTC'
+    FROM branch_orders o LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
+    JOIN LATERAL (SELECT occurred_at FROM delivery_dispatch_exceptions e
+                 WHERE e.order_id=o.id ORDER BY id DESC LIMIT 1) e ON true
+    WHERE o.order_status='OUT_FOR_DELIVERY'
+    UNION ALL
+    SELECT o.id,o.order_number,'PARTNER_UNCERTAIN',f.updated_by,f.updated_at
+    FROM branch_orders o JOIN delivery_partner_fallback f ON f.order_id=o.id
+    WHERE f.state='UNCERTAIN' AND o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
+    UNION ALL
+    SELECT o.id,o.order_number,'REFUND',s.manager_id,
+           min(coalesce(p.refund_requested_at,p.created_at)) AT TIME ZONE 'Asia/Kolkata'
+    FROM branch_orders o JOIN payments p ON p.order_id=o.id
+    LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
+    WHERE p.payment_status IN ('REFUND_PENDING','REFUND_FAILED')
+    GROUP BY o.id,o.order_number,s.manager_id
+)
+SELECT a.id,a.order_number,a.kind,staff.full_name,a.since FROM attention a
+LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIMIT 100
+""",
+                            (rs, i) ->
+                                    new Case(
+                                            rs.getLong(1),
+                                            rs.getString(2),
+                                            rs.getString(3),
+                                            rs.getString(4),
+                                            rs.getObject(5, OffsetDateTime.class)),
+                            branch,
+                            branch,
+                            branch,
+                            branch);
+            var bookings =
+                    jdbc.query(
+                            """
+SELECT f.order_id,f.booking_key,f.reference,f.state
+FROM delivery_partner_fallback f JOIN orders o ON o.id=f.order_id
+WHERE o.branch_id=? AND o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
+ORDER BY f.updated_at DESC LIMIT 100
+""",
+                            (rs, i) ->
+                                    new Booking(
+                                            rs.getLong(1),
+                                            rs.getObject(2, UUID.class),
+                                            rs.getString(3),
+                                            rs.getString(4)),
+                            branch);
+            var audit =
+                    jdbc.query(
+                            """
+SELECT action,reason,actor,occurred_at FROM (
+    (SELECT a.action,a.reason,s.full_name AS actor,a.occurred_at FROM delivery_operations_audit a
+     JOIN staff_users s ON s.id=a.actor_id WHERE a.branch_id=? ORDER BY a.id DESC LIMIT 25)
+    UNION ALL
+    (SELECT CASE WHEN e.state='DISPATCHED' THEN 'CUSTODY_COLLECTED' ELSE 'CUSTODY_DELIVERED' END,
+            o.order_number,r.display_name,e.recorded_at
+     FROM delivery_custody_events e JOIN orders o ON o.id=e.order_id
+     JOIN delivery_pilot_riders r ON r.id=e.rider_id
+     WHERE o.branch_id=? ORDER BY e.recorded_at DESC LIMIT 25)
+) activity ORDER BY occurred_at DESC LIMIT 25
+""",
+                            (rs, i) ->
+                                    new Event(
+                                            rs.getString(1),
+                                            rs.getString(2),
+                                            rs.getString(3),
+                                            rs.getObject(4, OffsetDateTime.class)),
+                            branch,
+                            branch);
+            return new Snapshot(
+                    pauses.isEmpty() ? new Pause(false, "") : pauses.getFirst(),
+                    cases,
+                    bookings,
+                    audit);
+        } finally {
+            MethodTiming.finish(started, DeliveryOperations.class, "snapshot(long)");
+        }
+    }
+
+    /** Pauses only new delivery checkout and records the branch manager's reason. */
+    @Transactional
+    public void changePause(long branch, Pause input) {
+        final long started =
+                MethodTiming.start(DeliveryOperations.class, "changePause(long,Pause)");
+        try {
+            authorize(branch, PermissionName.BRANCH_MANAGE);
+            String reason = reason(input.reason());
+            long actor = staff.getCurrentStaff().getId();
+            // A hold takes a shared lock on this row before its final capacity quote.
+            jdbc.queryForObject(
+                    "SELECT id FROM branches WHERE id=? FOR NO KEY UPDATE", Long.class, branch);
+            int changed =
+                    jdbc.update(
+                            """
+INSERT INTO delivery_checkout_pauses(branch_id,paused,reason,updated_by) VALUES (?,?,?,?)
+ON CONFLICT(branch_id) DO UPDATE SET paused=excluded.paused,reason=excluded.reason,
+    updated_by=excluded.updated_by,updated_at=clock_timestamp()
+WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
+   OR delivery_checkout_pauses.reason IS DISTINCT FROM excluded.reason
+""",
+                            branch,
+                            input.paused(),
+                            reason,
+                            actor);
+            if (changed == 1)
+                audit(
+                        branch,
+                        null,
+                        actor,
+                        input.paused() ? "CHECKOUT_PAUSED" : "CHECKOUT_RESUMED",
+                        reason);
+        } finally {
+            MethodTiming.finish(started, DeliveryOperations.class, "changePause(long,Pause)");
+        }
+    }
+
+    /** Reconciles a known booking under the order lock. A collected order retains its custodian. */
+    @Transactional
+    public Booking recordBooking(long branch, long order, BookingCommand input) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOperations.class, "recordBooking(long,long,BookingCommand)");
+        try {
+            authorize(branch, PermissionName.ORDER_DISPATCH_DELIVERY);
+            String reason = reason(input.reason());
+            String reference = input.reference() == null ? null : input.reference().trim();
+            if (reference != null && reference.isEmpty()) reference = null;
+            String state = input.state();
+            if (input.key() == null
+                    || state == null
+                    || !List.of("UNCERTAIN", "CONFIRMED", "RELEASED").contains(state)
+                    || ("CONFIRMED".equals(state) && reference == null)
+                    || (reference != null && reference.length() > 100)) {
+                throw new IllegalArgumentException(
+                        "Enter a valid booking state and partner reference.");
+            }
+            var orders =
+                    jdbc.queryForList(
+                            """
+SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type='DELIVERY' FOR UPDATE
+""",
+                            String.class,
+                            order,
+                            branch);
+            if (orders.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var known =
+                    jdbc.query(
+                            "SELECT booking_key,reference,state FROM delivery_partner_fallback"
+                                    + " WHERE order_id=?",
+                            (rs, i) ->
+                                    new Booking(
+                                            order,
+                                            rs.getObject(1, UUID.class),
+                                            rs.getString(2),
+                                            rs.getString(3)),
+                            order);
+            var next = new Booking(order, input.key(), reference, state);
+            if (!known.isEmpty() && known.getFirst().equals(next)) return next;
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE order_id=? AND"
+                                    + " active)",
+                            Boolean.class,
+                            order))) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Resolve the grouped trip before recording a partner booking.");
+            }
+            if (!"READY_FOR_DELIVERY".equals(orders.getFirst())) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Resolve custody before changing the partner booking.");
+            }
+            if (!known.isEmpty()) {
+                var previous = known.getFirst();
+                if (!"RELEASED".equals(previous.state())
+                        && (!previous.key().equals(next.key())
+                                || ("CONFIRMED".equals(previous.state())
+                                        && !"RELEASED".equals(state))
+                                || (previous.reference() != null
+                                        && !"RELEASED".equals(state)
+                                        && !previous.reference().equals(reference)))) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Resolve the existing partner booking first.");
+                }
+                if ("RELEASED".equals(previous.state()) && previous.key().equals(next.key())) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "This partner booking has already been released.");
+                }
+            } else if ("RELEASED".equals(state)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "There is no recorded booking to release.");
+            }
+            long actor = staff.getCurrentStaff().getId();
+            try {
+                jdbc.update(
+                        """
+INSERT INTO delivery_partner_fallback(order_id,booking_key,reference,state,updated_by) VALUES (?,?,?,?,?)
+ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=excluded.reference,
+    state=excluded.state,updated_by=excluded.updated_by,updated_at=clock_timestamp()
+""",
+                        order,
+                        next.key(),
+                        next.reference(),
+                        next.state(),
+                        actor);
+            } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "That partner booking is already recorded.");
+            }
+            audit(branch, order, actor, "PARTNER_" + state, reason);
+            return next;
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOperations.class, "recordBooking(long,long,BookingCommand)");
+        }
+    }
+
+    /** Applies the existing dispatch pilot switch, branch scope and operation permission. */
+    private void authorize(long branch, PermissionName permission) {
+        final long started =
+                MethodTiming.start(DeliveryOperations.class, "authorize(long,PermissionName)");
+        try {
+            if (!flags.isDeliveryDispatchPilot())
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            staff.requirePermission(permission);
+            staff.requireBranchAccess(branch);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOperations.class, "authorize(long,PermissionName)");
+        }
+    }
+
+    /** Validates a short reason suitable for the operator audit. */
+    private static String reason(String value) {
+        final long started = MethodTiming.start(DeliveryOperations.class, "reason(String)");
+        try {
+            if (value == null || value.isBlank() || value.trim().length() > 240) {
+                throw new IllegalArgumentException("Enter a reason of up to 240 characters.");
+            }
+            return value.trim();
+        } finally {
+            MethodTiming.finish(started, DeliveryOperations.class, "reason(String)");
+        }
+    }
+
+    /** Appends a branch audit row inside the caller's transaction. */
+    private void audit(long branch, Long order, long actor, String action, String reason) {
+        final long started =
+                MethodTiming.start(DeliveryOperations.class, "audit(long,Long,long,String,String)");
+        try {
+            jdbc.update(
+                    "INSERT INTO"
+                        + " delivery_operations_audit(branch_id,order_id,actor_id,action,reason)"
+                        + " VALUES (?,?,?,?,?)",
+                    branch,
+                    order,
+                    actor,
+                    action,
+                    reason);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOperations.class, "audit(long,Long,long,String,String)");
+        }
+    }
+}

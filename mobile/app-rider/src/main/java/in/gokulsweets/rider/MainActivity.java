@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private EditText credential;
     private TextView status;
     private TextView jobs;
+    private TextView tripRecovery;
     private TextView alertHealth;
     private TextView locationHealth;
 
@@ -134,7 +135,8 @@ public final class MainActivity extends Activity {
                                 new Intent(
                                         Intent.ACTION_VIEW,
                                         android.net.Uri.parse(
-                                                "https://dev.gokulsweets.in/downloads/apps"))));
+                                                in.gokulsweets.mobile.core.BuildConfig
+                                                        .APP_CATALOGUE))));
         action(content, "Sign out", this::signOut);
         alertHealth = new TextView(this);
         alertHealth.setText("Delivery alerts: check registration after signing in.");
@@ -144,6 +146,9 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("Enter the credential approved by your branch supervisor.");
         content.addView(status);
+        tripRecovery = new TextView(this);
+        tripRecovery.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(tripRecovery);
         jobs = new TextView(this);
         content.addView(jobs);
         tripCards = new LinearLayout(this);
@@ -163,6 +168,7 @@ public final class MainActivity extends Activity {
                     public void afterTextChanged(Editable text) {
                         ++revision;
                         jobs.setText("");
+                        tripRecovery.setText("");
                         clearTrips();
                         locationHealth.setText("");
                         if (!text.toString().trim().equals(vault.read())) {
@@ -620,6 +626,22 @@ public final class MainActivity extends Activity {
                                                     "h:mm a", java.util.Locale.ENGLISH)),
                             trip.optDouble("payout", 0)));
             card.addView(summary);
+            if ("IN_PROGRESS".equals(state)) {
+                var forecast = new TextView(this);
+                forecast.setText(
+                        trip.optBoolean("liveRoadForecast")
+                                ? "Expected branch return "
+                                        + java.time.Instant.ofEpochSecond(trip.optLong("returnAt"))
+                                                .atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                                                .format(
+                                                        java.time.format.DateTimeFormatter
+                                                                .ofPattern(
+                                                                        "h:mm a",
+                                                                        java.util.Locale.ENGLISH))
+                                        + " IST"
+                                : "Live road estimate unavailable. Confirm timing with dispatch.");
+                card.addView(forecast);
+            }
             TextView expiry = new TextView(this);
             if ("OFFERED".equals(state)) card.addView(expiry);
             if (stops != null)
@@ -715,24 +737,34 @@ public final class MainActivity extends Activity {
         busy = true;
         worker.execute(
                 () -> {
-                    String message = "Trip updated. Refreshing.";
+                    String message = "";
                     try {
                         PrivateApi.request(path, "POST", token, body, null);
                     } catch (PrivateApi.Rejected e) {
-                        message =
-                                (path.endsWith("/complete") && (e.status == 400 || e.status == 409))
-                                        ? "Delivery not confirmed. Check the code and delivery"
-                                                + " window, or contact your supervisor."
-                                        : "Trip changed. Refresh to check current state.";
+                        if (e.status == 408 || e.status == 429 || e.status >= 500) {
+                            message =
+                                    "Trip update unconfirmed. Check the refreshed trip before"
+                                            + " trying again.";
+                        } else {
+                            message =
+                                    (path.endsWith("/complete")
+                                                    && (e.status == 400 || e.status == 409))
+                                            ? "Delivery not confirmed. Check the code and delivery"
+                                                    + " window, or contact your supervisor."
+                                            : "Decision rejected. Check the refreshed trip before"
+                                                    + " trying again.";
+                        }
                     } catch (Exception ignored) {
-                        message = "Trip response uncertain. Refresh to check its current state.";
+                        message =
+                                "Trip update unconfirmed. Check the refreshed trip before trying"
+                                        + " again.";
                     }
                     final String feedback = message;
                     runOnUiThread(
                             () -> {
                                 busy = false;
                                 if (foreground && token.equals(vault.read())) {
-                                    status.setText(feedback);
+                                    tripRecovery.setText(feedback);
                                     refresh(null);
                                 }
                             });
@@ -746,6 +778,7 @@ public final class MainActivity extends Activity {
         vault.clear();
         lastPushSync = 0;
         alertHealth.setText("Delivery alerts: sign in to enable.");
+        tripRecovery.setText("");
         getSystemService(android.app.NotificationManager.class).cancelAll();
         onShift = false;
         credential.setText("");

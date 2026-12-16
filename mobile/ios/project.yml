@@ -1,4 +1,8 @@
 name: GokulDev
+configs:
+  Debug: debug
+  Release: release
+  Production: release
 options:
   deploymentTarget:
     iOS: "16.0"
@@ -29,6 +33,11 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Staff/StaffPush.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GOKUL_STAFF
         INFOPLIST_KEY_CFBundleDisplayName: Gokul Staff
+      configs:
+        Production:
+          PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.staff
+          GOKUL_APNS_ENVIRONMENT: production
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GOKUL_STAFF GOKUL_PRODUCTION
   GokulRider:
     templates:
       - DevApp
@@ -48,6 +57,11 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Rider/RiderPush.entitlements
         INFOPLIST_KEY_CFBundleDisplayName: Gokul Rider
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Share your location while on duty, including when navigating, to match trips and update arrival estimates.
+      configs:
+        Production:
+          PRODUCT_BUNDLE_IDENTIFIER: in.gokulsweets.rider
+          GOKUL_APNS_ENVIRONMENT: production
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GOKUL_PRODUCTION
 schemes:
   GokulStaff:
     build:

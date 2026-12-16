@@ -46,6 +46,8 @@ struct RiderWorkspaceView: View {
         let expiresAt: Int64
         let revisionOf: String?
         let metres: Int64
+        let returnAt: Int64
+        let liveRoadForecast: Bool?
         let payout: Double?
         let stops: [Stop]
     }
@@ -75,6 +77,7 @@ struct RiderWorkspaceView: View {
     @State private var activeShift = false
     @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
     @State private var tripClock: TripClock?
+    @State private var tripRecovery = ""
 
     var body: some View {
         NavigationStack {
@@ -89,6 +92,7 @@ struct RiderWorkspaceView: View {
                                     let old = DeviceAccess.read()
                                     if !old.isEmpty { pendingShiftStop = "" }
                                     DeviceAccess.clear(); workspace = nil; trips = []; activeShift = false
+                                    tripRecovery = ""
                                     position.stop()
                                     if !old.isEmpty { Task { _ = try? await DeviceAPI.request("rider/session", method: "DELETE", token: old) } }
                                 }
@@ -98,8 +102,14 @@ struct RiderWorkspaceView: View {
                             Button("Sign out", role: .destructive, action: signOut)
                         }
                         Text(status).foregroundStyle(.secondary)
-                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
+                        Link("App installation & updates",destination:EnvironmentProbe.catalogue)
                         if updateAvailable { Text("A newer Gokul Rider build is available.") }
+                    }
+                    if !tripRecovery.isEmpty {
+                        Section("Trip update") {
+                            Text(tripRecovery)
+                            Button("Check current trip") { Task { await refresh() } }.disabled(busy)
+                        }
                     }
                     if let workspace {
                         Section("\(workspace.name) · Branch \(workspace.branchId)") {
@@ -122,6 +132,12 @@ struct RiderWorkspaceView: View {
                                         .font(.title2.bold()).foregroundStyle(accent)
                                     Text(String(format: "%.1f km · Pickup %@", Double(trip.metres)/1000, ist(trip.departure)))
                                         .foregroundStyle(.secondary)
+                                    if trip.state == "IN_PROGRESS" {
+                                        Text(trip.liveRoadForecast == true
+                                             ? "Expected branch return \(ist(trip.returnAt))"
+                                             : "Live road estimate unavailable. Confirm timing with dispatch.")
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if let payout=trip.payout {Text(String(format:"Estimated payout ₹%.0f",payout)).font(.headline)}
                                 }
                                 ForEach(trip.stops) { stop in
@@ -131,7 +147,10 @@ struct RiderWorkspaceView: View {
                                         VStack(alignment: .leading,spacing: 5) {
                                             Text(stop.orderNumber).font(.headline)
                                             Text(stop.address).foregroundStyle(.secondary)
-                                            Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized) · ETA \(ist(stop.eta))").font(.footnote)
+                                            Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
+                                            if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
+                                                Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
+                                            }
                                             if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
                                                 if let url = directionsURL(stop.address) {
                                                     Link("Directions", destination: url)
@@ -287,17 +306,33 @@ struct RiderWorkspaceView: View {
         let old=DeviceAccess.read()
         guard !busy,!old.isEmpty else{return}
         busy=true
-        do {_ = try await DeviceAPI.request(path,method:"POST",token:old,body:body)}
-        catch let failure as DeviceAPI.Failure {status=path.hasSuffix("/complete") && [400,409].contains(failure.status) ? "Delivery not confirmed. Check the code and delivery window, or contact your supervisor." : "Trip changed. Refresh to check its state."}
-        catch {status="Could not confirm the trip response. Refresh its current state."}
-        busy=false
-        if old==DeviceAccess.read() {await refresh()}
+        let uncertain = "Trip update unconfirmed. Check the current trip before trying again."
+        var feedback = ""
+        do {
+            _ = try await DeviceAPI.request(path, method: "POST", token: old, body: body)
+        } catch let failure as DeviceAPI.Failure {
+            if [408, 429].contains(failure.status) || failure.status >= 500 {
+                feedback = uncertain
+            } else if path.hasSuffix("/complete") && [400, 409].contains(failure.status) {
+                feedback = "Delivery rejected. Check the customer code and current stop."
+            } else {
+                feedback = "Decision rejected. Review the current trip before trying again."
+            }
+        } catch {
+            feedback = uncertain
+        }
+        busy = false
+        if old == DeviceAccess.read() {
+            tripRecovery = feedback
+            await refresh()
+        }
     }
 
     private func signOut() {
         let old = DeviceAccess.read()
         revision += 1
         pendingShiftStop = ""
+        tripRecovery = ""
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast

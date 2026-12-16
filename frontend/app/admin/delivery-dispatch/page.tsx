@@ -1,4 +1,5 @@
 "use client";
+import DeliveryOperationsPanel from "@/components/admin/DeliveryOperationsPanel";
 import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
 import {T} from "@/lib/language";
@@ -57,7 +58,7 @@ export default function DeliveryDispatchPage() {
         <h1 className="text-2xl font-bold"><T text="Delivery dispatch" /></h1>
         <p className="text-sm">Pilot rider assignments are limited to one order per rider and window. Window times are IST.</p>
         <label className="block"><T text="Branch" />{" "}<select className="ml-2 rounded border p-2" value={activeBranch ?? ""}
-            onChange={event => {const next = Number(event.target.value); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
+            onChange={event => {const next = Number(event.target.value); setRows([]); setRiders([]); setChosen({}); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
             {profile?.branchIds.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label>
         <button type="button" className="rounded border px-3 py-2" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button>
@@ -68,6 +69,7 @@ export default function DeliveryDispatchPage() {
         }}><input className="rounded border p-2" aria-label="New rider name" placeholder="New pilot rider"
             value={newRider} onChange={event => setNewRider(event.target.value)} />
             <button disabled={busy || !activeBranch} className="rounded border px-3 py-2">Add rider</button></form>}
+        {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} />}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
         {!rows.length && <p>No active deliveries for this branch and the next two days.</p>}

@@ -1,0 +1,164 @@
+"use client";
+
+import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
+import {adminFetch} from "@/services/adminApi";
+
+type Booking = {orderId: number; key: string; reference: string | null; state: string};
+type Snapshot = {
+    checkout: {paused: boolean; reason: string};
+    cases: {orderId: number; orderNumber: string; kind: string; owner: string | null; since: string}[];
+    bookings: Booking[];
+    audit: {action: string; reason: string; actor: string; at: string}[];
+};
+type Order = {orderId: number; orderNumber: string; orderStatus: string};
+const labels: Record<string, string> = {
+    STAFF_RESPONSE: "Staff response overdue", NO_RIDER: "Waiting for rider",
+    CUSTODY: "Custody exception", PARTNER_UNCERTAIN: "Partner booking unconfirmed",
+    REFUND: "Refund needs attention",
+};
+const inputClass = "min-h-11 rounded-lg border border-stone-300 bg-white px-3";
+const buttonClass = "min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50";
+const time = new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short"});
+
+export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch}: {
+    path: string; authorization: string; rows: Order[]; canPause: boolean; canDispatch: boolean;
+}) {
+    const endpoint = `${path}/operations`;
+    const scope = useRef<AbortController | null>(null);
+    const command = useRef(false);
+    const snapshots = useRef(0);
+    const bookingDraft = useRef<{order: number; key: string} | null>(null);
+    const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+    const [message, setMessage] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [order, setOrder] = useState("");
+    const activeBooking = snapshot?.bookings.find(value => value.orderId === Number(order) && value.state !== "RELEASED");
+
+    const reload = useCallback(async (signal: AbortSignal) => {
+        const revision = ++snapshots.current;
+        const response = await adminFetch(endpoint, authorization, {signal});
+        if (!response.ok) throw new Error("Delivery exceptions could not be loaded.");
+        const data = await response.json() as Snapshot;
+        if (!signal.aborted && revision === snapshots.current) setSnapshot(data);
+    }, [endpoint, authorization]);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        scope.current = controller;
+        function refresh() {
+            if (command.current || document.visibilityState !== "visible") return;
+            void reload(controller.signal).catch(() => {
+                if (!controller.signal.aborted) setMessage("Could not refresh exceptions. Showing the last available snapshot.");
+            });
+        }
+        refresh();
+        const timer = window.setInterval(refresh, 15000);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            controller.abort();
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, [reload]);
+
+    async function update(url: string, body: object) {
+        const signal = scope.current?.signal;
+        if (!signal || signal.aborted || command.current) return false;
+        command.current = true;
+        setBusy(true);
+        setMessage("");
+        try {
+            const response = await adminFetch(url, authorization, {
+                method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), signal,
+            });
+            if (!response.ok && response.status >= 500) throw new Error("ambiguous");
+            if (!response.ok) {
+                await reload(signal);
+                if (!signal.aborted) setMessage("Update rejected. Review the current branch or booking state.");
+                return false;
+            }
+            await reload(signal);
+            if (signal.aborted) return false;
+            setMessage("Dispatch record updated.");
+            return true;
+        } catch {
+            if (!signal.aborted) {
+                setMessage("Could not confirm the update. Check the current record before trying again.");
+                await reload(signal).catch(() => undefined);
+            }
+            return false;
+        } finally {
+            if (!signal.aborted) {
+                command.current = false;
+                setBusy(false);
+            }
+        }
+    }
+
+    function submitBooking(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const orderId = Number(order);
+        if (!rows.some(row => row.orderId === orderId && row.orderStatus === "READY_FOR_DELIVERY")) return;
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        if (!bookingDraft.current || bookingDraft.current.order !== orderId) {
+            bookingDraft.current = {order: orderId, key: crypto.randomUUID()};
+        }
+        const key = activeBooking?.key ?? bookingDraft.current.key;
+        const reference = String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
+        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state: data.get("state"), reason: data.get("reason")})
+            .then(saved => { if (saved) { bookingDraft.current = null; form.reset(); } });
+    }
+
+    return <section className="space-y-4 rounded-2xl border border-stone-200 bg-[#fffaf5] p-4 sm:p-5" aria-label="Delivery exceptions">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-bold text-[#7a1625]">Delivery exceptions</h2>
+            {snapshot && <span className="rounded-full bg-white px-3 py-1 text-sm font-semibold text-stone-800">
+                {snapshot.checkout.paused ? "Delivery checkout paused" : "Delivery checkout open"}
+            </span>}
+        </div>
+        {message && <p role="status" className="rounded-lg bg-white p-3 text-sm text-stone-800">{message}</p>}
+        {snapshot && <>
+            {snapshot.checkout.paused && <p className="text-sm text-stone-800">{snapshot.checkout.reason}</p>}
+            {canPause && <form className="flex flex-wrap gap-2" onSubmit={event => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const reason = new FormData(form).get("reason");
+                void update(`${endpoint}/checkout`, {paused: !snapshot.checkout.paused, reason})
+                    .then(saved => { if (saved) form.reset(); });
+            }}>
+                <input required maxLength={240} name="reason" aria-label="Checkout control reason" placeholder="Reason for checkout change" className={inputClass} />
+                <button disabled={busy} className={buttonClass}>{snapshot.checkout.paused ? "Resume delivery checkout" : "Pause new delivery checkout"}</button>
+            </form>}
+            {snapshot.cases.length > 0 ? <ul className="grid gap-2 sm:grid-cols-2">{snapshot.cases.map(value =>
+                <li key={`${value.orderId}:${value.kind}`} className="rounded-xl border border-stone-200 bg-white p-3 text-sm">
+                    <strong>{labels[value.kind] ?? value.kind}</strong>
+                    <p>{value.orderNumber} · {value.owner || "Branch owner needed"}</p>
+                    <p className="text-stone-700">Since {time.format(new Date(value.since))} IST</p>
+                </li>)}</ul> : <p className="text-sm text-stone-700">No unresolved delivery exceptions.</p>}
+            {canDispatch && rows.some(row => row.orderStatus === "READY_FOR_DELIVERY") && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
+                <h3 className="font-semibold">Partner fallback</h3>
+                <p className="text-sm text-stone-700">Record the booking from the partner. If the outcome is unclear, verify it before arranging another pickup.</p>
+                <div className="flex flex-wrap gap-2">
+                    <select required value={order} onChange={event => setOrder(event.target.value)} aria-label="Partner booking order" className={inputClass}>
+                        <option value="">Choose a ready delivery</option>
+                        {rows.filter(row => row.orderStatus === "READY_FOR_DELIVERY").map(row => <option key={row.orderId} value={row.orderId}>{row.orderNumber}</option>)}
+                    </select>
+                    <select name="state" aria-label="Partner booking status" className={inputClass}>
+                        <option value="UNCERTAIN">Booking unconfirmed</option><option value="CONFIRMED">Partner confirmed</option>
+                        {activeBooking && <option value="RELEASED">Partner release verified</option>}
+                    </select>
+                    <input name="reference" aria-label="Partner reference" placeholder={activeBooking?.reference ?? "Partner reference"} maxLength={100} className={inputClass} />
+                    <input required name="reason" aria-label="Partner update reason" placeholder="What did the partner confirm?" maxLength={240} className={inputClass} />
+                    <button disabled={busy || !order} className={buttonClass}>Record partner update</button>
+                </div>
+                {activeBooking && <p role="status" className="text-sm text-stone-800">Current record {activeBooking.state.toLowerCase()} {activeBooking.reference ?? ""}</p>}
+            </form>}
+            {snapshot.audit.length > 0 && <details className="rounded-xl border bg-white p-3 text-sm">
+                <summary className="cursor-pointer font-semibold">Recent branch changes</summary>
+                <ul className="mt-2 space-y-2">{snapshot.audit.map((event, index) =>
+                    <li key={`${event.at}:${index}`}>{event.actor} · {event.action.replaceAll("_", " ").toLowerCase()} · {time.format(new Date(event.at))} IST<p className="text-stone-700">{event.reason}</p></li>)}</ul>
+            </details>}
+        </>}
+    </section>;
+}

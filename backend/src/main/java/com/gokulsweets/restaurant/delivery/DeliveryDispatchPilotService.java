@@ -307,6 +307,16 @@ FOR UPDATE
             long windowId = orders.getFirst();
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
+                                    + " order_id=? AND rider_id=? AND trip_id IS NULL AND"
+                                    + " state='ASSIGNED')",
+                            Boolean.class,
+                            orderId,
+                            riderId))) {
+                return new Assignment(orderId, riderId, windowId, "ASSIGNED");
+            }
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE order_id=? AND"
                                     + " active)",
                             Boolean.class,
@@ -413,6 +423,15 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
                         DeliveryDispatchPilotService.class, "requireAssignment(long,UUID)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback WHERE order_id=?"
+                                    + " AND state='UNCERTAIN')",
+                            Boolean.class,
+                            orderId))) {
+                throw new IllegalStateException(
+                        "Verify the partner booking before transferring custody.");
+            }
             var rider =
                     jdbc.queryForList(
                             """
@@ -554,6 +573,15 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
                             + " CURRENT_TIMESTAMP WHERE order_id = ?",
                     state,
                     orderId);
+            if ("DISPATCHED".equals(state) || "DELIVERED".equals(state)) {
+                jdbc.update(
+                        """
+INSERT INTO delivery_custody_events(order_id,state,rider_id,trip_id)
+SELECT order_id,state,rider_id,trip_id FROM delivery_pilot_assignments WHERE order_id=?
+ON CONFLICT(order_id,state) DO NOTHING
+""",
+                        orderId);
+            }
             if ("DISPATCHED".equals(state)) {
                 jdbc.update(
                         """

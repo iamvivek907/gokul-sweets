@@ -16,13 +16,16 @@ android {
         versionName '0.4.0'
     }
 
-    // Production distribution and signing are introduced in GET-40.
+    // Production has a separate identity and endpoint. Distribution requires its own signing setup.
     flavorDimensions 'environment'
     productFlavors {
         dev {
             dimension 'environment'
             applicationIdSuffix '.dev'
             versionNameSuffix '-dev'
+        }
+        production {
+            dimension 'environment'
         }
     }
 }

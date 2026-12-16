@@ -1,0 +1,138 @@
+package com.gokulsweets.restaurant.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
+
+import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.PermissionName;
+import com.gokulsweets.restaurant.staff.StaffUser;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.UUID;
+
+@SpringBootTest
+@Transactional
+class DeliveryOperationsIntegrationTest {
+    @Autowired JdbcTemplate jdbc;
+
+    @Test
+    void pauseIsBranchScopedAndAuditedOnceOnRetry() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-P-" + id);
+        long other = branch("S5-O-" + id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        var pause = new DeliveryOperations.Pause(true, "Rider capacity unavailable");
+        service.changePause(branch, pause);
+        service.changePause(branch, pause);
+
+        verify(fixture.staff(), times(2)).requirePermission(PermissionName.BRANCH_MANAGE);
+        assertThat(service.snapshot(branch).checkout()).isEqualTo(pause);
+        assertThat(service.snapshot(branch).audit()).hasSize(1);
+        assertThat(service.snapshot(other).checkout().paused()).isFalse();
+        doThrow(new AccessDeniedException("Other branch"))
+                .when(fixture.staff())
+                .requireBranchAccess(other);
+        assertThatThrownBy(() -> service.changePause(other, pause))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void reconcileBookingWithoutASecondRecordAndPreserveCollectedCustody() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-B-" + id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        long order =
+                jdbc.queryForObject(
+                        """
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
+), slot_window AS (
+    INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+    SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
+), hold AS (
+    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+    SELECT ?,id,repeat('0',64),now()+interval '10 minutes' FROM slot_window RETURNING hold_key,window_id
+)
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
+                   reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
+                   delivery_address_line,delivery_locality,delivery_postal_code)
+SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,'DELIVERY',
+       hold.window_id,hold.hold_key,'Test address','Hazratganj','226001' FROM hold RETURNING id
+""",
+                        Long.class,
+                        branch,
+                        "s5-" + id,
+                        "S5-" + id,
+                        branch);
+        UUID key = UUID.randomUUID();
+        var uncertain =
+                new DeliveryOperations.BookingCommand(
+                        key, null, "UNCERTAIN", "Waiting for partner reply");
+        var first = service.recordBooking(branch, order, uncertain);
+        assertThat(service.recordBooking(branch, order, uncertain)).isEqualTo(first);
+        assertThat(service.snapshot(branch).cases())
+                .extracting(DeliveryOperations.Case::kind)
+                .contains("PARTNER_UNCERTAIN");
+        var another =
+                new DeliveryOperations.BookingCommand(
+                        UUID.randomUUID(), null, "UNCERTAIN", "Second booking");
+        assertThatThrownBy(() -> service.recordBooking(branch, order, another))
+                .isInstanceOf(ResponseStatusException.class);
+
+        var confirmed =
+                new DeliveryOperations.BookingCommand(
+                        key, "Partner-" + id, "CONFIRMED", "Partner confirmed the reference");
+        var booking = service.recordBooking(branch, order, confirmed);
+        assertThat(service.snapshot(branch).audit()).hasSize(2);
+        jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", order);
+        assertThat(service.recordBooking(branch, order, confirmed)).isEqualTo(booking);
+        assertThatThrownBy(
+                        () ->
+                                service.recordBooking(
+                                        branch,
+                                        order,
+                                        new DeliveryOperations.BookingCommand(
+                                                key, null, "RELEASED", "Replace courier")))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    private long branch(String code) {
+        return jdbc.queryForObject(
+                "INSERT INTO branches(code,name) VALUES (?,?) RETURNING id",
+                Long.class,
+                code,
+                code);
+    }
+
+    private Fixture operations(String id) {
+        long actorId =
+                jdbc.queryForObject(
+                        """
+INSERT INTO staff_users(username,password_hash,full_name,role_id)
+SELECT ?,'unused-test-hash','Pilot operator',id FROM roles ORDER BY id LIMIT 1 RETURNING id
+""",
+                        Long.class,
+                        "s5-" + id);
+        var actor = new StaffUser();
+        actor.setId(actorId);
+        var staff = mock(StaffAuthorizationService.class);
+        when(staff.getCurrentStaff()).thenReturn(actor);
+        var flags = new EnhancementProperties();
+        flags.setDeliveryDispatchPilot(true);
+        return new Fixture(new DeliveryOperations(jdbc, staff, flags), staff);
+    }
+
+    private record Fixture(DeliveryOperations service, StaffAuthorizationService staff) {}
+}
