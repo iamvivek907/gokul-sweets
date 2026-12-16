@@ -12,6 +12,7 @@ import com.gokulsweets.restaurant.staff.StaffUser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,30 +53,7 @@ class DeliveryOperationsIntegrationTest {
         long branch = branch("S5-B-" + id);
         var fixture = operations(id);
         var service = fixture.service();
-        long order =
-                jdbc.queryForObject(
-                        """
-WITH zone AS (
-    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
-    VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
-), slot_window AS (
-    INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
-    SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
-), hold AS (
-    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
-    SELECT ?,id,repeat('0',64),now()+interval '10 minutes' FROM slot_window RETURNING hold_key,window_id
-)
-INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
-                   reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
-                   delivery_address_line,delivery_locality,delivery_postal_code)
-SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,'DELIVERY',
-       hold.window_id,hold.hold_key,'Test address','Hazratganj','226001' FROM hold RETURNING id
-""",
-                        Long.class,
-                        branch,
-                        "s5-" + id,
-                        "S5-" + id,
-                        branch);
+        long order = readyDelivery(branch, id);
         UUID key = UUID.randomUUID();
         var uncertain =
                 new DeliveryOperations.BookingCommand(
@@ -106,6 +84,73 @@ SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,
                                         new DeliveryOperations.BookingCommand(
                                                 key, null, "RELEASED", "Replace courier")))
                 .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void releasedBookingKeysCannotBeReusedAfterReplacement() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-R-" + id);
+        long order = readyDelivery(branch, id);
+        long otherBranch = branch("S5-X-" + id);
+        long otherOrder = readyDelivery(otherBranch, id + "-x");
+        var service = operations(id).service();
+        UUID firstKey = UUID.randomUUID();
+        UUID replacementKey = UUID.randomUUID();
+        var first =
+                new DeliveryOperations.BookingCommand(
+                        firstKey, null, "UNCERTAIN", "Waiting for first partner");
+        var releaseFirst =
+                new DeliveryOperations.BookingCommand(
+                        firstKey, null, "RELEASED", "First booking cancelled");
+        var replacement =
+                new DeliveryOperations.BookingCommand(
+                        replacementKey, "Replacement-" + id, "CONFIRMED", "Replacement confirmed");
+        var releaseReplacement =
+                new DeliveryOperations.BookingCommand(
+                        replacementKey, null, "RELEASED", "Replacement cancelled");
+
+        service.recordBooking(branch, order, first);
+        service.recordBooking(branch, order, releaseFirst);
+        service.recordBooking(branch, order, replacement);
+        var released = service.recordBooking(branch, order, releaseReplacement);
+
+        assertThatThrownBy(() -> service.recordBooking(branch, order, first))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThatThrownBy(() -> service.recordBooking(otherBranch, otherOrder, first))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(service.recordBooking(branch, order, releaseReplacement)).isEqualTo(released);
+        assertThat(service.snapshot(branch).audit()).hasSize(4);
+        assertThat(service.snapshot(otherBranch).audit()).isEmpty();
+    }
+
+    private long readyDelivery(long branch, String id) {
+        return jdbc.queryForObject(
+                """
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
+), slot_window AS (
+    INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+    SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
+), hold AS (
+    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+    SELECT ?,id,repeat('0',64),now()+interval '10 minutes' FROM slot_window RETURNING hold_key,window_id
+)
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
+                   reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
+                   delivery_address_line,delivery_locality,delivery_postal_code)
+SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,'DELIVERY',
+       hold.window_id,hold.hold_key,'Test address','Hazratganj','226001' FROM hold RETURNING id
+""",
+                Long.class,
+                branch,
+                "s5-" + id,
+                "S5-" + id,
+                branch);
     }
 
     private long branch(String code) {

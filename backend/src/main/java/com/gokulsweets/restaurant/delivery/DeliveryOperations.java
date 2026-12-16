@@ -188,7 +188,11 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
         }
     }
 
-    /** Reconciles a known booking under the order lock. A collected order retains its custodian. */
+    /**
+     * Reconciles a booking under the order lock. Each new booking claims its key for the lifetime
+     * of the order, so a delayed retry cannot bring back a superseded courier. A collected order
+     * retains its custodian.
+     */
     @Transactional
     public Booking recordBooking(long branch, long order, BookingCommand input) {
         final long started =
@@ -247,8 +251,8 @@ WHERE s.order_id=? AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS') AND (s.ac
                         HttpStatus.CONFLICT,
                         "Resolve custody before changing the partner booking.");
             }
-            if (!known.isEmpty()) {
-                var previous = known.getFirst();
+            var previous = known.isEmpty() ? null : known.getFirst();
+            if (previous != null) {
                 if (!"RELEASED".equals(previous.state())
                         && (!previous.key().equals(next.key())
                                 || ("CONFIRMED".equals(previous.state())
@@ -267,6 +271,20 @@ WHERE s.order_id=? AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS') AND (s.ac
             } else if ("RELEASED".equals(state)) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "There is no recorded booking to release.");
+            }
+            if (previous == null || !previous.key().equals(next.key())) {
+                int claimed =
+                        jdbc.update(
+                                """
+INSERT INTO delivery_partner_booking_keys(booking_key,order_id) VALUES (?,?)
+ON CONFLICT(booking_key) DO NOTHING
+""",
+                                next.key(),
+                                order);
+                if (claimed == 0) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "That partner booking key was already used.");
+                }
             }
             long actor = staff.getCurrentStaff().getId();
             try {
