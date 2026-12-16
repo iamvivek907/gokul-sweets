@@ -248,6 +248,62 @@ class OrderCorrectionIntegrationTest {
                 committed);
     }
 
+    @Test
+    void readyDeliveryCannotCancelUntilItsPartnerBookingIsReleased() {
+        jdbc.update(
+                """
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
+), window_row AS (
+    INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+    SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
+), hold AS (
+    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+    SELECT ?,id,repeat('0',64),clock_timestamp()+interval '10 minutes' FROM window_row
+    RETURNING hold_key,window_id
+)
+UPDATE orders SET fulfillment_type='DELIVERY',order_status='READY_FOR_DELIVERY',
+    pickup_slot_id=NULL,pickup_type=NULL,priority_charge=0,admin_override=false,
+    delivery_window_id=hold.window_id,delivery_hold_key=hold.hold_key,
+    delivery_address_line='Test address',delivery_locality='Hazratganj',delivery_postal_code='226001'
+FROM hold WHERE orders.id=?
+""",
+                source,
+                "delivery-" + UUID.randomUUID(),
+                order);
+        jdbc.update(
+                """
+INSERT INTO delivery_partner_fallback(order_id,booking_key,reference,state,updated_by)
+VALUES (?,? ,?,'CONFIRMED',?)
+""",
+                order,
+                UUID.randomUUID(),
+                "Courier-" + reference,
+                staffId);
+        var preview = corrections.preview(reference, true);
+        assertThat(preview.canCancel()).isFalse();
+        assertThatThrownBy(
+                        () ->
+                                corrections.cancel(
+                                        reference,
+                                        new OrderCorrectionService.Cancellation(
+                                                UUID.randomUUID(),
+                                                "Customer requested cancellation",
+                                                preview.refundAmount(),
+                                                preview.retainedCharges()),
+                                        true))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("courier release");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("READY_FOR_DELIVERY");
+        jdbc.update(
+                "UPDATE delivery_partner_fallback SET state='RELEASED' WHERE order_id=?", order);
+        assertThat(corrections.preview(reference, true).canCancel()).isTrue();
+    }
+
     OrderCorrectionService.Cancellation cancel(UUID key) {
         var preview = corrections.preview(reference, false);
         return new OrderCorrectionService.Cancellation(

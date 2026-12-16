@@ -152,9 +152,13 @@ ORDER BY u.full_name,u.id
      * A version-one mobile queue with its server-assigned branch.
      *
      * @param branchId branch bound to the device credential
-     * @param orders up to 50 acceptance decisions without customer contact details
+     * @param orders one page of decisions without customer contact details
+     * @param page current zero-based page
+     * @param total orders matching the current search
      */
-    public record DeviceQueue(long branchId, List<Decision> orders) {}
+    public record DeviceQueue(long branchId, List<Decision> orders, int page, long total) {}
+
+    private static final int DEVICE_QUEUE_PAGE_SIZE = 25;
 
     /**
      * Staff decision within the current response window.
@@ -314,16 +318,51 @@ ON CONFLICT(order_id) DO NOTHING
      * cannot supply or override the branch.
      *
      * @param bearer staff device Authorization header
+     * @param page zero-based page of matching orders, or null for the older queue format
+     * @param query optional order-number search
      * @return assigned branch and its current queue
      */
     @Transactional(readOnly = true)
-    public DeviceQueue deviceQueue(String bearer) {
-        final long started = MethodTiming.start(OrderAcceptance.class, "deviceQueue(String)");
+    public DeviceQueue deviceQueue(String bearer, Integer page, String query) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "deviceQueue(String,Integer,String)");
         try {
             var device = devices.verify(bearer);
-            return new DeviceQueue(device.branchId(), readBranchQueue(device.branchId()));
+            if (page == null) {
+                var orders = readBranchQueue(device.branchId());
+                return new DeviceQueue(device.branchId(), orders, 0, orders.size());
+            }
+            String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
+            if (page < 0 || search.length() > 40)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Check the order search or page.");
+            String filter =
+                    """
+FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+LEFT JOIN staff_users u ON u.id=a.handler_id
+WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
+  AND strpos(lower(o.order_number),?)>0
+""";
+            long total =
+                    jdbc.queryForObject(
+                            "SELECT count(*) " + filter, Long.class, device.branchId(), search);
+            int lastPage = (int) Math.max(0, (total - 1) / DEVICE_QUEUE_PAGE_SIZE);
+            int selected = Math.min(page, lastPage);
+            var rows =
+                    jdbc.query(
+                            "SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name "
+                                    + filter
+                                    + " ORDER BY (a.state='PENDING') DESC,a.deadline,a.order_id"
+                                    + " LIMIT ? OFFSET ?",
+                            (rs, row) -> decision(rs),
+                            device.branchId(),
+                            search,
+                            DEVICE_QUEUE_PAGE_SIZE,
+                            (long) selected * DEVICE_QUEUE_PAGE_SIZE);
+            return new DeviceQueue(device.branchId(), rows, selected, total);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "deviceQueue(String)");
+            MethodTiming.finish(
+                    started, OrderAcceptance.class, "deviceQueue(String,Integer,String)");
         }
     }
 

@@ -30,6 +30,7 @@ public class DeliveryTrips {
     private final DispatchTravelMatrix routing;
     private final TransactionTemplate transactions;
     private final EnhancementProperties flags;
+    private final DeliveryTripPickupCodes pickupCodes;
 
     @Value("${gokul.delivery.trips.enabled:false}")
     private boolean enabled;
@@ -94,6 +95,9 @@ public class DeliveryTrips {
             int sequence,
             long eta,
             String address) {}
+
+    /** The rider's branch code and order labels physically checked by branch staff. */
+    public record PickupManifest(String code, List<String> orderNumbers) {}
 
     /** Live trip sample for remaining-route ETA refresh. */
     private record RunningTrip(
@@ -811,6 +815,25 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
     public List<StopView> lockForDispatch(long branch, UUID trip) {
         final long started = MethodTiming.start(DeliveryTrips.class, "lockForDispatch(long,UUID)");
         try {
+            return lockForDispatch(branch, trip, null);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "lockForDispatch(long,UUID)");
+        }
+    }
+
+    /**
+     * Validates the checked package labels and rider code before cancelling revisions or moving
+     * custody.
+     */
+    @Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+            noRollbackFor =
+                    com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public List<StopView> lockForDispatch(long branch, UUID trip, PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class, "lockForDispatch(long,UUID,PickupManifest)");
+        try {
             authorize(branch, true);
             var ids =
                     jdbc.queryForList(
@@ -856,7 +879,6 @@ WHERE s.trip_id=? AND o.order_status NOT IN ('OUT_FOR_DELIVERY','DELIVERED'))
                             HttpStatus.CONFLICT, "Trip needs supervisor recovery.");
                 return List.of();
             }
-            cancelPendingRevision(trip);
             var stops =
                     jdbc.query(
                             """
@@ -877,9 +899,25 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
                     || stops.stream().anyMatch(s -> !"READY_FOR_DELIVERY".equals(s.state())))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "All trip stops must be ready.");
+            if (manifest != null) {
+                var expected =
+                        stops.stream()
+                                .map(StopView::orderNumber)
+                                .collect(java.util.stream.Collectors.toSet());
+                if (manifest.orderNumbers() == null
+                        || manifest.orderNumbers().size() != stops.size()
+                        || !expected.equals(new HashSet<>(manifest.orderNumbers()))) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Check the labels on every package for this rider.");
+                }
+                pickupCodes.consume(trip, manifest.code());
+            }
+            cancelPendingRevision(trip);
             return stops;
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "lockForDispatch(long,UUID)");
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockForDispatch(long,UUID,PickupManifest)");
         }
     }
 

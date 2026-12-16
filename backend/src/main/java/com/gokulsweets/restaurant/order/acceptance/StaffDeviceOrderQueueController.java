@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -31,15 +32,19 @@ public class StaffDeviceOrderQueueController {
      */
     @GetMapping("/api/mobile/v1/staff/order-acceptance")
     public ResponseEntity<OrderAcceptance.DeviceQueue> queue(
-            @RequestHeader(value = "Authorization", required = false) String bearer) {
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) String query) {
         final long started =
-                MethodTiming.start(StaffDeviceOrderQueueController.class, "queue(String)");
+                MethodTiming.start(
+                        StaffDeviceOrderQueueController.class, "queue(String,Integer,String)");
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(acceptance.deviceQueue(bearer));
+                    .body(acceptance.deviceQueue(bearer, page, query));
         } finally {
-            MethodTiming.finish(started, StaffDeviceOrderQueueController.class, "queue(String)");
+            MethodTiming.finish(
+                    started, StaffDeviceOrderQueueController.class, "queue(String,Integer,String)");
         }
     }
 

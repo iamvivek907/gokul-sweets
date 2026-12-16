@@ -54,7 +54,8 @@ enum DeviceAPI {
         method: String = "GET",
         token: String? = nil,
         body: [String: String]? = nil,
-        key: UUID? = nil
+        key: UUID? = nil,
+        query: [URLQueryItem] = []
     ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -62,7 +63,13 @@ enum DeviceAPI {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: EnvironmentProbe.RejectRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var request = URLRequest(url: EnvironmentProbe.origin.appendingPathComponent("api/mobile/v1/" + path))
+        let endpoint = EnvironmentProbe.origin.appendingPathComponent("api/mobile/v1/" + path)
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
+        if !query.isEmpty { components.queryItems = query }
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

@@ -75,10 +75,14 @@ The portal and rider app display the estimated rider payout, separately from the
    complete trip. Offers expire after 45 seconds, release the order reservations, and avoid
    immediately repeating a refused/expired offer to the same rider. The app polls while active;
    background arrival and sound require physical testing and further rider notification support.
-3. Staff sees the grouped pickup list. Confirm all pickups on the branch dispatch desk after
-   all packages are ready. Existing staff order transitions and permissions perform the
-   dispatch in a transaction, checking current rider eligibility and the whole group's readiness.
-4. The rider sees only destinations of accepted trips. Confirm each delivered stop; existing
+3. Staff sees the grouped pickup list. At the branch, the assigned rider opens **Show branch
+   pickup code** in the Rider app. The dispatcher matches every package label to the listed
+   orders and enters the six-digit code in Delivery Dispatch. The server validates the current
+   rider device, exact trip membership and whole group's readiness, then consumes the code and
+   records custody in one transaction. Wrong codes are limited to five attempts per five-minute
+   code. The branch code is distinct from the customer's delivery code.
+4. The rider sees only destinations of accepted trips. After handing over a stop, ask the customer
+   for their private four-digit delivery code and enter it to confirm the stop. Existing
    loyalty and customer notification effects run once for the delivered transition. Customer
    order detail exposes only its own estimated arrival. A changed route ETA does not change
    the promised window.
@@ -228,6 +232,14 @@ Delivery-only pauses apply to new reservations and are serialized with the final
 An unconfirmed external booking blocks handover until staff resolves it. The existing verified
 transfer flow still owns changes to collected grouped trips. Save proof codes in neither the
 dispatch notes nor partner references.
+
+The native Staff queue can search the entire branch by order number and move between 25-order
+pages. Orders needing an answer are listed first. For high volume drills, use more than 100 paid
+orders and verify the last page, order-number search and branch isolation.
+
+Before cancelling a ready order with an active partner booking, verify and record the courier's
+release in Delivery Dispatch. This preserves the reconciliation record and avoids a courier
+arriving for an already cancelled order.
 
 Partner bookings awaiting confirmation, pickup or delivery remain on the dispatch board after
 their delivery date. If a second dispatcher changes a booking while the form is open, review

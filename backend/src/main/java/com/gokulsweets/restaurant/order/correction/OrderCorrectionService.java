@@ -296,12 +296,14 @@ public class OrderCorrectionService {
             BigDecimal fees = retained(order),
                     food = money(order.getTotalAmount()).subtract(fees).max(BigDecimal.ZERO);
             boolean timedOut = awaitingTimeoutRefund(order);
+            boolean partnerBooked = hasOpenPartnerBooking(order);
             if (timedOut) {
                 fees = BigDecimal.ZERO;
                 food = money(order.getTotalAmount());
             }
             boolean cancel =
                     !timedOut
+                            && !partnerBooked
                             && CANCEL.contains(order.getOrderStatus())
                             && paid.size() == 1
                             && (manager || deadline != null && now.isBefore(deadline));
@@ -345,14 +347,18 @@ public class OrderCorrectionService {
                     payment != null && payment.isRefundReviewRequired(),
                     timedOut
                             ? "The branch did not respond in time. A full refund is being prepared."
-                            : cancel
-                                    ? "The food amount is refundable. Priority, delivery,"
-                                          + " convenience and payment processing charges, including"
-                                          + " their taxes, are not refunded."
-                                    : "Customer cancellation closes when the order becomes eligible"
-                                            + " for preparation. Orders in the current slot or"
-                                            + " already being prepared cannot be cancelled by the"
-                                            + " customer. Contact the branch for help.");
+                            : partnerBooked
+                                    ? "Contact the branch to confirm the courier release before"
+                                            + " cancelling."
+                                    : cancel
+                                            ? "The food amount is refundable. Priority, delivery,"
+                                                    + " convenience and payment processing charges,"
+                                                    + " including their taxes, are not refunded."
+                                            : "Customer cancellation closes when the order becomes"
+                                                  + " eligible for preparation. Orders in the"
+                                                  + " current slot or already being prepared cannot"
+                                                  + " be cancelled by the customer. Contact the"
+                                                  + " branch for help.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -418,6 +424,10 @@ public class OrderCorrectionService {
             if (awaitingTimeoutRefund(order)) {
                 throw conflict("Branch acceptance timed out. A full refund is being prepared.");
             }
+            if (hasOpenPartnerBooking(order)) {
+                throw conflict(
+                        "Verify the courier release in Delivery Dispatch before cancelling.");
+            }
             var preview = summary(order, manager);
             if (!preview.canCancel())
                 throw conflict(
@@ -482,6 +492,25 @@ public class OrderCorrectionService {
                     __gokulMethodStartedNanos,
                     OrderCorrectionService.class,
                     "cancel(String,Cancellation,boolean)");
+        }
+    }
+
+    /** Checks for unreconciled courier custody before releasing a delivery reservation. */
+    private boolean hasOpenPartnerBooking(Order order) {
+        final long started =
+                MethodTiming.start(OrderCorrectionService.class, "hasOpenPartnerBooking(Order)");
+        try {
+            return order.getFulfillmentType() == FulfillmentType.DELIVERY
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback WHERE"
+                                            + " order_id=? AND state IN"
+                                            + " ('UNCERTAIN','CONFIRMED','COLLECTED'))",
+                                    Boolean.class,
+                                    order.getId()));
+        } finally {
+            MethodTiming.finish(
+                    started, OrderCorrectionService.class, "hasOpenPartnerBooking(Order)");
         }
     }
 

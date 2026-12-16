@@ -22,6 +22,7 @@ public class DeliveryTripController {
     private final RiderDevices devices;
     private final AdminOrderWorkflowService workflow;
     private final RiderTripCompletion completion;
+    private final DeliveryTripPickupCodes pickupCodes;
     private final com.gokulsweets.restaurant.security.StaffDeviceSessions staffDevices;
 
     /** Rider's current foreground coordinate. */
@@ -81,19 +82,51 @@ public class DeliveryTripController {
      * transaction.
      */
     @PostMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/{tripId}/dispatch")
-    @Transactional
-    public ResponseEntity<Void> dispatch(@PathVariable long branchId, @PathVariable UUID tripId) {
+    @Transactional(
+            noRollbackFor =
+                    com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public ResponseEntity<Void> dispatch(
+            @PathVariable long branchId,
+            @PathVariable UUID tripId,
+            @RequestBody(required = false) DeliveryTrips.PickupManifest manifest) {
         final long started =
-                MethodTiming.start(DeliveryTripController.class, "dispatch(long,UUID)");
+                MethodTiming.start(
+                        DeliveryTripController.class, "dispatch(long,UUID,PickupManifest)");
         try {
-            var stops = trips.lockForDispatch(branchId, tripId);
+            var stops =
+                    trips.lockForDispatch(
+                            branchId,
+                            tripId,
+                            manifest == null
+                                    ? new DeliveryTrips.PickupManifest(null, List.of())
+                                    : manifest);
             for (var stop : stops) {
                 if ("READY_FOR_DELIVERY".equals(stop.state()))
                     workflow.transitionGroupedDispatch(stop.orderNumber(), tripId);
             }
             return ResponseEntity.noContent().build();
         } finally {
-            MethodTiming.finish(started, DeliveryTripController.class, "dispatch(long,UUID)");
+            MethodTiming.finish(
+                    started, DeliveryTripController.class, "dispatch(long,UUID,PickupManifest)");
+        }
+    }
+
+    /** Shows the assigned rider the expiring code to present to branch staff in person. */
+    @PostMapping("/api/mobile/v1/rider/trips/{tripId}/pickup-code")
+    public ResponseEntity<DeliveryTripPickupCodes.PickupCode> pickupCode(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable UUID tripId) {
+        final long started =
+                MethodTiming.start(DeliveryTripController.class, "pickupCode(String,UUID)");
+        try {
+            if (!trips.available())
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(pickupCodes.issue(bearer, tripId));
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "pickupCode(String,UUID)");
         }
     }
 

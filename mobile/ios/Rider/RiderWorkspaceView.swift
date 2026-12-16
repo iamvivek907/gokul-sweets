@@ -64,6 +64,11 @@ struct RiderWorkspaceView: View {
     @State private var trips: [Trip] = []
     @State private var confirm: (trip: String, order: Int64)?
     @State private var deliveryCode = ""
+    private struct BranchPickupCode: Decodable, Identifiable {
+        let code: String
+        var id: String { code }
+    }
+    @State private var branchPickupCode: BranchPickupCode?
     private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
 
     @Environment(\.scenePhase) private var phase
@@ -76,8 +81,10 @@ struct RiderWorkspaceView: View {
     @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
     @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
+    @AppStorage("riderTripUpdatePending") private var tripUpdatePending = false
     @State private var tripClock: TripClock?
     @State private var tripRecovery = ""
+    @State private var tripSnapshotAvailable = false
     @State private var signOutConfirmation = false
 
     var body: some View {
@@ -99,10 +106,17 @@ struct RiderWorkspaceView: View {
                         Button("Refresh trips") { Task { await refresh() } }.disabled(busy)
                     }
                     Text(status).foregroundStyle(.secondary)
-                    if !tripRecovery.isEmpty {
+                    if !DeviceAccess.read().isEmpty && (tripUpdatePending || !tripRecovery.isEmpty) {
                         Section("Trip update") {
-                            Text(tripRecovery)
+                            Text(tripUpdatePending ? "Trip update unconfirmed. Check the current trip before trying again." : tripRecovery)
                             Button("Check current trip") { Task { await refresh() } }.disabled(busy)
+                            if tripSnapshotAvailable {
+                                Button("Dismiss trip update") {
+                                    tripUpdatePending = false
+                                    tripRecovery = ""
+                                }
+                                .disabled(busy)
+                            }
                         }
                     }
                     if let workspace {
@@ -121,11 +135,21 @@ struct RiderWorkspaceView: View {
                                     }
                                     if let payout=trip.payout {Text(String(format:"Estimated payout ₹%.0f",payout)).font(.headline)}
                                 }
+                                if trip.state == "ACCEPTED" {
+                                    Button("Show branch pickup code") {
+                                        Task { await showPickupCode(trip) }
+                                    }
+                                    .buttonStyle(.borderedProminent).disabled(busy)
+                                }
+                                let nextOrder = trip.stops.first(where: { $0.state == "OUT_FOR_DELIVERY" })?.orderId
                                 ForEach(trip.stops) { stop in
                                     HStack(alignment: .top, spacing: 12) {
                                         Text("\(stop.sequence)").font(.headline).foregroundStyle(.white)
                                             .frame(width: 32,height: 32).background(accent).clipShape(Circle())
                                         VStack(alignment: .leading,spacing: 5) {
+                                            if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
+                                                Text("Next stop").font(.headline).foregroundStyle(accent)
+                                            }
                                             Text(stop.orderNumber).font(.headline)
                                             Text(stop.address).foregroundStyle(.secondary)
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
@@ -134,7 +158,7 @@ struct RiderWorkspaceView: View {
                                             }
                                             if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
                                                 if let url = directionsURL(stop.address) {
-                                                    Link("Directions", destination: url)
+                                                    Link("Get directions", destination: url)
                                                 }
                                                 Button("Confirm delivered") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
                                             }
@@ -196,8 +220,19 @@ struct RiderWorkspaceView: View {
         } message: {
             Text("Location sharing stops on this phone. A supervisor must approve this device again.")
         }
-        .alert("Confirm customer handover",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
-            TextField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
+        .sheet(item: $branchPickupCode) { proof in
+            VStack(spacing: 22) {
+                Text("Branch pickup code").font(.title.bold())
+                Text(proof.code).font(.system(size: 48, weight: .bold, design: .monospaced))
+                    .privacySensitive()
+                Text("Show this code to branch staff when collecting these orders.")
+                    .multilineTextAlignment(.center)
+                Button("Done") { branchPickupCode = nil }.buttonStyle(.borderedProminent)
+            }
+            .padding(26)
+        }
+        .alert("Enter delivery code",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
+            SecureField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
             Button("Confirm") {
                 if let stop=confirm, deliveryCode.range(of:"^[0-9]{4}$",options:.regularExpression) != nil {
                     let code=deliveryCode
@@ -211,7 +246,11 @@ struct RiderWorkspaceView: View {
             if phase == .active && !DeviceAccess.read().isEmpty { Task { await refresh() } }
         }
         .task(id: phase) {
-            guard phase == .active else { revision += 1; workspace = nil; trips = []; return }
+            guard phase == .active else {
+                revision += 1; workspace = nil; trips = []; tripSnapshotAvailable = false
+                branchPickupCode = nil
+                return
+            }
             while !Task.isCancelled {
                 if !DeviceAccess.read().isEmpty { await refresh(activeShift ? "HEARTBEAT" : nil) }
                 try? await Task.sleep(for: .seconds(8))
@@ -259,10 +298,12 @@ struct RiderWorkspaceView: View {
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
                 tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
                 trips = live.trips
+                tripSnapshotAvailable = true
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }
                 trips = []
+                tripSnapshotAvailable = false
                 status = "Trip list unavailable. Refresh to check your assignments."
                 return
             }
@@ -273,8 +314,11 @@ struct RiderWorkspaceView: View {
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
             workspace = nil
             trips = []
+            tripSnapshotAvailable = false
             if let failure = error as? DeviceAPI.Failure, [401,403].contains(failure.status) {
                 pendingShiftStop = ""
+                tripUpdatePending = false
+                tripRecovery = ""
                 DeviceAccess.clear()
                 token = ""
                 activeShift = false
@@ -313,10 +357,30 @@ struct RiderWorkspaceView: View {
         return formatter.string(from:Date(timeIntervalSince1970:Double(seconds)))
     }
 
+    private func showPickupCode(_ trip: Trip) async {
+        let credential = DeviceAccess.read()
+        guard !busy, phase == .active, !credential.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await DeviceAPI.request("rider/trips/\(trip.id)/pickup-code",
+                                                   method: "POST", token: credential)
+            let proof = try JSONDecoder().decode(BranchPickupCode.self, from: data)
+            guard phase == .active, credential == DeviceAccess.read() else { return }
+            branchPickupCode = proof
+        } catch {
+            if phase == .active, credential == DeviceAccess.read() {
+                status = "Could not get your pickup code. Check your shift and try again."
+            }
+        }
+    }
+
     private func tripAction(_ path:String,body:[String:String]?=nil) async {
         let old=DeviceAccess.read()
         guard !busy,!old.isEmpty else{return}
         busy=true
+        tripUpdatePending = true
+        tripSnapshotAvailable = false
         let uncertain = "Trip update unconfirmed. Check the current trip before trying again."
         var feedback = ""
         do {
@@ -334,6 +398,7 @@ struct RiderWorkspaceView: View {
         }
         busy = false
         if old == DeviceAccess.read() {
+            tripUpdatePending = feedback == uncertain
             tripRecovery = feedback
             await refresh()
         }
@@ -343,7 +408,10 @@ struct RiderWorkspaceView: View {
         let old = DeviceAccess.read()
         revision += 1
         pendingShiftStop = ""
+        tripUpdatePending = false
+        tripSnapshotAvailable = false
         tripRecovery = ""
+        branchPickupCode = nil
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast

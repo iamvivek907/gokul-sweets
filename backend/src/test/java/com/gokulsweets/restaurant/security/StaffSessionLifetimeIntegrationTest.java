@@ -44,6 +44,7 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired RiderDevices riderDevices;
     @Autowired com.gokulsweets.restaurant.delivery.RiderTripCompletion completion;
     @Autowired DeliveryTrips deliveryTrips;
+    @Autowired com.gokulsweets.restaurant.delivery.DeliveryTripPickupCodes tripPickupCodes;
 
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     com.gokulsweets.restaurant.delivery.DispatchTravelMatrix routing;
@@ -275,17 +276,58 @@ class StaffSessionLifetimeIntegrationTest {
         var phone = devices.issue(branch, browserSession.token());
         String bearer = "Bearer " + phone.token();
 
-        var response = deviceQueue.queue(bearer);
+        var response = deviceQueue.queue(bearer, 0, "");
         assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
         assertThat(response.getBody().branchId()).isEqualTo(branch);
         assertThat(response.getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(ownOrder);
-        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token()))
+        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token(), 0, ""))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         devices.revoke(phone.device().id());
-        assertThatThrownBy(() -> deviceQueue.queue(bearer))
+        assertThatThrownBy(() -> deviceQueue.queue(bearer, 0, ""))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void nativeQueuePagesAndFindsOrdersBeyondTheFirstHundred() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        String prefix = "BUSY-" + UUID.randomUUID().toString().substring(0, 8) + "-";
+        long branch = queueFixture(owner.getId(), prefix + "000");
+        jdbc.update(
+                """
+WITH placed AS (
+    INSERT INTO orders(order_number,branch_id,pickup_slot_id,customer_name,customer_phone,
+                       pickup_type,order_status,reservation_expires_at)
+    SELECT ? || lpad(n::text,3,'0'),o.branch_id,o.pickup_slot_id,'Test customer','9999999999',
+           'NORMAL','CONFIRMED',localtimestamp+interval '20 minutes'
+    FROM orders o CROSS JOIN generate_series(1,125) n WHERE o.order_number=?
+    RETURNING id,branch_id
+)
+INSERT INTO paid_order_acceptance(order_id,branch_id,opened_at,deadline,next_action_at,
+                                  duty_lead_id,backup_id,manager_id)
+SELECT id,branch_id,clock_timestamp(),clock_timestamp()+interval '3 minutes',
+       clock_timestamp()+interval '1 minute',?,?,? FROM placed
+""",
+                prefix,
+                prefix + "000",
+                owner.getId(),
+                owner.getId(),
+                owner.getId());
+        queueFixture(owner.getId(), "OTHER-" + prefix + "125");
+        var phone = devices.issue(branch, sessions.issue(owner).token());
+        String bearer = "Bearer " + phone.token();
+        var first = deviceQueue.queue(bearer, 0, "").getBody();
+        assertThat(first.total()).isEqualTo(126);
+        assertThat(first.orders()).hasSize(25);
+        var last = deviceQueue.queue(bearer, 99, "").getBody();
+        assertThat(last.page()).isEqualTo(5);
+        assertThat(last.orders()).hasSize(1);
+        assertThat(deviceQueue.queue(bearer, 9, prefix + "125").getBody().orders())
+                .extracting(Decision::orderNumber)
+                .containsExactly(prefix + "125");
     }
 
     @Test
@@ -490,6 +532,72 @@ WHERE o.order_number=?
                                 ids.getFirst()))
                 .isNull();
         pilot.requireAssignment(ids.getFirst());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void branchPickupRequiresTheAssignedPhoneAndExactPackageLabels() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        var code = tripPickupCodes.issue(fixture.token(), trip);
+        assertThat(tripPickupCodes.issue(fixture.token(), trip)).isEqualTo(code);
+        var correctOrders =
+                deliveryTrips.board(fixture.branch()).stream()
+                        .filter(value -> value.id().equals(trip))
+                        .findFirst()
+                        .orElseThrow()
+                        .stops()
+                        .stream()
+                        .map(DeliveryTrips.StopView::orderNumber)
+                        .toList();
+        long otherRider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'Other"
+                                + " rider') RETURNING id",
+                        Long.class,
+                        fixture.branch());
+        String other = "Bearer " + riderDevices.enroll(fixture.branch(), otherRider).token();
+        riderDevices.shift(other, "ACTIVE");
+        assertThatThrownBy(() -> tripPickupCodes.issue(other, trip))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(
+                        () ->
+                                deliveryTrips.lockForDispatch(
+                                        fixture.branch(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(
+                                                code.code(), List.of("WRONG-ORDER"))))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        String wrong = "000000".equals(code.code()) ? "111111" : "000000";
+        assertThatThrownBy(
+                        () ->
+                                deliveryTrips.lockForDispatch(
+                                        fixture.branch(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(wrong, correctOrders)))
+                .isInstanceOf(
+                        com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT failed_attempts FROM delivery_trip_pickup_codes WHERE"
+                                        + " trip_id=?",
+                                Integer.class,
+                                trip))
+                .isEqualTo(1);
+        assertThat(
+                        deliveryTrips.lockForDispatch(
+                                fixture.branch(),
+                                trip,
+                                new DeliveryTrips.PickupManifest(code.code(), correctOrders)))
+                .extracting(DeliveryTrips.StopView::orderNumber)
+                .containsExactlyInAnyOrderElementsOf(correctOrders);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trip_pickup_codes WHERE trip_id=?",
+                                Integer.class,
+                                trip))
+                .isZero();
     }
 
     private record TripFixture(

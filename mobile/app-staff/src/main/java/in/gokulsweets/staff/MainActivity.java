@@ -58,6 +58,15 @@ public final class MainActivity extends Activity {
     private Button refresh;
     private TextView status;
     private LinearLayout rows;
+    private LinearLayout queueControls;
+    private LinearLayout pageControls;
+    private EditText orderSearch;
+    private Button previousPage;
+    private Button nextPage;
+    private TextView pageSummary;
+    private int queuePage;
+    private String activeSearch = "";
+    private static final int QUEUE_PAGE_SIZE = 25;
     private LinearLayout settings;
     private Button settingsButton;
     private Button installLink;
@@ -131,9 +140,53 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText(CREDENTIAL_PROMPT);
         content.addView(status);
+        queueControls = new LinearLayout(this);
+        queueControls.setOrientation(LinearLayout.VERTICAL);
+        content.addView(queueControls);
+        orderSearch = new EditText(this);
+        orderSearch.setHint("Find order number");
+        orderSearch.setSingleLine(true);
+        orderSearch.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(40)});
+        orderSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        orderSearch.setOnEditorActionListener(
+                (view, action, event) -> {
+                    if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+                        return false;
+                    openQueuePage(0, orderSearch.getText().toString());
+                    return true;
+                });
+        queueControls.addView(orderSearch);
+        action(
+                queueControls,
+                "Search orders",
+                () -> openQueuePage(0, orderSearch.getText().toString()));
+        action(
+                queueControls,
+                "Show all orders",
+                () -> {
+                    orderSearch.setText("");
+                    openQueuePage(0, "");
+                });
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         content.addView(rows);
+        pageControls = new LinearLayout(this);
+        pageControls.setOrientation(LinearLayout.VERTICAL);
+        pageControls.setVisibility(View.GONE);
+        content.addView(pageControls);
+        pageSummary = new TextView(this);
+        pageControls.addView(pageSummary);
+        previousPage =
+                action(
+                        pageControls,
+                        "Previous orders",
+                        () -> openQueuePage(queuePage - 1, activeSearch));
+        nextPage =
+                action(
+                        pageControls,
+                        "Next orders",
+                        () -> openQueuePage(queuePage + 1, activeSearch));
         settingsButton = new Button(this);
         settingsButton.setOnClickListener(
                 view -> {
@@ -208,11 +261,25 @@ public final class MainActivity extends Activity {
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
         credential.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        if (!signedIn) pageControls.setVisibility(View.GONE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         refresh.setText(signedIn ? "Refresh queue" : "Sign in");
         settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
         settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
         settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
+    }
+
+    private void openQueuePage(int page, String search) {
+        if (deciding || vault.read().isEmpty()) return;
+        cancelRequest();
+        queuePage = Math.max(0, page);
+        activeSearch = search.trim();
+        rows.removeAllViews();
+        pageControls.setVisibility(View.GONE);
+        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(orderSearch.getWindowToken(), 0);
+        loadQueue();
     }
 
     private void loadQueue() {
@@ -222,10 +289,12 @@ public final class MainActivity extends Activity {
             status.setText("Enter a valid staff device credential.");
             return;
         }
+        int requestedPage = queuePage;
+        String search = activeSearch;
         QueueRequest request = new QueueRequest();
         activeRequest = request;
         refresh.setEnabled(false);
-        status.setText("Checking your assigned branch…");
+        if (rows.getChildCount() == 0) status.setText("Checking your assigned branch…");
         request.setTask(
                 worker.submit(
                         () -> {
@@ -233,7 +302,7 @@ public final class MainActivity extends Activity {
                             String failure =
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
-                                result = fetchQueue(token, request);
+                                result = fetchQueue(token, requestedPage, search, request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -298,12 +367,15 @@ public final class MainActivity extends Activity {
                         }));
     }
 
-    private JSONObject fetchQueue(String token, QueueRequest request)
+    private JSONObject fetchQueue(String token, int page, String search, QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
                         in.gokulsweets.mobile.core.BuildConfig.API_ORIGIN
-                                + "/api/mobile/v1/staff/order-acceptance");
+                                + "/api/mobile/v1/staff/order-acceptance?page="
+                                + page
+                                + "&query="
+                                + Uri.encode(search));
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -341,10 +413,20 @@ public final class MainActivity extends Activity {
         try {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
+            queuePage = queue.optInt("page", 0);
+            long total = queue.optLong("total", items.length());
             status.setText(
                     items.length() == 0
-                            ? "No paid orders in the queue for branch " + branch + "."
-                            : "Branch " + branch + " · " + items.length() + " orders");
+                            ? (activeSearch.isEmpty()
+                                    ? "No paid orders in the queue."
+                                    : "No orders match that number.")
+                            : "Branch " + branch + " · " + total + " orders");
+            long offset = (long) queuePage * QUEUE_PAGE_SIZE;
+            pageSummary.setText((offset + 1) + "–" + (offset + items.length()) + " of " + total);
+            pageControls.setVisibility(
+                    total > QUEUE_PAGE_SIZE && items.length() > 0 ? View.VISIBLE : View.GONE);
+            previousPage.setEnabled(queuePage > 0);
+            nextPage.setEnabled(offset + items.length() < total);
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 String order = item.getString("orderNumber");
@@ -353,21 +435,47 @@ public final class MainActivity extends Activity {
                         OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
                 String handler =
                         item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
+                var card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                int padding = Math.round(14 * getResources().getDisplayMetrics().density);
+                card.setPadding(padding, padding, padding, padding);
+                LinearLayout.LayoutParams position =
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                position.setMargins(0, padding, 0, 0);
+                var background = new android.graphics.drawable.GradientDrawable();
+                background.setColor(0xfffff8ef);
+                background.setCornerRadius(padding);
+                card.setBackground(background);
+                rows.addView(card, position);
+                TextView heading = new TextView(this);
+                heading.setText(order);
+                heading.setTextColor(0xff2a191f);
+                heading.setTextSize(22);
+                heading.setTypeface(null, android.graphics.Typeface.BOLD);
+                if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+                card.addView(heading);
                 TextView row = new TextView(this);
                 row.setTextSize(16);
-                row.setPadding(0, 20, 0, 12);
-                row.setText(order + " · " + state + "\nResponse deadline " + deadline + handler);
-                rows.addView(row);
+                row.setTextColor(0xff4c3940);
+                row.setText(
+                        ("PENDING".equals(state) ? "Needs a reply\nReply by " + deadline : state)
+                                + handler);
+                card.addView(row);
                 if ("PENDING".equals(state)) {
                     var previous = attempts.get(order);
                     if (previous != null) {
                         action(
-                                rows,
+                                card,
                                 "Check or retry " + order,
                                 () -> submit(order, previous.action(), previous.reason()));
                     } else {
-                        action(rows, "Accept " + order, () -> submit(order, "ACCEPT", ""));
-                        action(rows, "Decline " + order, () -> confirmDecline(order));
+                        Button accept =
+                                action(card, "Accept order", () -> submit(order, "ACCEPT", ""));
+                        accept.setContentDescription("Accept order " + order);
+                        Button decline = action(card, "Decline order", () -> confirmDecline(order));
+                        decline.setContentDescription("Decline order " + order);
                     }
                 } else {
                     attempts.remove(order);
@@ -419,6 +527,7 @@ public final class MainActivity extends Activity {
         cancelRequest();
         refresh.setEnabled(true);
         rows.removeAllViews();
+        pageControls.setVisibility(View.GONE);
         status.setText(CREDENTIAL_PROMPT);
     }
 
@@ -448,6 +557,7 @@ public final class MainActivity extends Activity {
     private Button action(LinearLayout parent, String label, Runnable callback) {
         Button button = new Button(this);
         button.setText(label);
+        button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
         parent.addView(button);
         return button;
@@ -504,11 +614,17 @@ public final class MainActivity extends Activity {
                                                     attempt.id())
                                             .getString("state");
                         } catch (PrivateApi.Rejected rejected) {
-                            if (rejected.status < 500) {
+                            if (rejected.status < 500
+                                    && rejected.status != 408
+                                    && rejected.status != 429) {
                                 definitiveFailure = true;
                                 error =
                                         "Your decision was rejected. Check branch access and the"
                                                 + " current order state.";
+                            } else {
+                                result =
+                                        PrivateApi.request(path, "GET", token, null, null)
+                                                .getString("state");
                             }
                         } catch (Exception uncertain) {
                             var current =
@@ -560,6 +676,9 @@ public final class MainActivity extends Activity {
                     });
         vault.clear();
         settingsOpen = false;
+        orderSearch.setText("");
+        activeSearch = "";
+        queuePage = 0;
         renderAccess();
         credential.setText("");
         status.setText("Signed out on this device. If offline, ask your supervisor to revoke it.");

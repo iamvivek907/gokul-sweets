@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private TextView jobs;
     private TextView tripRecovery;
+    private android.app.AlertDialog pickupCodeDialog;
     private Button dismissTripRecovery;
     private Button refreshButton;
     private Button settingsButton;
@@ -243,6 +244,7 @@ public final class MainActivity extends Activity {
     private Button action(LinearLayout content, String label, Runnable callback) {
         var button = new Button(this);
         button.setText(label);
+        button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
         content.addView(button);
         return button;
@@ -675,6 +677,9 @@ public final class MainActivity extends Activity {
                                                     "h:mm a", java.util.Locale.ENGLISH)),
                             trip.optDouble("payout", 0)));
             card.addView(summary);
+            if ("ACCEPTED".equals(state)) {
+                action(card, "Show branch pickup code", () -> showPickupCode(token, id));
+            }
             if ("IN_PROGRESS".equals(state)) {
                 var forecast = new TextView(this);
                 forecast.setText(
@@ -693,6 +698,7 @@ public final class MainActivity extends Activity {
             }
             TextView expiry = new TextView(this);
             if ("OFFERED".equals(state)) card.addView(expiry);
+            boolean nextStop = true;
             if (stops != null)
                 for (int j = 0; j < stops.length(); j++) {
                     JSONObject stop = stops.optJSONObject(j);
@@ -700,8 +706,12 @@ public final class MainActivity extends Activity {
                     var row = new TextView(this);
                     row.setTextSize(16);
                     row.setPadding(0, padding / 2, 0, padding / 2);
+                    boolean actionable =
+                            "IN_PROGRESS".equals(state)
+                                    && "OUT_FOR_DELIVERY".equals(stop.optString("state"));
                     row.setText(
-                            stop.optInt("sequence")
+                            (actionable && nextStop ? "Next stop\n" : "")
+                                    + stop.optInt("sequence")
                                     + ". "
                                     + stop.optString("orderNumber")
                                     + " · "
@@ -709,11 +719,11 @@ public final class MainActivity extends Activity {
                                     + "\n"
                                     + stop.optString("address"));
                     card.addView(row);
-                    if ("IN_PROGRESS".equals(state)
-                            && "OUT_FOR_DELIVERY".equals(stop.optString("state"))) {
+                    if (actionable) {
+                        nextStop = false;
                         String address = stop.optString("address", "");
                         if (!address.trim().isEmpty())
-                            action(card, "Directions", () -> navigateTo(address));
+                            action(card, "Get directions", () -> navigateTo(address));
                         action(
                                 card,
                                 "Confirm delivered",
@@ -771,6 +781,62 @@ public final class MainActivity extends Activity {
                 updateOfferControls(controls);
             }
         }
+    }
+
+    private void showPickupCode(String token, String trip) {
+        if (busy || !foreground || !token.equals(vault.read())) return;
+        busy = true;
+        status.setText("Getting branch pickup code…");
+        worker.execute(
+                () -> {
+                    String code = "";
+                    String expiry = "";
+                    try {
+                        var result =
+                                PrivateApi.request(
+                                        "rider/trips/" + trip + "/pickup-code",
+                                        "POST",
+                                        token,
+                                        null,
+                                        null);
+                        code = result.getString("code");
+                        expiry =
+                                java.time.OffsetDateTime.parse(result.getString("expiresAt"))
+                                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                                        .format(
+                                                java.time.format.DateTimeFormatter.ofPattern(
+                                                        "h:mm a", java.util.Locale.ENGLISH));
+                    } catch (Exception ignored) {
+                        /* A fresh code is never shown when the current assignment cannot be verified. */
+                    }
+                    String shownCode = code;
+                    String shownExpiry = expiry;
+                    runOnUiThread(
+                            () -> {
+                                busy = false;
+                                if (isDestroyed() || !foreground || !token.equals(vault.read()))
+                                    return;
+                                if (!shownCode.matches("[0-9]{6}") || shownExpiry.isEmpty()) {
+                                    status.setText(
+                                            "Could not get your pickup code. Check your shift and"
+                                                    + " try again.");
+                                    return;
+                                }
+                                status.setText("Show this code to branch staff at pickup.");
+                                pickupCodeDialog =
+                                        new android.app.AlertDialog.Builder(this)
+                                                .setTitle("Branch pickup code")
+                                                .setMessage(
+                                                        shownCode
+                                                                + "\n\n"
+                                                                + "Show this at the branch. Valid"
+                                                                + " until "
+                                                                + shownExpiry
+                                                                + " IST.")
+                                                .setPositiveButton("Done", null)
+                                                .show();
+                            });
+                });
     }
 
     private void tripAction(String token, String path, Boolean accept) {
@@ -874,6 +940,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         foreground = false;
+        if (pickupCodeDialog != null) {
+            pickupCodeDialog.dismiss();
+            pickupCodeDialog = null;
+        }
         ++revision;
         timer.removeCallbacks(poll);
         timer.removeCallbacks(countdown);
