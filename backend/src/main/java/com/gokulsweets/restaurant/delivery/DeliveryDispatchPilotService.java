@@ -87,8 +87,8 @@ public class DeliveryDispatchPilotService {
     public record Assignment(long orderId, long riderId, long windowId, String state) {}
 
     /**
-     * Returns the current dispatch horizon plus collected partner orders from earlier windows until
-     * their delivery is recorded.
+     * Returns the current dispatch horizon plus orders from earlier windows whose partner bookings
+     * still need reconciliation or delivery confirmation.
      *
      * <p>Reads {@code delivery_capacity_windows}, {@code delivery_pilot_assignments}, {@code
      * orders}.
@@ -110,8 +110,9 @@ FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
   AND (w.service_date BETWEEN ? AND ?
-      OR (o.order_status = 'OUT_FOR_DELIVERY' AND EXISTS (
-          SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state='COLLECTED')))
+      OR (o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY') AND EXISTS (
+          SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id
+            AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))))
   AND (o.order_status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY')
       OR (o.order_status = 'DELIVERED' AND a.actual_journey_cost IS NULL))
 ORDER BY w.service_date, w.starts_at, o.id

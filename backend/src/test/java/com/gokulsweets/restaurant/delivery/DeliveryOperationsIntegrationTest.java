@@ -58,16 +58,20 @@ class DeliveryOperationsIntegrationTest {
         var service = fixture.service();
         UUID key = UUID.randomUUID();
         String reference = "Courier-" + id;
+        var unconfirmedPickup =
+                new DeliveryOperations.BookingCommand(
+                        key, reference, "COLLECTED", "Pickup receipt reported", null);
+        assertThatThrownBy(() -> service.recordBooking(branch, order, unconfirmedPickup))
+                .isInstanceOf(ResponseStatusException.class);
+        var confirmed =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key, reference, "CONFIRMED", "Booking confirmed", null));
         var pickup =
                 new DeliveryOperations.BookingCommand(
-                        key, reference, "COLLECTED", "Pickup receipt verified");
-        assertThatThrownBy(() -> service.recordBooking(branch, order, pickup))
-                .isInstanceOf(ResponseStatusException.class);
-        service.recordBooking(
-                branch,
-                order,
-                new DeliveryOperations.BookingCommand(
-                        key, reference, "CONFIRMED", "Booking confirmed"));
+                        key, reference, "COLLECTED", "Pickup receipt verified", confirmed);
         var dispatch =
                 new DeliveryDispatchPilotService(
                         fixture.flags(),
@@ -90,7 +94,8 @@ class DeliveryOperationsIntegrationTest {
                                                 key,
                                                 reference + "-wrong",
                                                 "COLLECTED",
-                                                "Pickup reported")))
+                                                "Pickup reported",
+                                                confirmed)))
                 .isInstanceOf(ResponseStatusException.class);
 
         var collected = service.recordBooking(branch, order, pickup);
@@ -105,7 +110,11 @@ class DeliveryOperationsIntegrationTest {
                                         branch,
                                         order,
                                         new DeliveryOperations.BookingCommand(
-                                                key, null, "RELEASED", "Release requested")))
+                                                key,
+                                                reference,
+                                                "RELEASED",
+                                                "Release requested",
+                                                collected)))
                 .isInstanceOf(ResponseStatusException.class);
 
         jdbc.update(
@@ -118,7 +127,7 @@ class DeliveryOperationsIntegrationTest {
         assertThat(service.snapshot(branch).bookings()).containsExactly(collected);
         var delivery =
                 new DeliveryOperations.BookingCommand(
-                        key, reference, "DELIVERED", "Delivery receipt verified");
+                        key, reference, "DELIVERED", "Delivery receipt verified", collected);
         var delivered = service.recordBooking(branch, order, delivery);
         assertThat(service.recordBooking(branch, order, delivery)).isEqualTo(delivered);
         assertThat(
@@ -139,7 +148,7 @@ class DeliveryOperationsIntegrationTest {
     }
 
     @Test
-    void reconcileBookingWithoutASecondRecordAndPreserveCollectedCustody() {
+    void overdueBookingStaysActionableAndStaleReleaseCannotOverrideConfirmation() {
         String id = UUID.randomUUID().toString().substring(0, 8);
         long branch = branch("S5-B-" + id);
         var fixture = operations(id);
@@ -148,22 +157,51 @@ class DeliveryOperationsIntegrationTest {
         UUID key = UUID.randomUUID();
         var uncertain =
                 new DeliveryOperations.BookingCommand(
-                        key, null, "UNCERTAIN", "Waiting for partner reply");
+                        key, null, "UNCERTAIN", "Waiting for partner reply", null);
         var first = service.recordBooking(branch, order, uncertain);
         assertThat(service.recordBooking(branch, order, uncertain)).isEqualTo(first);
         assertThat(service.snapshot(branch).cases())
                 .extracting(DeliveryOperations.Case::kind)
                 .contains("PARTNER_UNCERTAIN");
+        jdbc.update(
+                "UPDATE delivery_capacity_windows SET service_date=current_date-1"
+                        + " WHERE id=(SELECT delivery_window_id FROM orders WHERE id=?)",
+                order);
+        var dispatch =
+                new DeliveryDispatchPilotService(
+                        fixture.flags(),
+                        fixture.staff(),
+                        jdbc,
+                        Clock.systemUTC(),
+                        mock(DeliveryTrips.class));
+        assertThat(dispatch.board(branch))
+                .extracting(DeliveryDispatchPilotService.BoardRow::orderId)
+                .containsExactly(order);
         var another =
                 new DeliveryOperations.BookingCommand(
-                        UUID.randomUUID(), null, "UNCERTAIN", "Second booking");
+                        UUID.randomUUID(), null, "UNCERTAIN", "Second booking", first);
         assertThatThrownBy(() -> service.recordBooking(branch, order, another))
                 .isInstanceOf(ResponseStatusException.class);
 
+        var staleRelease =
+                new DeliveryOperations.BookingCommand(
+                        key, null, "RELEASED", "Earlier release report", first);
         var confirmed =
                 new DeliveryOperations.BookingCommand(
-                        key, "Partner-" + id, "CONFIRMED", "Partner confirmed the reference");
+                        key,
+                        "Partner-" + id,
+                        "CONFIRMED",
+                        "Partner confirmed the reference",
+                        first);
         var booking = service.recordBooking(branch, order, confirmed);
+        assertThatThrownBy(() -> service.recordBooking(branch, order, staleRelease))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(dispatch.board(branch))
+                .extracting(DeliveryDispatchPilotService.BoardRow::orderId)
+                .containsExactly(order);
+        assertThat(service.snapshot(branch).bookings()).containsExactly(booking);
         assertThat(service.snapshot(branch).audit()).hasSize(2);
         jdbc.update("UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id=?", order);
         assertThat(service.recordBooking(branch, order, confirmed)).isEqualTo(booking);
@@ -173,7 +211,7 @@ class DeliveryOperationsIntegrationTest {
                                         branch,
                                         order,
                                         new DeliveryOperations.BookingCommand(
-                                                key, null, "RELEASED", "Replace courier")))
+                                                key, null, "RELEASED", "Replace courier", booking)))
                 .isInstanceOf(ResponseStatusException.class);
     }
 
@@ -189,20 +227,27 @@ class DeliveryOperationsIntegrationTest {
         UUID replacementKey = UUID.randomUUID();
         var first =
                 new DeliveryOperations.BookingCommand(
-                        firstKey, null, "UNCERTAIN", "Waiting for first partner");
+                        firstKey, null, "UNCERTAIN", "Waiting for first partner", null);
+        var firstBooking = service.recordBooking(branch, order, first);
         var releaseFirst =
                 new DeliveryOperations.BookingCommand(
-                        firstKey, null, "RELEASED", "First booking cancelled");
+                        firstKey, null, "RELEASED", "First booking cancelled", firstBooking);
+        service.recordBooking(branch, order, releaseFirst);
         var replacement =
                 new DeliveryOperations.BookingCommand(
-                        replacementKey, "Replacement-" + id, "CONFIRMED", "Replacement confirmed");
+                        replacementKey,
+                        "Replacement-" + id,
+                        "CONFIRMED",
+                        "Replacement confirmed",
+                        null);
+        var replacementBooking = service.recordBooking(branch, order, replacement);
         var releaseReplacement =
                 new DeliveryOperations.BookingCommand(
-                        replacementKey, null, "RELEASED", "Replacement cancelled");
-
-        service.recordBooking(branch, order, first);
-        service.recordBooking(branch, order, releaseFirst);
-        service.recordBooking(branch, order, replacement);
+                        replacementKey,
+                        replacementBooking.reference(),
+                        "RELEASED",
+                        "Replacement cancelled",
+                        replacementBooking);
         var released = service.recordBooking(branch, order, releaseReplacement);
 
         assertThatThrownBy(() -> service.recordBooking(branch, order, first))

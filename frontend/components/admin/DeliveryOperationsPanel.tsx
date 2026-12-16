@@ -11,6 +11,7 @@ type Snapshot = {
     audit: {action: string; reason: string; actor: string; at: string}[];
 };
 type Order = {orderId: number; orderNumber: string; orderStatus: string};
+type BookingAttempt = {order: number; key: string};
 const labels: Record<string, string> = {
     STAFF_RESPONSE: "Staff response overdue", NO_RIDER: "Waiting for rider",
     CUSTODY: "Custody exception", PARTNER_UNCERTAIN: "Partner booking unconfirmed",
@@ -32,7 +33,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     const scope = useRef<AbortController | null>(null);
     const command = useRef(false);
     const snapshots = useRef(0);
-    const bookingDraft = useRef<{order: number; key: string} | null>(null);
+    const bookingDraft = useRef<BookingAttempt | null>(null);
     const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
@@ -53,12 +54,18 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         if (!response.ok) throw new Error("Delivery exceptions could not be loaded.");
         const data = await response.json() as Snapshot;
         if (signal.aborted || revision !== snapshots.current) return;
+        const draft = bookingDraft.current;
+        if (draft && data.bookings.some(value => value.orderId === draft.order)) {
+            // This booking now has a server key. A later replacement needs its own key.
+            bookingDraft.current = null;
+        }
         setSnapshot(data);
         setSelectedAction(current => {
             if (!current || !current.scope) return current;
             const booking = data.bookings.find(value => value.orderId === Number(current.order));
             return current.scope === bookingVersion(current.order, booking) ? current : {...current, scope: ""};
         });
+        return data;
     }, [endpoint, authorization]);
 
     useEffect(() => {
@@ -80,7 +87,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         };
     }, [reload]);
 
-    async function update(url: string, body: object, bookingChange = false) {
+    async function update(url: string, body: object, attempt?: BookingAttempt) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted || command.current) return false;
         command.current = true;
@@ -92,13 +99,18 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
             });
             if (!response.ok && response.status >= 500) throw new Error("ambiguous");
             if (!response.ok) {
-                await reload(signal);
+                const current = await reload(signal);
+                const draft = bookingDraft.current;
+                if (response.status === 409 && current && attempt && draft?.key === attempt.key
+                    && !current.bookings.some(value => value.orderId === attempt.order)) {
+                    bookingDraft.current = null;
+                }
                 if (!signal.aborted) setMessage("Update rejected. Review the current branch or booking state.");
                 return false;
             }
             await reload(signal);
             if (signal.aborted) return false;
-            if (bookingChange) await refreshBoard(signal).catch(() => undefined);
+            if (attempt) await refreshBoard(signal).catch(() => undefined);
             if (signal.aborted) return false;
             setMessage("Dispatch record updated.");
             return true;
@@ -124,14 +136,17 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         const data = new FormData(form);
         const reason = String(data.get("reason") ?? "").trim();
         if (!reason) return;
-        if (!bookingDraft.current || bookingDraft.current.order !== orderId) {
+        if (!activeBooking && bookingDraft.current?.order !== orderId) {
             bookingDraft.current = {order: orderId, key: crypto.randomUUID()};
         }
-        const key = activeBooking?.key ?? bookingDraft.current.key;
-        const reference = action === "COLLECTED" || action === "DELIVERED"
-            ? activeBooking?.reference
+        const key = activeBooking?.key ?? bookingDraft.current?.key;
+        if (!key) return;
+        const reference = action === "COLLECTED" || action === "DELIVERED" || action === "RELEASED"
+            ? activeBooking?.reference ?? null
             : String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
-        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state: action, reason}, true)
+        void update(`${endpoint}/orders/${orderId}/partner`, {
+            key, reference, state: action, reason, expectedBooking: activeBooking ?? null,
+        }, {order: orderId, key})
             .then(saved => {
                 if (saved) {
                     bookingDraft.current = null;

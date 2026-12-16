@@ -228,3 +228,8 @@ Delivery-only pauses apply to new reservations and are serialized with the final
 An unconfirmed external booking blocks handover until staff resolves it. The existing verified
 transfer flow still owns changes to collected grouped trips. Save proof codes in neither the
 dispatch notes nor partner references.
+
+Partner bookings awaiting confirmation, pickup or delivery remain on the dispatch board after
+their delivery date. If a second dispatcher changes a booking while the form is open, review
+the latest booking before submitting a new decision. After a lost response, check the recorded
+state before arranging a replacement.

@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Branch-scoped support, checkout controls and manually reconciled partner bookings. */
@@ -45,8 +46,9 @@ public class DeliveryOperations {
     public record Snapshot(
             Pause checkout, List<Case> cases, List<Booking> bookings, List<Event> audit) {}
 
-    /** Updates one manually recorded booking. The application never calls a partner booking API. */
-    public record BookingCommand(UUID key, String reference, String state, String reason) {}
+    /** Updates a manually recorded booking against the active booking the operator reviewed. */
+    public record BookingCommand(
+            UUID key, String reference, String state, String reason, Booking expectedBooking) {}
 
     /** Reads a branch's open exceptions, checkout control and recent audit without customer PII. */
     @Transactional(readOnly = true)
@@ -197,7 +199,9 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
      * Reconciles a booking under the order lock. Each new booking claims its key for the lifetime
      * of the order. Verified pickup and delivery advance the order and audit the partner without
      * attributing custody to a roster rider. Pickup requires a confirmed booking, and completion
-     * requires the same booking to hold custody and the delivery window to have opened.
+     * requires the same booking to hold custody and the delivery window to have opened. A new
+     * decision must match the active booking reviewed by the operator. An exact retry of the
+     * current result returns that result without another audit entry.
      */
     @Transactional
     public Booking recordBooking(long branch, long order, BookingCommand input) {
@@ -248,6 +252,13 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
                             order);
             var next = new Booking(order, input.key(), reference, state);
             if (!known.isEmpty() && known.getFirst().equals(next)) return next;
+            var previous = known.isEmpty() ? null : known.getFirst();
+            Booking active =
+                    previous != null && !"RELEASED".equals(previous.state()) ? previous : null;
+            if (!Objects.equals(active, input.expectedBooking())) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "The booking changed. Review it before trying again.");
+            }
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
@@ -268,7 +279,6 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN
                         HttpStatus.CONFLICT,
                         "Resolve custody before changing the partner booking.");
             }
-            var previous = known.isEmpty() ? null : known.getFirst();
             if (collected || delivered) {
                 String expectedBooking = collected ? "CONFIRMED" : "COLLECTED";
                 if (previous == null
