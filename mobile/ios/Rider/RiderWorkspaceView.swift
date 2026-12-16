@@ -78,33 +78,27 @@ struct RiderWorkspaceView: View {
     @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
     @State private var tripClock: TripClock?
     @State private var tripRecovery = ""
+    @State private var signOutConfirmation = false
 
     var body: some View {
         NavigationStack {
             if phase == .active {
                 List {
-                    Section("Device access") {
-                        SecureField("Approved rider credential", text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onChange(of: token) { value in
-                                if value != DeviceAccess.read() {
-                                    let old = DeviceAccess.read()
-                                    if !old.isEmpty { pendingShiftStop = "" }
-                                    DeviceAccess.clear(); workspace = nil; trips = []; activeShift = false
-                                    tripRecovery = ""
-                                    position.stop()
-                                    if !old.isEmpty { Task { _ = try? await DeviceAPI.request("rider/session", method: "DELETE", token: old) } }
-                                }
-                            }
-                        Button("Sign in / Refresh") { Task { await refresh() } }.disabled(busy)
-                        if workspace != nil || !DeviceAccess.read().isEmpty {
-                            Button("Sign out", role: .destructive, action: signOut)
+                    if DeviceAccess.read().isEmpty {
+                        Section("Sign in to Gokul Rider") {
+                            SecureField("Approved rider credential", text: $token)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onChange(of: token) { _ in revision += 1 }
+                            Button("Sign in") { Task { await refresh() } }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                        Text(status).foregroundStyle(.secondary)
-                        Link("App installation & updates",destination:EnvironmentProbe.catalogue)
-                        if updateAvailable { Text("A newer Gokul Rider build is available.") }
+                    } else {
+                        Button("Refresh trips") { Task { await refresh() } }.disabled(busy)
                     }
+                    Text(status).foregroundStyle(.secondary)
                     if !tripRecovery.isEmpty {
                         Section("Trip update") {
                             Text(tripRecovery)
@@ -112,19 +106,6 @@ struct RiderWorkspaceView: View {
                         }
                     }
                     if let workspace {
-                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
-                            Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
-                            Text(activeShift && !pendingShiftStop.isEmpty
-                                 ? "Location stopped on this phone. The shift change will sync when connected."
-                                 : position.health(workspace.locationStatus, onDuty: activeShift))
-                                .foregroundStyle(.secondary)
-                            Button("Enable location for matching") { position.enable() }
-                            Button("Enable delivery alerts") { Task { status=await push.enable() } }
-                            Text(push.health).font(.footnote).foregroundStyle(.secondary)
-                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
-                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
-                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
-                        }
                         ForEach(trips) { trip in
                             Section {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -175,11 +156,31 @@ struct RiderWorkspaceView: View {
                                 }
                             }
                         }
+                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
+                            Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
+                            Text(activeShift && !pendingShiftStop.isEmpty
+                                 ? "Location stopped on this phone. The shift change will sync when connected."
+                                 : position.health(workspace.locationStatus, onDuty: activeShift))
+                                .foregroundStyle(.secondary)
+                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
+                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
+                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
+                        }
                         Section("My deliveries") {
                             if workspace.jobs.isEmpty { Text("No active assignments.") }
                             ForEach(workspace.jobs) { job in
                                 Text("\(job.orderNumber) · \(job.state.capitalized)")
                             }
+                        }
+                    }
+                    if !DeviceAccess.read().isEmpty {
+                        DisclosureGroup("Device settings") {
+                            Button("Enable location for matching") { position.enable() }
+                            Button("Enable delivery alerts") { Task { status = await push.enable() } }
+                            Text(push.health).font(.footnote).foregroundStyle(.secondary)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
+                            if updateAvailable { Text("A newer Gokul Rider build is available.") }
+                            Button("Sign out", role: .destructive) { signOutConfirmation = true }
                         }
                     }
                 }
@@ -188,6 +189,12 @@ struct RiderWorkspaceView: View {
             } else {
                 Text("Gokul Rider").accessibilityAddTraits(.isHeader)
             }
+        }
+        .confirmationDialog("Sign out of this device?", isPresented: $signOutConfirmation, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive, action: signOut)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Location sharing stops on this phone. A supervisor must approve this device again.")
         }
         .alert("Confirm customer handover",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
             TextField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
@@ -214,7 +221,11 @@ struct RiderWorkspaceView: View {
 
     private func refresh(_ command: String? = nil) async {
         let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, entered.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else { return }
+        guard !busy else { return }
+        guard entered.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            status = "Enter the rider credential issued by your branch supervisor."
+            return
+        }
         busy = true
         let requestRevision = revision
         defer { busy = false }

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.StaffUser;
@@ -18,6 +19,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Clock;
 import java.util.UUID;
 
 @SpringBootTest
@@ -45,6 +47,91 @@ class DeliveryOperationsIntegrationTest {
                 .requireBranchAccess(other);
         assertThatThrownBy(() -> service.changePause(other, pause))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void partnerPickupAndDeliveryKeepCustodyOnTheVerifiedBooking() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-C-" + id);
+        long order = readyDelivery(branch, id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        UUID key = UUID.randomUUID();
+        String reference = "Courier-" + id;
+        var pickup =
+                new DeliveryOperations.BookingCommand(
+                        key, reference, "COLLECTED", "Pickup receipt verified");
+        assertThatThrownBy(() -> service.recordBooking(branch, order, pickup))
+                .isInstanceOf(ResponseStatusException.class);
+        service.recordBooking(
+                branch,
+                order,
+                new DeliveryOperations.BookingCommand(
+                        key, reference, "CONFIRMED", "Booking confirmed"));
+        var dispatch =
+                new DeliveryDispatchPilotService(
+                        fixture.flags(),
+                        fixture.staff(),
+                        jdbc,
+                        Clock.systemUTC(),
+                        mock(DeliveryTrips.class));
+        assertThatThrownBy(() -> dispatch.assign(branch, order, 0))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Release the partner booking");
+        assertThatThrownBy(() -> dispatch.requireAssignment(order))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("partner fallback record");
+        assertThatThrownBy(
+                        () ->
+                                service.recordBooking(
+                                        branch,
+                                        order,
+                                        new DeliveryOperations.BookingCommand(
+                                                key,
+                                                reference + "-wrong",
+                                                "COLLECTED",
+                                                "Pickup reported")))
+                .isInstanceOf(ResponseStatusException.class);
+
+        var collected = service.recordBooking(branch, order, pickup);
+        assertThat(service.recordBooking(branch, order, pickup)).isEqualTo(collected);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("OUT_FOR_DELIVERY");
+        assertThatThrownBy(
+                        () ->
+                                service.recordBooking(
+                                        branch,
+                                        order,
+                                        new DeliveryOperations.BookingCommand(
+                                                key, null, "RELEASED", "Release requested")))
+                .isInstanceOf(ResponseStatusException.class);
+
+        jdbc.update(
+                "UPDATE delivery_capacity_windows SET service_date=current_date-1"
+                        + " WHERE id=(SELECT delivery_window_id FROM orders WHERE id=?)",
+                order);
+        var delivery =
+                new DeliveryOperations.BookingCommand(
+                        key, reference, "DELIVERED", "Delivery receipt verified");
+        var delivered = service.recordBooking(branch, order, delivery);
+        assertThat(service.recordBooking(branch, order, delivery)).isEqualTo(delivered);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("DELIVERED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_custody_events WHERE order_id=?",
+                                Long.class,
+                                order))
+                .isZero();
+        assertThat(service.snapshot(branch).audit())
+                .extracting(DeliveryOperations.Event::action)
+                .containsExactly("PARTNER_DELIVERED", "PARTNER_COLLECTED", "PARTNER_CONFIRMED");
+        verify(fixture.completion()).finish(eq(order), eq("S5-" + id), startsWith("STAFF:"));
+        verify(fixture.notifications()).orderReady(order);
     }
 
     @Test
@@ -176,8 +263,21 @@ SELECT ?,'unused-test-hash','Pilot operator',id FROM roles ORDER BY id LIMIT 1 R
         when(staff.getCurrentStaff()).thenReturn(actor);
         var flags = new EnhancementProperties();
         flags.setDeliveryDispatchPilot(true);
-        return new Fixture(new DeliveryOperations(jdbc, staff, flags), staff);
+        flags.setDeliveryEconomics(true);
+        var notifications = mock(CustomerNotificationInbox.class);
+        var completion = mock(DeliveryCompletionEffects.class);
+        return new Fixture(
+                new DeliveryOperations(jdbc, staff, flags, notifications, completion),
+                staff,
+                notifications,
+                completion,
+                flags);
     }
 
-    private record Fixture(DeliveryOperations service, StaffAuthorizationService staff) {}
+    private record Fixture(
+            DeliveryOperations service,
+            StaffAuthorizationService staff,
+            CustomerNotificationInbox notifications,
+            DeliveryCompletionEffects completion,
+            EnhancementProperties flags) {}
 }

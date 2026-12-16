@@ -31,33 +31,29 @@ struct StaffQueueView: View {
     private static let credentialPrompt = "Enter a credential issued from the staff portal."
     @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
+    @State private var signOutConfirmation = false
 
     var body: some View {
         NavigationStack {
             if scenePhase == .active {
                 List {
-                    Section("Device access") {
-                        SecureField(
-                            "Staff device credential",
-                            text: Binding(get: { credential }, set: updateCredential)
-                        )
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Load branch queue", action: loadQueue)
-                            .disabled(request != nil)
-                        if !DeviceAccess.read().isEmpty || queue != nil {
-                            Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
-                            Button("Send test alert") { Task { await pushAction(test: true) } }
-                            Button("Check alert health") { Task { await pushAction(test: false) } }
-                            Button("Sign out", role: .destructive, action: signOut)
+                    if DeviceAccess.read().isEmpty {
+                        Section("Sign in to Gokul Staff") {
+                            SecureField("Staff device credential", text: Binding(
+                                get: { credential }, set: updateCredential))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("Sign in", action: loadQueue)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(request != nil)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                        if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
-                        Link("App installation & updates",destination:EnvironmentProbe.catalogue)
-                        if updateAvailable { Text("A newer Gokul Staff build is available.") }
-                        Text(status)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("staff.queue.status")
+                    } else {
+                        Button("Refresh queue", action: loadQueue).disabled(request != nil)
                     }
+                    Text(status)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("staff.queue.status")
                     if let queue, !queue.orders.isEmpty {
                         Section("Branch \(queue.branchId)") {
                             ForEach(queue.orders) { order in
@@ -101,8 +97,20 @@ struct StaffQueueView: View {
                             }
                         }
                     }
+                    if !DeviceAccess.read().isEmpty {
+                        DisclosureGroup("Device settings") {
+                            Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
+                            Button("Send test alert") { Task { await pushAction(test: true) } }
+                            Button("Check alert health") { Task { await pushAction(test: false) } }
+                            if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
+                            if updateAvailable { Text("A newer Gokul Staff build is available.") }
+                            Button("Sign out", role: .destructive) { signOutConfirmation = true }
+                        }
+                    }
                 }
                 .navigationTitle("Paid order queue")
+                .tint(Color(red: 0.48, green: 0.09, blue: 0.15))
             } else {
                 Text("Staff queue").accessibilityAddTraits(.isHeader)
             }
@@ -127,6 +135,12 @@ struct StaffQueueView: View {
         .onReceive(NotificationCenter.default.publisher(for: .staffOpenQueue)) { _ in
             if request == nil && scenePhase == .active { loadQueue() }
         }
+        .confirmationDialog("Sign out of this device?", isPresented: $signOutConfirmation, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive, action: signOut)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A supervisor must approve this device again.")
+        }
         .alert("Decline paid order", isPresented: Binding(
             get: { declineOrder != nil }, set: { if !$0 { declineOrder = nil } }
         )) {
@@ -148,14 +162,6 @@ struct StaffQueueView: View {
         resetQueue()
         attempts = [:]
         alertStatus = ""
-        if value != DeviceAccess.read() {
-            let previous = DeviceAccess.read()
-            DeviceAccess.clear()
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            if !previous.isEmpty {
-                Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: previous) }
-            }
-        }
         credential = value
     }
 
@@ -260,6 +266,7 @@ struct StaffQueueView: View {
         credential = ""
         attempts = [:]
         alertStatus = ""
+        status = "Signed out on this device. If offline, ask your supervisor to revoke it."
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         if !token.isEmpty { Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: token) } }
     }

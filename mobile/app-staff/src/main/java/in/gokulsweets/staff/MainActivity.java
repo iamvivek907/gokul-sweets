@@ -58,6 +58,10 @@ public final class MainActivity extends Activity {
     private Button refresh;
     private TextView status;
     private LinearLayout rows;
+    private LinearLayout settings;
+    private Button settingsButton;
+    private Button installLink;
+    private boolean settingsOpen;
     private QueueRequest activeRequest;
     private DeviceCredential vault;
     private final Handler timer = new Handler(Looper.getMainLooper());
@@ -121,11 +125,27 @@ public final class MainActivity extends Activity {
         content.addView(credential);
 
         refresh = new Button(this);
-        refresh.setText("Load branch queue");
         refresh.setOnClickListener(view -> loadQueue());
         content.addView(refresh);
+        status = new TextView(this);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setText(CREDENTIAL_PROMPT);
+        content.addView(status);
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        content.addView(rows);
+        settingsButton = new Button(this);
+        settingsButton.setOnClickListener(
+                view -> {
+                    settingsOpen = !settingsOpen;
+                    renderAccess();
+                });
+        content.addView(settingsButton);
+        settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        content.addView(settings);
         action(
-                content,
+                settings,
                 "Enable staff alerts",
                 () -> {
                     if (android.os.Build.VERSION.SDK_INT >= 33
@@ -137,29 +157,23 @@ public final class MainActivity extends Activity {
                         registerPush(true);
                     }
                 });
-        action(content, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
+        action(settings, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
         action(
-                content,
+                settings,
                 "Check alert health",
                 () -> pushAction("push", "GET", "Alert registration"));
+        installLink = action(content, "App installation & updates", this::openCatalogue);
+        action(settings, "App installation & updates", this::openCatalogue);
         action(
-                content,
-                "App installation & updates",
+                settings,
+                "Sign out",
                 () ->
-                        startActivity(
-                                new android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(
-                                                in.gokulsweets.mobile.core.BuildConfig
-                                                        .APP_CATALOGUE))));
-        action(content, "Sign out", this::signOut);
-        status = new TextView(this);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText(CREDENTIAL_PROMPT);
-        content.addView(status);
-        rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        content.addView(rows);
+                        new AlertDialog.Builder(this)
+                                .setTitle("Sign out of this device?")
+                                .setMessage("A supervisor must approve this device again.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Sign out", (dialog, which) -> signOut())
+                                .show());
 
         credential.addTextChangedListener(
                 new TextWatcher() {
@@ -175,31 +189,30 @@ public final class MainActivity extends Activity {
                     public void afterTextChanged(Editable text) {
                         resetQueue();
                         attempts.clear();
-                        if (!text.toString().trim().equals(vault.read())) {
-                            String previous = vault.read();
-                            vault.clear();
-                            getSystemService(NotificationManager.class).cancelAll();
-                            if (!previous.isEmpty())
-                                worker.execute(
-                                        () -> {
-                                            try {
-                                                PrivateApi.request(
-                                                        "staff/session",
-                                                        "DELETE",
-                                                        previous,
-                                                        null,
-                                                        null);
-                                            } catch (Exception ignored) {
-                                                /* Portal revocation remains available. */
-                                            }
-                                        });
-                        }
                     }
                 });
 
         scroll.addView(content);
         setContentView(scroll);
         credential.setText(vault.read());
+        renderAccess();
+    }
+
+    private void openCatalogue() {
+        startActivity(
+                new android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        Uri.parse(in.gokulsweets.mobile.core.BuildConfig.APP_CATALOGUE)));
+    }
+
+    private void renderAccess() {
+        boolean signedIn = !vault.read().isEmpty();
+        credential.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        refresh.setText(signedIn ? "Refresh queue" : "Sign in");
+        settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
+        settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
     }
 
     private void loadQueue() {
@@ -261,6 +274,8 @@ public final class MainActivity extends Activity {
                                             rows.removeAllViews();
                                             if (message.contains("expired or lost")) {
                                                 vault.clear();
+                                                settingsOpen = false;
+                                                renderAccess();
                                                 credential.setText("");
                                                 getSystemService(NotificationManager.class)
                                                         .cancelAll();
@@ -271,6 +286,7 @@ public final class MainActivity extends Activity {
                                         boolean signedIn = token.equals(vault.read());
                                         if (!signedIn) {
                                             vault.save(token);
+                                            renderAccess();
                                             registerPush(false);
                                         }
                                         showQueue(queue);
@@ -429,11 +445,12 @@ public final class MainActivity extends Activity {
         if (!vault.read().isEmpty()) registerPush(false);
     }
 
-    private void action(LinearLayout parent, String label, Runnable callback) {
+    private Button action(LinearLayout parent, String label, Runnable callback) {
         Button button = new Button(this);
         button.setText(label);
         button.setOnClickListener(view -> callback.run());
         parent.addView(button);
+        return button;
     }
 
     private void confirmDecline(String order) {
@@ -531,7 +548,7 @@ public final class MainActivity extends Activity {
     }
 
     private void signOut() {
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (token.matches("[A-Za-z0-9_-]{43}"))
             worker.execute(
                     () -> {
@@ -542,7 +559,10 @@ public final class MainActivity extends Activity {
                         }
                     });
         vault.clear();
+        settingsOpen = false;
+        renderAccess();
         credential.setText("");
+        status.setText("Signed out on this device. If offline, ask your supervisor to revoke it.");
         getSystemService(NotificationManager.class).cancelAll();
     }
 

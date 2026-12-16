@@ -20,8 +20,9 @@ const inputClass = "min-h-11 rounded-lg border border-stone-300 bg-white px-3";
 const buttonClass = "min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50";
 const time = new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short"});
 
-export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch}: {
-    path: string; authorization: string; rows: Order[]; canPause: boolean; canDispatch: boolean;
+export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch, canComplete, refreshBoard}: {
+    path: string; authorization: string; rows: Order[]; canPause: boolean;
+    canDispatch: boolean; canComplete: boolean; refreshBoard: (signal: AbortSignal) => Promise<void>;
 }) {
     const endpoint = `${path}/operations`;
     const scope = useRef<AbortController | null>(null);
@@ -33,6 +34,11 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     const [busy, setBusy] = useState(false);
     const [order, setOrder] = useState("");
     const activeBooking = snapshot?.bookings.find(value => value.orderId === Number(order) && value.state !== "RELEASED");
+    const eligibleOrders = rows.filter(row => {
+        const booking = snapshot?.bookings.find(value => value.orderId === row.orderId);
+        if (booking?.state === "COLLECTED") return canComplete;
+        return canDispatch && row.orderStatus === "READY_FOR_DELIVERY";
+    });
 
     const reload = useCallback(async (signal: AbortSignal) => {
         const revision = ++snapshots.current;
@@ -61,7 +67,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         };
     }, [reload]);
 
-    async function update(url: string, body: object) {
+    async function update(url: string, body: object, bookingChange = false) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted || command.current) return false;
         command.current = true;
@@ -78,6 +84,8 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                 return false;
             }
             await reload(signal);
+            if (signal.aborted) return false;
+            if (bookingChange) await refreshBoard(signal).catch(() => undefined);
             if (signal.aborted) return false;
             setMessage("Dispatch record updated.");
             return true;
@@ -98,16 +106,19 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     function submitBooking(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const orderId = Number(order);
-        if (!rows.some(row => row.orderId === orderId && row.orderStatus === "READY_FOR_DELIVERY")) return;
+        if (!eligibleOrders.some(row => row.orderId === orderId)) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         if (!bookingDraft.current || bookingDraft.current.order !== orderId) {
             bookingDraft.current = {order: orderId, key: crypto.randomUUID()};
         }
         const key = activeBooking?.key ?? bookingDraft.current.key;
-        const reference = String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
-        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state: data.get("state"), reason: data.get("reason")})
-            .then(saved => { if (saved) { bookingDraft.current = null; form.reset(); } });
+        const state = data.get("state");
+        const reference = state === "COLLECTED" || state === "DELIVERED"
+            ? activeBooking?.reference
+            : String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
+        void update(`${endpoint}/orders/${orderId}/partner`, {key, reference, state, reason: data.get("reason")}, true)
+            .then(saved => { if (saved) { bookingDraft.current = null; form.reset(); setOrder(""); } });
     }
 
     return <section className="space-y-4 rounded-2xl border border-stone-200 bg-[#fffaf5] p-4 sm:p-5" aria-label="Delivery exceptions">
@@ -136,20 +147,28 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     <p>{value.orderNumber} · {value.owner || "Branch owner needed"}</p>
                     <p className="text-stone-700">Since {time.format(new Date(value.since))} IST</p>
                 </li>)}</ul> : <p className="text-sm text-stone-700">No unresolved delivery exceptions.</p>}
-            {canDispatch && rows.some(row => row.orderStatus === "READY_FOR_DELIVERY") && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
+            {eligibleOrders.length > 0 && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
                 <h3 className="font-semibold">Partner fallback</h3>
                 <p className="text-sm text-stone-700">Record the booking from the partner. If the outcome is unclear, verify it before arranging another pickup.</p>
                 <div className="flex flex-wrap gap-2">
                     <select required value={order} onChange={event => setOrder(event.target.value)} aria-label="Partner booking order" className={inputClass}>
-                        <option value="">Choose a ready delivery</option>
-                        {rows.filter(row => row.orderStatus === "READY_FOR_DELIVERY").map(row => <option key={row.orderId} value={row.orderId}>{row.orderNumber}</option>)}
+                        <option value="">Choose a delivery</option>
+                        {eligibleOrders.map(row => <option key={row.orderId} value={row.orderId}>{row.orderNumber}</option>)}
                     </select>
-                    <select name="state" aria-label="Partner booking status" className={inputClass}>
-                        <option value="UNCERTAIN">Booking unconfirmed</option><option value="CONFIRMED">Partner confirmed</option>
-                        {activeBooking && <option value="RELEASED">Partner release verified</option>}
+                    <select key={`${order}:${activeBooking?.state}`} name="state" aria-label="Partner booking status" className={inputClass}>
+                        {activeBooking?.state === "COLLECTED" ? <option value="DELIVERED">Verify partner delivery</option> :
+                            activeBooking?.state === "CONFIRMED" ? <>
+                                <option value="COLLECTED">Verify partner pickup</option>
+                                <option value="RELEASED">Partner release verified</option>
+                            </> : <>
+                                <option value="UNCERTAIN">Booking unconfirmed</option>
+                                <option value="CONFIRMED">Partner confirmed</option>
+                                {activeBooking && <option value="RELEASED">Partner release verified</option>}
+                            </>}
                     </select>
-                    <input name="reference" aria-label="Partner reference" placeholder={activeBooking?.reference ?? "Partner reference"} maxLength={100} className={inputClass} />
-                    <input required name="reason" aria-label="Partner update reason" placeholder="What did the partner confirm?" maxLength={240} className={inputClass} />
+                    {activeBooking?.state !== "COLLECTED" && activeBooking?.state !== "CONFIRMED" &&
+                        <input key={order} name="reference" aria-label="Partner reference" placeholder={activeBooking?.reference ?? "Partner reference"} maxLength={100} className={inputClass} />}
+                    <input key={order} required name="reason" aria-label="Partner update reason" placeholder="Describe what you verified" maxLength={240} className={inputClass} />
                     <button disabled={busy || !order} className={buttonClass}>Record partner update</button>
                 </div>
                 {activeBooking && <p role="status" className="text-sm text-stone-800">Current record {activeBooking.state.toLowerCase()} {activeBooking.reference ?? ""}</p>}

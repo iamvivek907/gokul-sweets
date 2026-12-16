@@ -305,6 +305,9 @@ FOR UPDATE
             if (orders.isEmpty())
                 throw new IllegalStateException("Order is not ready for rider assignment.");
             long windowId = orders.getFirst();
+            if (hasActivePartnerBooking(orderId))
+                throw new IllegalStateException(
+                        "Release the partner booking before assigning a rider.");
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
@@ -423,14 +426,9 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
                         DeliveryDispatchPilotService.class, "requireAssignment(long,UUID)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
-            if (Boolean.TRUE.equals(
-                    jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback WHERE order_id=?"
-                                    + " AND state='UNCERTAIN')",
-                            Boolean.class,
-                            orderId))) {
+            if (hasActivePartnerBooking(orderId)) {
                 throw new IllegalStateException(
-                        "Verify the partner booking before transferring custody.");
+                        "Use the partner fallback record to verify pickup.");
             }
             var rider =
                     jdbc.queryForList(
@@ -520,6 +518,9 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                         DeliveryDispatchPilotService.class,
                         "requireSupervisorDeliveryOverride(long)");
         try {
+            if (hasActivePartnerBooking(orderId))
+                throw new IllegalStateException(
+                        "Use the partner fallback record to verify delivery.");
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
@@ -567,6 +568,13 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
                         DeliveryDispatchPilotService.class, "recordTransition(long,String)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
+            if ("DELIVERED".equals(state)
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback WHERE"
+                                            + " order_id=? AND state='DELIVERED')",
+                                    Boolean.class,
+                                    orderId))) return;
             lockTripForCompletion(orderId);
             jdbc.update(
                     "UPDATE delivery_pilot_assignments SET state = ?, updated_at ="
@@ -606,6 +614,26 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
                     "recordTransition(long,String)");
+        }
+    }
+
+    /** Checks whether a partner booking still owns or is awaiting custody of the order. */
+    private boolean hasActivePartnerBooking(long orderId) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class, "hasActivePartnerBooking(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback
+WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
+""",
+                            Boolean.class,
+                            orderId));
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryDispatchPilotService.class, "hasActivePartnerBooking(long)");
         }
     }
 

@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
@@ -24,6 +25,8 @@ public class DeliveryOperations {
     private final JdbcTemplate jdbc;
     private final StaffAuthorizationService staff;
     private final EnhancementProperties flags;
+    private final CustomerNotificationInbox notifications;
+    private final DeliveryCompletionEffects deliveryCompletion;
 
     /** A support case with its operational owner and the time ageing started. */
     public record Case(
@@ -72,6 +75,7 @@ WITH branch_orders AS (
     FROM branch_orders o LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
     WHERE o.order_status='READY_FOR_DELIVERY'
       AND NOT EXISTS (SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state='ASSIGNED')
+      AND NOT EXISTS (SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state='CONFIRMED')
     UNION ALL
     SELECT o.id,o.order_number,'CUSTODY',s.duty_lead_id,e.occurred_at AT TIME ZONE 'UTC'
     FROM branch_orders o LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
@@ -190,8 +194,9 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
 
     /**
      * Reconciles a booking under the order lock. Each new booking claims its key for the lifetime
-     * of the order, so a delayed retry cannot bring back a superseded courier. A collected order
-     * retains its custodian.
+     * of the order. Verified pickup and delivery advance the order and audit the partner without
+     * attributing custody to a roster rider. Pickup requires a confirmed booking, and completion
+     * requires the same booking to hold custody and the delivery window to have opened.
      */
     @Transactional
     public Booking recordBooking(long branch, long order, BookingCommand input) {
@@ -199,15 +204,23 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
                 MethodTiming.start(
                         DeliveryOperations.class, "recordBooking(long,long,BookingCommand)");
         try {
-            authorize(branch, PermissionName.ORDER_DISPATCH_DELIVERY);
+            String state = input.state();
+            boolean collected = "COLLECTED".equals(state);
+            boolean delivered = "DELIVERED".equals(state);
+            authorize(
+                    branch,
+                    delivered
+                            ? PermissionName.ORDER_CONFIRM_DELIVERY
+                            : PermissionName.ORDER_DISPATCH_DELIVERY);
+            if (delivered) staff.requirePermission(PermissionName.BRANCH_MANAGE);
             String reason = reason(input.reason());
             String reference = input.reference() == null ? null : input.reference().trim();
             if (reference != null && reference.isEmpty()) reference = null;
-            String state = input.state();
             if (input.key() == null
                     || state == null
-                    || !List.of("UNCERTAIN", "CONFIRMED", "RELEASED").contains(state)
-                    || ("CONFIRMED".equals(state) && reference == null)
+                    || !List.of("UNCERTAIN", "CONFIRMED", "RELEASED", "COLLECTED", "DELIVERED")
+                            .contains(state)
+                    || (("CONFIRMED".equals(state) || collected || delivered) && reference == null)
                     || (reference != null && reference.length() > 100)) {
                 throw new IllegalArgumentException(
                         "Enter a valid booking state and partner reference.");
@@ -239,20 +252,45 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
                             """
 SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE s.order_id=? AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS') AND (s.active OR t.pending_revision))
+OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN ('ASSIGNED','DISPATCHED'))
 """,
                             Boolean.class,
+                            order,
                             order))) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
-                        "Resolve the grouped trip before recording a partner booking.");
+                        "Resolve the rider assignment before recording a partner booking.");
             }
-            if (!"READY_FOR_DELIVERY".equals(orders.getFirst())) {
+            String expectedStatus = delivered ? "OUT_FOR_DELIVERY" : "READY_FOR_DELIVERY";
+            if (!expectedStatus.equals(orders.getFirst())) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Resolve custody before changing the partner booking.");
             }
             var previous = known.isEmpty() ? null : known.getFirst();
-            if (previous != null) {
+            if (collected || delivered) {
+                String expectedBooking = collected ? "CONFIRMED" : "COLLECTED";
+                if (previous == null
+                        || !expectedBooking.equals(previous.state())
+                        || !previous.key().equals(next.key())
+                        || !previous.reference().equals(reference)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Verify custody against the current partner reference.");
+                }
+                if (delivered
+                        && !Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        """
+SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
+""",
+                                        Boolean.class,
+                                        order))) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Delivery window has not started.");
+                }
+            } else if (previous != null) {
                 if (!"RELEASED".equals(previous.state())
                         && (!previous.key().equals(next.key())
                                 || ("CONFIRMED".equals(previous.state())
@@ -304,6 +342,22 @@ ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=e
                         HttpStatus.CONFLICT, "That partner booking is already recorded.");
             }
             audit(branch, order, actor, "PARTNER_" + state, reason);
+            if (collected || delivered) {
+                jdbc.update(
+                        "UPDATE orders SET order_status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        collected ? "OUT_FOR_DELIVERY" : "DELIVERED",
+                        order);
+                if (collected) {
+                    notifications.orderReady(order);
+                } else {
+                    String orderNumber =
+                            jdbc.queryForObject(
+                                    "SELECT order_number FROM orders WHERE id=?",
+                                    String.class,
+                                    order);
+                    deliveryCompletion.finish(order, orderNumber, "STAFF:" + actor);
+                }
+            }
             return next;
         } finally {
             MethodTiming.finish(
