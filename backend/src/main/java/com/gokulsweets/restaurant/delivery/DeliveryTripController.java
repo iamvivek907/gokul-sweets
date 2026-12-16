@@ -91,7 +91,8 @@ public class DeliveryTripController {
             @RequestBody(required = false) DeliveryTrips.PickupManifest manifest) {
         final long started =
                 MethodTiming.start(
-                        DeliveryTripController.class, "dispatch(long,UUID,PickupManifest)");
+                        DeliveryTripController.class,
+                        "dispatch(long,UUID,DeliveryTrips.PickupManifest)");
         try {
             var stops =
                     trips.lockForDispatch(
@@ -107,7 +108,9 @@ public class DeliveryTripController {
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTripController.class, "dispatch(long,UUID,PickupManifest)");
+                    started,
+                    DeliveryTripController.class,
+                    "dispatch(long,UUID,DeliveryTrips.PickupManifest)");
         }
     }
 
