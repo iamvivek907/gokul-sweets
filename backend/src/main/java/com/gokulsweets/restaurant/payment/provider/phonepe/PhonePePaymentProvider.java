@@ -3,6 +3,7 @@ package com.gokulsweets.restaurant.payment.provider.phonepe;
 import com.gokulsweets.restaurant.config.EnvironmentIsolationGuard;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.entity.Order;
+import com.gokulsweets.restaurant.order.enums.FulfillmentType;
 import com.gokulsweets.restaurant.payment.entity.Payment;
 import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
 import com.gokulsweets.restaurant.payment.enums.PaymentStatus;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Component;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 
 /** Backend phone pe payment provider contract and implementation. */
 @Component
@@ -74,8 +76,26 @@ public class PhonePePaymentProvider implements PaymentProvider {
              * https://dev.gokulsweets.in/checkout/payment/GKS-20260923-490EAC17BE04497A
              */
             String redirectUrl = buildRedirectUrl(order.getOrderNumber());
-            PhonePeClient.CreatePaymentResponse created =
-                    client.createPayment(merchantOrderId, payment.getAmount(), redirectUrl);
+            PhonePeClient.CreatePaymentResponse created;
+            if (order.getFulfillmentType() == FulfillmentType.DELIVERY) {
+                var reservationDeadline = order.getReservationExpiresAt();
+                var paymentDeadline = payment.getExpiresAt();
+                if (reservationDeadline == null || paymentDeadline == null) {
+                    throw new PhonePeClient.CheckoutDeadlineException();
+                }
+                var deadline =
+                        reservationDeadline.isBefore(paymentDeadline)
+                                ? reservationDeadline
+                                : paymentDeadline;
+                created =
+                        client.createPayment(
+                                merchantOrderId,
+                                payment.getAmount(),
+                                redirectUrl,
+                                deadline.atZone(ZoneId.of("Asia/Kolkata")).toInstant());
+            } else {
+                created = client.createPayment(merchantOrderId, payment.getAmount(), redirectUrl);
+            }
             if (created.orderId() == null || created.orderId().isBlank()) {
                 throw new IllegalStateException(
                         created.message() == null || created.message().isBlank()

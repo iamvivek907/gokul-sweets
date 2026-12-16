@@ -164,6 +164,8 @@ public class NativePushTransport {
                         "android(String,String,String,String,String,long)");
         try {
             var access = google();
+            long ttl = expiresAt - Instant.now().getEpochSecond();
+            if (ttl <= 0) return Result.RETRY;
             var payload =
                     Map.of(
                             "message",
@@ -171,12 +173,7 @@ public class NativePushTransport {
                                     "token",
                                     token,
                                     "android",
-                                    Map.of(
-                                            "priority",
-                                            "HIGH",
-                                            "ttl",
-                                            Math.max(0, expiresAt - Instant.now().getEpochSecond())
-                                                    + "s"),
+                                    Map.of("priority", "HIGH", "ttl", ttl + "s"),
                                     "data",
                                     Map.of(
                                             "id",

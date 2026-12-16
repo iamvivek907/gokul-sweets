@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -32,6 +33,9 @@ public class DeliveryTripController {
 
     /** Own trip response object for native clients. */
     public record NativeTrips(List<DeliveryTrips.TripView> trips) {}
+
+    /** Rider trips and server time for an offer countdown independent of the phone clock. */
+    public record RiderTrips(List<DeliveryTrips.TripView> trips, long serverTimeMillis) {}
 
     /** Returns an optimized preview for the authorized branch. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/preview")
@@ -95,13 +99,13 @@ public class DeliveryTripController {
 
     /** Provides only the caller’s trip offers and active stop sequence. */
     @GetMapping("/api/mobile/v1/rider/trips")
-    public ResponseEntity<NativeTrips> rider(
+    public ResponseEntity<RiderTrips> rider(
             @RequestHeader(value = "Authorization", required = false) String bearer) {
         final long started = MethodTiming.start(DeliveryTripController.class, "rider(String)");
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(new NativeTrips(trips.riderTrips(bearer)));
+                    .body(new RiderTrips(trips.riderTrips(bearer), Instant.now().toEpochMilli()));
         } finally {
             MethodTiming.finish(started, DeliveryTripController.class, "rider(String)");
         }

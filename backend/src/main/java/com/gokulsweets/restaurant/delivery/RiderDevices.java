@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -34,7 +35,12 @@ public class RiderDevices {
 
     /** Minimal state visible on the authenticated rider app. */
     public record Workspace(
-            long riderId, long branchId, String name, String shift, List<Job> jobs) {}
+            long riderId,
+            long branchId,
+            String name,
+            String shift,
+            List<Job> jobs,
+            String locationStatus) {}
 
     /** Assignment reference scoped to the authenticated rider. */
     public record Job(String orderNumber, String state) {}
@@ -47,7 +53,8 @@ public class RiderDevices {
     public record Enrollment(String token) {}
 
     /** Validated identity used to scope all rider operations. */
-    private record Identity(long id, long branchId, String name, String presence) {}
+    private record Identity(
+            long id, long branchId, String name, String presence, String locationStatus) {}
 
     private static final String PRESENCE =
             """
@@ -167,7 +174,12 @@ ORDER BY a.assigned_at LIMIT 50
                             rider.id(),
                             rider.branchId());
             return new Workspace(
-                    rider.id(), rider.branchId(), rider.name(), rider.presence(), jobs);
+                    rider.id(),
+                    rider.branchId(),
+                    rider.name(),
+                    rider.presence(),
+                    jobs,
+                    rider.locationStatus());
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "workspace(String)");
         }
@@ -185,7 +197,11 @@ ORDER BY a.assigned_at LIMIT 50
                     Long.class,
                     rider.id());
             rider = identity(bearer);
-            if ("HEARTBEAT".equals(command)) {
+            // Retrying Start after a lost response should restore presence without resetting GPS.
+            if ("HEARTBEAT".equals(command)
+                    || ("ACTIVE".equals(command)
+                            && ("ACTIVE".equals(rider.presence())
+                                    || "STALE".equals(rider.presence())))) {
                 jdbc.update(
                         "UPDATE rider_devices SET last_seen=clock_timestamp() WHERE rider_id=? AND"
                                 + " shift='ACTIVE'",
@@ -198,9 +214,10 @@ ORDER BY a.assigned_at LIMIT 50
             jdbc.update(
                     "UPDATE rider_devices SET"
                         + " shift=?,shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
-                        + " WHERE rider_id=?",
+                        + " WHERE rider_id=? AND shift<>?",
                     command,
-                    rider.id());
+                    rider.id(),
+                    command);
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "shift(String,String)");
         }
@@ -218,7 +235,11 @@ ORDER BY a.assigned_at LIMIT 50
                             "SELECT r.id,r.branch_id,r.display_name,"
                                     + PRESENCE
                                     + """
-AS presence FROM rider_devices d JOIN delivery_pilot_riders r ON r.id=d.rider_id
+AS presence,
+CASE WHEN d.shift<>'ACTIVE' THEN 'OFF_SHIFT'
+     WHEN d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL THEN 'FRESH'
+     ELSE 'STALE' END AS location_status
+FROM rider_devices d JOIN delivery_pilot_riders r ON r.id=d.rider_id
 JOIN branches b ON b.id=r.branch_id
 WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
 """,
@@ -227,7 +248,8 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
                                             rs.getLong(1),
                                             rs.getLong(2),
                                             rs.getString(3),
-                                            rs.getString(4)),
+                                            rs.getString(4),
+                                            rs.getString(5)),
                             hash(bearer.substring(7)))
                     .stream()
                     .findFirst()
@@ -339,7 +361,26 @@ WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_a
         }
     }
 
-    /** Records current foreground rider location only while authorized and on an active shift. */
+    /**
+     * Discards coordinates once they have been unusable for several minutes. Shift changes and
+     * revocation clear samples immediately. The update predicate preserves any newer concurrent
+     * fix.
+     */
+    @Scheduled(fixedDelayString = "${gokul.rider-devices.location-prune-ms:60000}")
+    public void pruneStaleLocation() {
+        final long started = MethodTiming.start(RiderDevices.class, "pruneStaleLocation()");
+        try {
+            jdbc.update(
+                    """
+UPDATE rider_devices SET latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
+WHERE location_at<=clock_timestamp()-interval '10 minutes'
+""");
+        } finally {
+            MethodTiming.finish(started, RiderDevices.class, "pruneStaleLocation()");
+        }
+    }
+
+    /** Records the most recent accurate sample from an authorized on-duty rider. */
     @Transactional
     public void location(
             String bearer,

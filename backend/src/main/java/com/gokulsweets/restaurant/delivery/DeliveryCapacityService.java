@@ -3,6 +3,9 @@ package com.gokulsweets.restaurant.delivery;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
+import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
+import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -18,7 +21,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.sql.Date;
 import java.sql.Time;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Collections;
 import java.util.List;
@@ -27,6 +32,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class DeliveryCapacityService {
+
+    /** Time allowed to reach the payment page after reserving a PhonePe delivery window. */
+    private static final Duration PHONEPE_CHECKOUT_HANDOFF = Duration.ofMinutes(1);
 
     private final EnhancementProperties flags;
 
@@ -39,6 +47,9 @@ public class DeliveryCapacityService {
     private final DeliveryStockCheck stock;
 
     private final DeliveryBoundaryService boundaries;
+
+    private final PaymentRoutingService paymentRouting;
+    private final PhonePeProperties phonePe;
 
     /**
      * Returns whether the configured prerequisites for this feature are enabled.
@@ -213,10 +224,21 @@ RETURNING id, reserved_count
                                             || item.productId() == null
                                             || item.productId() <= 0))
                 return unavailable("Review the items in your cart.");
-            LocalDate today = LocalDate.now(inventoryClock);
-            if (request.serviceDate().isBefore(today)
+            LocalDateTime businessNow = LocalDateTime.now(inventoryClock);
+            LocalDate today = businessNow.toLocalDate();
+            if (request.serviceDate() == null
+                    || request.serviceDate().isBefore(today)
                     || request.serviceDate().isAfter(today.plusDays(30)))
                 return unavailable("Choose a date within the next 30 IST business days.");
+            // The payment page opens in a separate request after reservation. Leave time for
+            // that handoff above the provider minimum. The hold rechecks this under the lock.
+            boolean phonePeActive = paymentRouting.activeProvider() == PaymentProviderType.PHONEPE;
+            LocalDateTime firstPayableStart =
+                    phonePeActive
+                            ? businessNow
+                                    .plusSeconds(phonePe.minimumCheckoutSeconds())
+                                    .plus(PHONEPE_CHECKOUT_HANDOFF)
+                            : businessNow.plusNanos(1);
             boolean future = request.serviceDate().isAfter(today);
             if (future && !flags.isPlannedDeliveryProduction())
                 return unavailable(
@@ -306,9 +328,9 @@ ORDER BY w.starts_at
                             .stream()
                             .filter(
                                     window ->
-                                            request.serviceDate().isAfter(today)
-                                                    || window.startsAt()
-                                                            .isAfter(LocalTime.now(inventoryClock)))
+                                            !window.serviceDate()
+                                                    .atTime(window.startsAt())
+                                                    .isBefore(firstPayableStart))
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()
@@ -340,8 +362,8 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                     ? "No rider window can support the approved production and"
                                           + " delivery capacity for this cart. Choose another date"
                                           + " or pickup."
-                                    : "No delivery windows are currently configured with rider"
-                                            + " capacity."
+                                    : "No delivery windows are available for checkout. Choose a"
+                                            + " later date or pickup."
                             : "Windows are provisional; product inventory and rider capacity are"
                                     + " not reserved. Delivery checkout is not open yet.");
         } finally {

@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+import UIKit
 import UserNotifications
 
 /// Own assignments and active shift controls for an approved rider device.
@@ -11,6 +12,7 @@ struct RiderWorkspaceView: View {
         let name: String
         let branchId: Int64
         let shift: String
+        let locationStatus: String?
         let jobs: [Job]
     }
 
@@ -20,7 +22,23 @@ struct RiderWorkspaceView: View {
         var id: String { orderNumber }
     }
 
-    private struct TripList: Decodable { let trips: [Trip] }
+    private struct TripList: Decodable {
+        let trips: [Trip]
+        let serverTimeMillis: Int64?
+    }
+
+    private struct TripClock {
+        let serverTimeMillis: Int64
+        let receivedAt = ContinuousClock().now
+
+        func secondsRemaining(until deadline: Int64) -> Int64 {
+            let elapsed = receivedAt.duration(to: ContinuousClock().now)
+            let millis = elapsed.components.seconds * 1_000
+                + elapsed.components.attoseconds / 1_000_000_000_000_000
+            let remaining = max(0, deadline * 1_000 - serverTimeMillis - millis)
+            return (remaining + 999) / 1_000
+        }
+    }
     private struct Trip: Decodable, Identifiable {
         let id: String
         let state: String
@@ -55,6 +73,8 @@ struct RiderWorkspaceView: View {
     @State private var updateAvailable = false
     @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
+    @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
+    @State private var tripClock: TripClock?
 
     var body: some View {
         NavigationStack {
@@ -67,6 +87,7 @@ struct RiderWorkspaceView: View {
                             .onChange(of: token) { value in
                                 if value != DeviceAccess.read() {
                                     let old = DeviceAccess.read()
+                                    if !old.isEmpty { pendingShiftStop = "" }
                                     DeviceAccess.clear(); workspace = nil; trips = []; activeShift = false
                                     position.stop()
                                     if !old.isEmpty { Task { _ = try? await DeviceAPI.request("rider/session", method: "DELETE", token: old) } }
@@ -83,6 +104,10 @@ struct RiderWorkspaceView: View {
                     if let workspace {
                         Section("\(workspace.name) · Branch \(workspace.branchId)") {
                             Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
+                            Text(activeShift && !pendingShiftStop.isEmpty
+                                 ? "Location stopped on this phone. The shift change will sync when connected."
+                                 : position.health(workspace.locationStatus, onDuty: activeShift))
+                                .foregroundStyle(.secondary)
                             Button("Enable location for matching") { position.enable() }
                             Button("Enable delivery alerts") { Task { status=await push.enable() } }
                             Text(push.health).font(.footnote).foregroundStyle(.secondary)
@@ -93,7 +118,7 @@ struct RiderWorkspaceView: View {
                         ForEach(trips) { trip in
                             Section {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("\(trip.stops.count) stops · \(trip.state.replacingOccurrences(of: "_", with: " ").capitalized)")
+                                    Text("\(tripHeading(trip)) · \(trip.stops.count) stops")
                                         .font(.title2.bold()).foregroundStyle(accent)
                                     Text(String(format: "%.1f km · Pickup %@", Double(trip.metres)/1000, ist(trip.departure)))
                                         .foregroundStyle(.secondary)
@@ -108,6 +133,9 @@ struct RiderWorkspaceView: View {
                                             Text(stop.address).foregroundStyle(.secondary)
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized) · ETA \(ist(stop.eta))").font(.footnote)
                                             if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
+                                                if let url = directionsURL(stop.address) {
+                                                    Link("Directions", destination: url)
+                                                }
                                                 Button("Confirm delivered") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
                                             }
                                         }
@@ -115,10 +143,16 @@ struct RiderWorkspaceView: View {
                                 }
                                 if trip.state == "OFFERED" {
                                     if trip.revisionOf != nil {Text("Revised offer — review stops and payout. Declining keeps your accepted trip.").font(.headline)}
-                                    TimelineView(.periodic(from: .now, by: 1)) { context in Text("Respond within \(max(0,trip.expiresAt-Int64(context.date.timeIntervalSince1970))) seconds").font(.footnote) }
-                                    Button("Accept trip") { Task { await tripAction("rider/trips/\(trip.id)/decision",body:["accept":"true"]) } }
-                                        .buttonStyle(.borderedProminent).disabled(busy)
-                                    Button("Decline trip",role:.destructive) { Task { await tripAction("rider/trips/\(trip.id)/decision",body:["accept":"false"]) } }.disabled(busy)
+                                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                        let remaining = tripClock?.secondsRemaining(until: trip.expiresAt)
+                                        let deadline = remaining.map { $0 == 0 ? "Offer expired" : "Respond within \($0) seconds" }
+                                        Text(deadline ?? "Respond before the offer closes")
+                                            .font(.footnote).monospacedDigit()
+                                        Button("Accept trip") { Task { await decide(trip, accept: true) } }
+                                            .buttonStyle(.borderedProminent).disabled(busy || remaining == 0)
+                                        Button("Decline trip", role: .destructive) { Task { await decide(trip, accept: false) } }
+                                            .buttonStyle(.borderless).disabled(busy || remaining == 0)
+                                    }
                                 }
                             }
                         }
@@ -147,6 +181,9 @@ struct RiderWorkspaceView: View {
             }
             Button("Cancel",role:.cancel){confirm=nil;deliveryCode=""}
         } message: {Text("Ask for the customer's private code only after all items have been handed over.")}
+        .onChange(of: push.openedOffer) { _ in
+            if phase == .active && !DeviceAccess.read().isEmpty { Task { await refresh() } }
+        }
         .task(id: phase) {
             guard phase == .active else { revision += 1; workspace = nil; trips = []; return }
             while !Task.isCancelled {
@@ -163,9 +200,18 @@ struct RiderWorkspaceView: View {
         let requestRevision = revision
         defer { busy = false }
         do {
-            if let command {
-                if command == "PAUSED" || command == "OFF_DUTY" {position.stop()}
-                _ = try await DeviceAPI.request("rider/shift", method: "POST", token: entered, body: ["state": command])
+            if command == "PAUSED" || command == "OFF_DUTY" {
+                guard let command, entered == DeviceAccess.read() else { return }
+                pendingShiftStop = command
+                position.stop()
+            }
+            let replayStop = !pendingShiftStop.isEmpty && entered == DeviceAccess.read()
+                && (command == nil || command == "HEARTBEAT")
+            if let shiftCommand = replayStop ? pendingShiftStop : command {
+                _ = try await DeviceAPI.request("rider/shift", method: "POST", token: entered, body: ["state": shiftCommand])
+                guard !Task.isCancelled, revision == requestRevision,
+                      token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
+                if shiftCommand != "HEARTBEAT" { pendingShiftStop = "" }
             }
             let data = try await DeviceAPI.request("rider/workspace", token: entered)
             let result = try JSONDecoder().decode(Workspace.self, from: data)
@@ -174,15 +220,22 @@ struct RiderWorkspaceView: View {
             if entered != DeviceAccess.read() { DeviceAccess.save(entered) }
             workspace = result
             if Date().timeIntervalSince(lastPushSync)>60 {lastPushSync=Date();Task{await push.sync()}}
-            activeShift = result.shift == "ACTIVE"
-            if activeShift {
+            activeShift = result.shift == "ACTIVE" || result.shift == "STALE"
+            if activeShift && pendingShiftStop.isEmpty {
                 position.start(token:entered)
             } else { position.stop() }
             if let tripData=try? await DeviceAPI.request("rider/trips",token:entered),
                let live=try? JSONDecoder().decode(TripList.self,from:tripData),
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
-                trips=live.trips
-            } else {trips=[]}
+                tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
+                trips = live.trips
+            } else {
+                guard !Task.isCancelled, phase == .active, revision == requestRevision,
+                      entered == DeviceAccess.read() else { return }
+                trips = []
+                status = "Trip list unavailable. Refresh to check your assignments."
+                return
+            }
             status = "Device approved"
             if Date().timeIntervalSince(lastUpdateCheck)>300 {lastUpdateCheck=Date();updateAvailable = await DeviceAPI.updateAvailable() }
         } catch {
@@ -191,6 +244,7 @@ struct RiderWorkspaceView: View {
             workspace = nil
             trips = []
             if let failure = error as? DeviceAPI.Failure, [401,403].contains(failure.status) {
+                pendingShiftStop = ""
                 DeviceAccess.clear()
                 token = ""
                 activeShift = false
@@ -200,6 +254,28 @@ struct RiderWorkspaceView: View {
                 status = "Could not confirm your shift. Reconnect and refresh before taking a job."
             }
         }
+    }
+
+    private func tripHeading(_ trip: Trip) -> String {
+        switch trip.state {
+        case "IN_PROGRESS": return "Current trip"
+        case "ACCEPTED": return "Upcoming pickup"
+        case "OFFERED": return trip.revisionOf == nil ? "New offer" : "Revised offer"
+        default: return trip.state.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    private func directionsURL(_ address: String) -> URL? {
+        guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var url = URLComponents()
+        url.scheme = "https"
+        url.host = "maps.apple.com"
+        url.queryItems = [URLQueryItem(name: "daddr", value: address)]
+        return url.url
+    }
+
+    private func decide(_ trip: Trip, accept: Bool) async {
+        await tripAction("rider/trips/\(trip.id)/decision", body: ["accept": accept ? "true" : "false"])
     }
 
     private func ist(_ seconds:Int64)->String {
@@ -221,6 +297,7 @@ struct RiderWorkspaceView: View {
     private func signOut() {
         let old = DeviceAccess.read()
         revision += 1
+        pendingShiftStop = ""
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast
@@ -241,18 +318,38 @@ struct RiderWorkspaceView: View {
 @MainActor
 private final class RiderPosition:NSObject,ObservableObject,CLLocationManagerDelegate {
     private let manager=CLLocationManager()
+    @Published private var authorization: CLAuthorizationStatus = .notDetermined
     private var token:String?
     private var lastSent=Date.distantPast
     private var sending=false
     override init(){
         super.init()
         manager.delegate=self
+        authorization = manager.authorizationStatus
         manager.desiredAccuracy=kCLLocationAccuracyHundredMeters
         manager.distanceFilter=kCLDistanceFilterNone
         manager.pausesLocationUpdatesAutomatically=false
         manager.showsBackgroundLocationIndicator=true
     }
-    func enable(){manager.requestWhenInUseAuthorization()}
+    func enable() {
+        if authorization == .denied || authorization == .restricted {
+            if let settings = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(settings)
+            }
+        } else {
+            manager.requestWhenInUseAuthorization()
+        }
+    }
+
+    func health(_ serverStatus: String?, onDuty: Bool) -> String {
+        guard onDuty else {
+            return serverStatus == "STALE" ? "Shift connection is stale. Refresh to confirm." : "Location sharing is paused while off shift."
+        }
+        guard authorization == .authorizedWhenInUse || authorization == .authorizedAlways else {
+            return "Allow location in Settings to receive trips."
+        }
+        return serverStatus == "FRESH" ? "Location current" : "Waiting for a fresh GPS fix. Move outside if needed."
+    }
     func start(token:String){
         guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways else{return}
         guard self.token != token else{return}
@@ -267,6 +364,7 @@ private final class RiderPosition:NSObject,ObservableObject,CLLocationManagerDel
         manager.allowsBackgroundLocationUpdates=false
     }
     func locationManagerDidChangeAuthorization(_ manager:CLLocationManager){
+        authorization = manager.authorizationStatus
         if manager.authorizationStatus != .authorizedWhenInUse && manager.authorizationStatus != .authorizedAlways {stop()}
     }
     func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]){

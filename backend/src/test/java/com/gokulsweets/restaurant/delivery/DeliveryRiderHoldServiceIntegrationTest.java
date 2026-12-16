@@ -7,6 +7,9 @@ import static org.mockito.Mockito.*;
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
+import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
+import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -38,7 +42,16 @@ class DeliveryRiderHoldServiceIntegrationTest {
         when(stock.check(anyLong(), any(), anyList()))
                 .thenReturn(new DeliveryStockCheck.Check(true, null));
         var boundaries = mock(DeliveryBoundaryService.class);
-        var capacity = new DeliveryCapacityService(flags, zones, jdbc, IST, stock, boundaries);
+        var capacity =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        IST,
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
         var holds = new DeliveryRiderHoldService(flags, capacity, jdbc, IST);
         String random = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
@@ -97,6 +110,61 @@ class DeliveryRiderHoldServiceIntegrationTest {
                         26.85,
                         80.94);
         String fingerprint = "a".repeat(64);
+
+        var phonePe = new PhonePeProperties();
+        phonePe.setRequestTimeoutSeconds(25);
+        var routing = mock(PaymentRoutingService.class);
+        when(routing.activeProvider()).thenReturn(PaymentProviderType.PHONEPE);
+        var windowOpens =
+                window.serviceDate().atTime(window.startsAt()).atZone(IST.getZone()).toInstant();
+        var gatewayMinimum = Duration.ofSeconds(phonePe.minimumCheckoutSeconds());
+        var handoff = Duration.ofMinutes(1);
+        var cutoff = windowOpens.minus(gatewayMinimum).minus(handoff);
+        var atCutoff =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(cutoff, IST.getZone()),
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe);
+        assertThat(atCutoff.quote(request).provisionalWindows()).hasSize(1);
+        var atCutoffHolds =
+                new DeliveryRiderHoldService(
+                        flags, atCutoff, jdbc, Clock.fixed(cutoff, IST.getZone()));
+        String boundaryHold = "boundary-" + random;
+        assertThat(atCutoffHolds.hold(boundaryHold, fingerprint, request, window.id())).isTrue();
+        var paymentStartedAt = cutoff.plus(handoff);
+        assertThat(Duration.between(paymentStartedAt, windowOpens)).isEqualTo(gatewayMinimum);
+        assertThat(atCutoffHolds.release(boundaryHold)).isTrue();
+
+        var tooLate = Clock.fixed(cutoff.plusMillis(1), IST.getZone());
+        var nearStart =
+                new DeliveryCapacityService(
+                        flags, zones, jdbc, tooLate, stock, boundaries, routing, phonePe);
+        assertThat(nearStart.quote(request).provisionalWindows()).isEmpty();
+        var freshHold = new DeliveryRiderHoldService(flags, nearStart, jdbc, tooLate);
+        assertThat(freshHold.hold("unpayable-" + random, fingerprint, request, window.id()))
+                .isFalse();
+        assertThat(reserved(window.id())).isZero();
+
+        // Before the handoff allowance this instant could reserve, but payment one tick later
+        // would be too late. It can now neither advertise nor consume this window.
+        var gatewayOnly = Clock.fixed(windowOpens.minus(gatewayMinimum), IST.getZone());
+        var noHandoff =
+                new DeliveryCapacityService(
+                        flags, zones, jdbc, gatewayOnly, stock, boundaries, routing, phonePe);
+        assertThat(noHandoff.quote(request).provisionalWindows()).isEmpty();
+        assertThat(
+                        new DeliveryRiderHoldService(flags, noHandoff, jdbc, gatewayOnly)
+                                .hold("gateway-only-" + random, fingerprint, request, window.id()))
+                .isFalse();
+        assertThat(reserved(window.id())).isZero();
+
+        when(routing.activeProvider()).thenReturn(PaymentProviderType.RAZORPAY);
+        assertThat(nearStart.quote(request).provisionalWindows()).hasSize(1);
 
         assertThat(holds.hold("one-" + random, fingerprint, request, window.id())).isTrue();
         assertThat(holds.hold("one-" + random, fingerprint, request, window.id())).isTrue();

@@ -914,7 +914,8 @@ t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
 WHERE t.branch_id=? AND (?::bigint IS NULL OR t.rider_id=?) AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
 AND (t.state<>'OFFERED' OR t.offer_expires_at>clock_timestamp())
-ORDER BY t.depart_at,t.id LIMIT 50
+ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
+              WHEN t.state='ACCEPTED' THEN 1 ELSE 2 END,t.depart_at,t.id LIMIT 50
 """,
                     (rs, row) ->
                             new TripView(
@@ -948,6 +949,7 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                             branch),
                                     rs.getObject(11, UUID.class)),
                     branch,
+                    rider,
                     rider,
                     rider);
         } finally {
@@ -1126,9 +1128,6 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? ORDER BY s.order_id
                     Long.class,
                     rider.riderId());
             rider = devices.workspace(bearer);
-            if (accept && !"ACTIVE".equals(rider.shift()))
-                throw new ResponseStatusException(
-                        HttpStatus.CONFLICT, "Start an active shift first.");
             var state =
                     jdbc.queryForList(
                             "SELECT state FROM delivery_trips WHERE id=? AND rider_id=? FOR UPDATE",
@@ -1137,7 +1136,19 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? ORDER BY s.order_id
                             rider.riderId());
             if (state.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             String target = accept ? "ACCEPTED" : "DECLINED";
-            if (target.equals(state.getFirst())) return;
+            // A lost response can be retried after pickup, completion, revision or shift end.
+            // The recorded decision applies only to this rider's trip and performs no writes.
+            if (target.equals(state.getFirst())
+                    || Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_trip_events WHERE"
+                                            + " trip_id=? AND kind=?)",
+                                    Boolean.class,
+                                    trip,
+                                    target))) return;
+            if (accept && !"ACTIVE".equals(rider.shift()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Start an active shift first.");
             if (accept
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(

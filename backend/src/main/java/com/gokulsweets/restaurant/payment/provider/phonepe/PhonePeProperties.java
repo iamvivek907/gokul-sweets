@@ -58,6 +58,17 @@ public class PhonePeProperties {
     @Max(300)
     private int tokenExpirySafetySeconds = 30;
 
+    /** Minimum reservation time for a new hosted payment, including the request timeout. */
+    public long minimumCheckoutSeconds() {
+        final long started =
+                MethodTiming.start(PhonePeProperties.class, "minimumCheckoutSeconds()");
+        try {
+            return (long) PhonePeClient.MIN_EXPIRY_SECONDS + requestTimeoutSeconds;
+        } finally {
+            MethodTiming.finish(started, PhonePeProperties.class, "minimumCheckoutSeconds()");
+        }
+    }
+
     /** Requires api configuration. */
     public void requireApiConfiguration() {
         final long __gokulMethodStartedNanos =
