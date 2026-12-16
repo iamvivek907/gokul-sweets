@@ -85,7 +85,7 @@ class DeliveryAcceptedQuoteServiceTest {
         var accepted =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, 2L, "Customer", "9999999999", "12 Main Road", token);
-        service.accept(accepted, price, legacy());
+        service.accept(accepted, price, legacy(), window);
 
         assertThatThrownBy(
                         () ->
@@ -98,7 +98,8 @@ class DeliveryAcceptedQuoteServiceTest {
                                                 "12 Main Road",
                                                 token),
                                         price,
-                                        legacy()))
+                                        legacy(),
+                                        window))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(
                         () ->
@@ -111,7 +112,8 @@ class DeliveryAcceptedQuoteServiceTest {
                                                 "13 Main Road",
                                                 token),
                                         price,
-                                        legacy()))
+                                        legacy(),
+                                        window))
                 .isInstanceOf(IllegalStateException.class);
         var changedCart =
                 new DeliveryCapacityService.QuoteRequest(
@@ -133,7 +135,8 @@ class DeliveryAcceptedQuoteServiceTest {
                                                 "12 Main Road",
                                                 token),
                                         price,
-                                        legacy()))
+                                        legacy(),
+                                        window))
                 .isInstanceOf(IllegalStateException.class);
         var increased =
                 new OrderCalculationResult(
@@ -142,7 +145,7 @@ class DeliveryAcceptedQuoteServiceTest {
                         BigDecimal.ZERO,
                         BigDecimal.ZERO,
                         new BigDecimal("101.00"));
-        assertThatThrownBy(() -> service.accept(accepted, increased, legacy()))
+        assertThatThrownBy(() -> service.accept(accepted, increased, legacy(), window))
                 .isInstanceOf(IllegalStateException.class);
         var later =
                 new DeliveryAcceptedQuoteService(
@@ -151,7 +154,7 @@ class DeliveryAcceptedQuoteServiceTest {
                         Clock.fixed(Instant.now(now).plusSeconds(301), ZoneOffset.UTC));
         ReflectionTestUtils.setField(
                 later, "signingKey", "delivery-quote-test-signing-key-at-least-32-characters");
-        assertThatThrownBy(() -> later.accept(accepted, price, legacy()))
+        assertThatThrownBy(() -> later.accept(accepted, price, legacy(), window))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -190,7 +193,15 @@ class DeliveryAcceptedQuoteServiceTest {
                                         BigDecimal.ZERO,
                                         BigDecimal.ZERO,
                                         amount),
-                                null,
+                                new DeliveryCapacityService.Window(
+                                        2L,
+                                        1L,
+                                        quote.serviceDate(),
+                                        LocalTime.of(11, 0),
+                                        LocalTime.NOON,
+                                        1,
+                                        0,
+                                        false),
                                 legacy()));
         assertThatThrownBy(() -> service.preview(draft))
                 .isInstanceOf(IllegalStateException.class)
