@@ -173,3 +173,15 @@ checkout claims support explicit recovery after closing the original tab.
 The prefilter now retains orders feasible after a preceding stop rather than requiring individual feasibility, using a bounded prefix search and a bulk query for rider/order eligibility. Receipt of an offer still requires a fresh on-duty GPS fix. Customer ETA is omitted when the last location, route estimate or arrival time is stale. Android's visible-shift foreground service and iOS background location indicator preserve on-duty sampling when navigating in other apps; revocation, paused/off-duty state and missing fresh data must fail closed. Signed-device rehearsals remain mandatory.
 
 Grouped delivery completion uses a private, order-owner handover code with persisted failed-attempt limits; early confirmation before the booked window is rejected. A branch-management supervisor can confirm a delivery exception under the existing authorized order transition, with a trip event and staff actor. No customer code is exposed in rider or staff trip payloads. Guest or unverified customers who cannot obtain an owner-only code use the supervisor exception. The operation remains idempotent after successful delivery.
+
+### Rider GPS regression on Android 8–10
+
+Use an approved DEV rider on API 26–29 and repeat on API 30 or newer.
+
+1. Start a shift, confirm a fresh position, and accept a test trip.
+2. Disable location while the Rider app is in the background. Check that the
+   process and on-duty notification survive and the accepted trip remains visible.
+3. After two minutes without a fresh fix, confirm dispatch shows stale location
+   and the rider cannot receive a new assignment.
+4. Enable location again. Confirm a new accurate fix restores eligibility without
+   reenrollment or a shift restart. Verify the original trip is still available.
