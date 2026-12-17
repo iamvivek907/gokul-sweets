@@ -171,7 +171,7 @@ VALUES (?,?,?,'PARTNER_RETURNED','Parcel returned')
         inbox.orderReady(fixture.id());
         inbox.orderReady(fixture.id());
         assertThat(inbox.page("DEV", subject, null).messages())
-                .extracting(CustomerNotificationInbox.Signal::kind)
+                .extracting(CustomerNotificationInbox.Message::kind)
                 .containsExactly("OUT_FOR_DELIVERY", "OUT_FOR_DELIVERY");
     }
 
