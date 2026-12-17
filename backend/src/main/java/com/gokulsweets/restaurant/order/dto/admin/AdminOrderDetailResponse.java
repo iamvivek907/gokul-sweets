@@ -49,6 +49,7 @@ import java.util.List;
  * @param deliveryAddressLine the delivery address line
  * @param deliveryLocality the delivery locality
  * @param deliveryPostalCode the delivery postal code
+ * @param preparationAuditId the delivery remake attempt for a preparing order
  */
 public record AdminOrderDetailResponse(
         String orderNumber,
@@ -84,4 +85,5 @@ public record AdminOrderDetailResponse(
         LocalTime deliveryEndTime,
         String deliveryAddressLine,
         String deliveryLocality,
-        String deliveryPostalCode) {}
+        String deliveryPostalCode,
+        Long preparationAuditId) {}

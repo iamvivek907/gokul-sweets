@@ -158,6 +158,10 @@ public class AdminPrintJobService {
                         HttpStatus.CONFLICT,
                         "A printed job cannot be retried as the same print job.");
             }
+            if (printJob.getStatus() == PrintJobStatus.SUPERSEDED) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This kitchen preparation has already ended.");
+            }
             if (printJob.getStatus() == PrintJobStatus.CLAIMED) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,

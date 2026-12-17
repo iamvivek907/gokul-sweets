@@ -6,14 +6,16 @@ export type KotPickupType =
 
 export type KotPrintJobPurpose =
     | "INITIAL_KOT"
-    | "REPRINT";
+    | "REPRINT"
+    | "FRESH_PREPARATION";
 
 
 export type KotPrintJobStatus =
     | "QUEUED"
     | "CLAIMED"
     | "PRINTED"
-    | "FAILED";
+    | "FAILED"
+    | "SUPERSEDED";
 
 
 export type KotPrinterStation =

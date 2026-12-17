@@ -245,7 +245,8 @@ public class AdminOrderController {
                             orderNumber,
                             request.status(),
                             request.pickupCode(),
-                            request.handoverExceptionReason()));
+                            request.handoverExceptionReason(),
+                            request.preparationAuditId()));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

@@ -2212,7 +2212,9 @@ export default function AdminOrdersPage() {
                     {
                         status:
                             targetStatus,
-                        handoverExceptionReason
+                        handoverExceptionReason,
+                        preparationAuditId: targetStatus === "READY_FOR_DELIVERY"
+                            ? selectedOrder.preparationAuditId : undefined
                     },
                     authorization
                 );

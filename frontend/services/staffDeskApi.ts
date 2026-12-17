@@ -54,6 +54,7 @@ export type DeskRow = {
     preparationAt: string;
     earlyPreparation: boolean;
     freshPreparation?: boolean;
+    preparationAuditId?: number | null;
     items: DeskItem[];
 };
 export type DeskPlan = {

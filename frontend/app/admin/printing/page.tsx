@@ -116,6 +116,9 @@ function formatStatus(
         case "FAILED":
             return "Failed";
 
+        case "SUPERSEDED":
+            return "Preparation ended";
+
         default:
             return status;
     }

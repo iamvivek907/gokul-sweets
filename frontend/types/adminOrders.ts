@@ -275,6 +275,7 @@ export interface AdminOrderItem {
 
 
 export interface AdminOrderDetail {
+    preparationAuditId?: number | null;
 
     orderNumber: string;
     customerOrderNumber?: number | null;
@@ -342,6 +343,7 @@ export interface AdminOrderDetail {
 export interface AdminOrderStatusUpdateRequest {
     pickupCode?: string;
     handoverExceptionReason?: string;
+    preparationAuditId?: number | null;
 
     status: OrderStatus;
 }

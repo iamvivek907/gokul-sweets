@@ -2,7 +2,8 @@ export type PrintJobStatus =
     | "QUEUED"
     | "CLAIMED"
     | "PRINTED"
-    | "FAILED";
+    | "FAILED"
+    | "SUPERSEDED";
 
 
 export type PrintJobType =
@@ -11,7 +12,8 @@ export type PrintJobType =
 
 export type PrintJobPurpose =
     | "INITIAL_KOT"
-    | "REPRINT";
+    | "REPRINT"
+    | "FRESH_PREPARATION";
 
 
 export type PrinterStation =

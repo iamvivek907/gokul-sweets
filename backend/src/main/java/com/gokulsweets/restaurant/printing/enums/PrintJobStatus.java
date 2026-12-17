@@ -10,5 +10,7 @@ public enum PrintJobStatus {
     /** The printed value. */
     PRINTED,
     /** The failed value. */
-    FAILED
+    FAILED,
+    /** Preparation ended before this ticket could print. */
+    SUPERSEDED
 }

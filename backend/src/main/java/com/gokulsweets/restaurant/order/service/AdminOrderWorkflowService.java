@@ -15,11 +15,14 @@ import com.gokulsweets.restaurant.staff.PermissionName;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Coordinates admin order workflow operations. */
@@ -117,7 +120,7 @@ public class AdminOrderWorkflowService {
                         AdminOrderWorkflowService.class,
                         "transitionStatus(String,OrderStatus,String)");
         try {
-            return transitionStatus(orderNumber, targetStatus, pickupCode, null, null);
+            return transitionStatus(orderNumber, targetStatus, pickupCode, null, null, null);
         } finally {
             MethodTiming.finish(
                     started,
@@ -138,12 +141,41 @@ public class AdminOrderWorkflowService {
                         AdminOrderWorkflowService.class,
                         "transitionStatus(String,OrderStatus,String,String)");
         try {
-            return transitionStatus(orderNumber, targetStatus, pickupCode, null, handoverReason);
+            return transitionStatus(
+                    orderNumber, targetStatus, pickupCode, null, handoverReason, null);
         } finally {
             MethodTiming.finish(
                     started,
                     AdminOrderWorkflowService.class,
                     "transitionStatus(String,OrderStatus,String,String)");
+        }
+    }
+
+    /** Applies a web transition against the kitchen attempt shown on the operator's screen. */
+    @Transactional(noRollbackFor = PickupCodeRejectedException.class)
+    public AdminOrderDetailResponse transitionStatus(
+            String orderNumber,
+            OrderStatus targetStatus,
+            String pickupCode,
+            String handoverReason,
+            Long preparationAuditId) {
+        final long started =
+                MethodTiming.start(
+                        AdminOrderWorkflowService.class,
+                        "transitionStatus(String,OrderStatus,String,String,Long)");
+        try {
+            return transitionStatus(
+                    orderNumber,
+                    targetStatus,
+                    pickupCode,
+                    null,
+                    handoverReason,
+                    preparationAuditId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderWorkflowService.class,
+                    "transitionStatus(String,OrderStatus,String,String,Long)");
         }
     }
 
@@ -154,7 +186,8 @@ public class AdminOrderWorkflowService {
                 MethodTiming.start(
                         AdminOrderWorkflowService.class, "transitionGroupedDispatch(String,UUID)");
         try {
-            return transitionStatus(orderNumber, OrderStatus.OUT_FOR_DELIVERY, null, tripId, null);
+            return transitionStatus(
+                    orderNumber, OrderStatus.OUT_FOR_DELIVERY, null, tripId, null, null);
         } finally {
             MethodTiming.finish(
                     started,
@@ -169,11 +202,12 @@ public class AdminOrderWorkflowService {
             OrderStatus targetStatus,
             String pickupCode,
             UUID tripId,
-            String handoverReason) {
+            String handoverReason,
+            Long preparationAuditId) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         AdminOrderWorkflowService.class,
-                        "transitionStatus(String,OrderStatus,String,UUID,String)");
+                        "transitionStatus(String,OrderStatus,String,UUID,String,Long)");
         try {
             Order order =
                     orderRepository
@@ -230,6 +264,12 @@ public class AdminOrderWorkflowService {
              * =====================================================
              */
             requirePermissionForTransition(order.getFulfillmentType(), currentStatus, targetStatus);
+            if (targetStatus == OrderStatus.READY_FOR_DELIVERY
+                    && !Objects.equals(preparationAuditId, order.getDeliveryPreparationAuditId())) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Preparation changed. Refresh the order and verify the current parcel.");
+            }
             if (targetStatus == OrderStatus.PICKED_UP)
                 pickupCodes.verifyAndConsume(order, pickupCode);
             if (targetStatus == OrderStatus.READY_FOR_PICKUP)
@@ -321,7 +361,7 @@ public class AdminOrderWorkflowService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     AdminOrderWorkflowService.class,
-                    "transitionStatus(String,OrderStatus,String,UUID,String)");
+                    "transitionStatus(String,OrderStatus,String,UUID,String,Long)");
         }
     }
 

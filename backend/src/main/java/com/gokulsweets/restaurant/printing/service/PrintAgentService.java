@@ -6,6 +6,7 @@ import com.gokulsweets.restaurant.kot.entity.KotItem;
 import com.gokulsweets.restaurant.kot.repository.KotRepository;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.enums.FulfillmentType;
+import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.pickup.PickupSlot;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimRequest;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimResponse;
@@ -16,6 +17,7 @@ import com.gokulsweets.restaurant.printing.dto.PrintAgentJobStatusResponse;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentPrintedRequest;
 import com.gokulsweets.restaurant.printing.entity.PrintJob;
 import com.gokulsweets.restaurant.printing.entity.PrinterDevice;
+import com.gokulsweets.restaurant.printing.enums.PrintJobPurpose;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.repository.PrintAgentHeartbeatRepository;
 import com.gokulsweets.restaurant.printing.repository.PrintJobClaimRepository;
@@ -32,6 +34,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -307,7 +310,18 @@ public class PrintAgentService {
             printJob.setFailedClaimToken(printJob.getClaimToken());
             printJob.setFailedClaimAgent(printJob.getClaimedByAgent());
             clearClaim(printJob);
-            if (attemptCount < maxAttempts) {
+            var order =
+                    printJob.getPurpose() == PrintJobPurpose.FRESH_PREPARATION
+                            ? printJob.getKot().getOrder()
+                            : null;
+            if (order != null
+                    && (order.getOrderStatus() != OrderStatus.PREPARING
+                            || !Objects.equals(
+                                    printJob.getPreparationAuditId(),
+                                    order.getDeliveryPreparationAuditId()))) {
+                printJob.setStatus(PrintJobStatus.SUPERSEDED);
+                printJob.setNextAttemptAt(null);
+            } else if (attemptCount < maxAttempts) {
                 long retrySeconds = calculateRetryDelaySeconds(attemptCount);
                 printJob.setNextAttemptAt(now.plusSeconds(retrySeconds));
                 log.warn(
@@ -424,9 +438,7 @@ public class PrintAgentService {
                     printJob.getCopies(),
                     printerResponse,
                     kotResponse,
-                    printJob.getPurpose()
-                            == com.gokulsweets.restaurant.printing.enums.PrintJobPurpose
-                                    .FRESH_PREPARATION);
+                    printJob.getPurpose() == PrintJobPurpose.FRESH_PREPARATION);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

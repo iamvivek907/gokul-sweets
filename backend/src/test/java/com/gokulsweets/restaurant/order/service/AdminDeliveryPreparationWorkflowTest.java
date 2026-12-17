@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.order.service;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 
@@ -17,6 +18,8 @@ import com.gokulsweets.restaurant.staff.PermissionName;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -141,6 +144,40 @@ class AdminDeliveryPreparationWorkflowTest {
                 () -> workflow.transitionStatus(order.getOrderNumber(), OrderStatus.PICKED_UP));
         verify(orders, never()).transitionStatus(anyLong(), any(), any());
         verifyNoInteractions(kots);
+    }
+
+    @Test
+    void onlyTheReviewedRemakeCanBeMarkedReady() {
+        order.setOrderStatus(OrderStatus.PREPARING);
+        order.setDeliveryPreparationAuditId(202L);
+        String number = order.getOrderNumber();
+
+        assertEquals(
+                HttpStatus.CONFLICT,
+                assertThrows(
+                                ResponseStatusException.class,
+                                () ->
+                                        workflow.transitionStatus(
+                                                number, OrderStatus.READY_FOR_DELIVERY))
+                        .getStatusCode());
+        assertEquals(
+                HttpStatus.CONFLICT,
+                assertThrows(
+                                ResponseStatusException.class,
+                                () ->
+                                        workflow.transitionStatus(
+                                                number,
+                                                OrderStatus.READY_FOR_DELIVERY,
+                                                null,
+                                                null,
+                                                101L))
+                        .getStatusCode());
+        verify(orders, never()).transitionStatus(anyLong(), any(), any());
+
+        when(orders.transitionStatus(42L, OrderStatus.PREPARING, OrderStatus.READY_FOR_DELIVERY))
+                .thenReturn(1);
+        workflow.transitionStatus(number, OrderStatus.READY_FOR_DELIVERY, null, null, 202L);
+        verify(orders).transitionStatus(42L, OrderStatus.PREPARING, OrderStatus.READY_FOR_DELIVERY);
     }
 
     @Test

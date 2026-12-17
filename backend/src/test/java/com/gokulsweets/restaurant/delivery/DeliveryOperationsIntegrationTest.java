@@ -8,6 +8,8 @@ import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
 import com.gokulsweets.restaurant.kot.service.KotService;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
+import com.gokulsweets.restaurant.printing.enums.PrinterStation;
+import com.gokulsweets.restaurant.printing.repository.PrintJobClaimRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.StaffUser;
@@ -22,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @SpringBootTest
@@ -30,6 +33,7 @@ class DeliveryOperationsIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderRepository ordersRepository;
     @Autowired KotService kotService;
+    @Autowired PrintJobClaimRepository printClaims;
 
     @Test
     void pauseIsBranchScopedAndAuditedOnceOnRetry() {
@@ -229,7 +233,30 @@ WHERE id=?
                         UUID.randomUUID(), "Replacement-" + id, "CONFIRMED", "New booking", null);
         assertThatThrownBy(() -> service.recordBooking(branch, order, replacement))
                 .isInstanceOf(ResponseStatusException.class);
+        var job =
+                printClaims
+                        .findNextClaimableJobForUpdate(
+                                branch, PrinterStation.KITCHEN, LocalDateTime.now())
+                        .orElseThrow();
+        assertThat(job.getPreparationAuditId())
+                .isNotNull()
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                "SELECT delivery_preparation_audit_id FROM orders WHERE id=?",
+                                Long.class,
+                                order));
+
         jdbc.update("UPDATE orders SET order_status='READY_FOR_DELIVERY' WHERE id=?", order);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM print_jobs WHERE id=?",
+                                String.class,
+                                job.getId()))
+                .isEqualTo("SUPERSEDED");
+        assertThat(
+                        printClaims.findNextClaimableJobForUpdate(
+                                branch, PrinterStation.KITCHEN, LocalDateTime.now()))
+                .isEmpty();
         assertThat(
                         jdbc.queryForObject(
                                 """

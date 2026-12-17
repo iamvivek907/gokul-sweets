@@ -139,6 +139,9 @@ public class Order {
     @Column(name = "delivery_window_id")
     private Long deliveryWindowId;
 
+    @Column(name = "delivery_preparation_audit_id", insertable = false, updatable = false)
+    private Long deliveryPreparationAuditId;
+
     @Column(name = "delivery_hold_key", length = 100)
     private String deliveryHoldKey;
 

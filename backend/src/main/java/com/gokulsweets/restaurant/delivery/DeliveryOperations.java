@@ -582,7 +582,11 @@ WHERE o.id=? AND o.branch_id=? AND o.fulfillment_type='DELIVERY' AND
         try {
             String number =
                     jdbc.queryForObject(
-                            "SELECT order_number FROM orders WHERE id=?", String.class, order);
+                            "UPDATE orders SET delivery_preparation_audit_id=? WHERE id=?"
+                                    + " RETURNING order_number",
+                            String.class,
+                            attempt,
+                            order);
             var preparing = ordersRepository.findDetailedByOrderNumber(number).orElseThrow();
             kotService.queueFreshPreparation(preparing, attempt);
         } finally {
