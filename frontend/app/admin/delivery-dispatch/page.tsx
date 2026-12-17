@@ -77,7 +77,7 @@ export default function DeliveryDispatchPage() {
         }}><input className="rounded border p-2" aria-label="New rider name" placeholder="New pilot rider"
             value={newRider} onChange={event => setNewRider(event.target.value)} />
             <button disabled={busy || !activeBranch} className="rounded border px-3 py-2">Add rider</button></form>}
-        {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
+        {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
         <section className="space-y-3" aria-label="Delivery orders">

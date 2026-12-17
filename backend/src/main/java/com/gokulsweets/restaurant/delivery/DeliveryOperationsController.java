@@ -47,6 +47,27 @@ public class DeliveryOperationsController {
         }
     }
 
+    /** Supervisor or kitchen reason for preparing a returned parcel afresh. */
+    public record Preparation(String reason) {}
+
+    /** Sends an aged returned parcel back through the kitchen workflow. */
+    @PutMapping("/orders/{order}/reprepare")
+    public ResponseEntity<Void> reprepare(
+            @PathVariable long branch, @PathVariable long order, @RequestBody Preparation input) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOperationsController.class, "reprepare(long,long,Preparation)");
+        try {
+            operations.reprepare(branch, order, input.reason());
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOperationsController.class,
+                    "reprepare(long,long,Preparation)");
+        }
+    }
+
     /** Records the manually verified state of an external partner booking. */
     @PutMapping("/orders/{order}/partner")
     public ResponseEntity<DeliveryOperations.Booking> booking(

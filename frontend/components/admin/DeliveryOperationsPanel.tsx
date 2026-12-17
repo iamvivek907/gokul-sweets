@@ -18,6 +18,7 @@ const labels: Record<string, string> = {
     STAFF_RESPONSE: "Staff response overdue", NO_RIDER: "Waiting for rider",
     CUSTODY: "Custody exception", PARTNER_UNCERTAIN: "Partner booking unconfirmed",
     REFUND: "Refund needs attention",
+    RETURN_READY_EXPIRED: "Returned parcel needs fresh preparation",
 };
 const inputClass = "min-h-11 rounded-lg border border-stone-300 bg-white px-3";
 const buttonClass = "min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50";
@@ -27,9 +28,9 @@ function bookingVersion(order: string, booking?: Booking) {
     return JSON.stringify([order, booking?.key, booking?.state, booking?.reference]);
 }
 
-export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch, canComplete, refreshBoard}: {
+export default function DeliveryOperationsPanel({path, authorization, rows, canPause, canDispatch, canComplete, canPrepare, refreshBoard}: {
     path: string; authorization: string; rows: Order[]; canPause: boolean;
-    canDispatch: boolean; canComplete: boolean; refreshBoard: (signal: AbortSignal) => Promise<void>;
+    canDispatch: boolean; canComplete: boolean; canPrepare: boolean; refreshBoard: (signal: AbortSignal) => Promise<void>;
 }) {
     const endpoint = `${path}/operations`;
     const scope = useRef<AbortController | null>(null);
@@ -56,7 +57,8 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         if (canDispatch && snapshot.pilotEnabled !== false) {
             for (const row of rows) {
                 if (row.orderStatus === "READY_FOR_DELIVERY"
-                    && !snapshot.bookings.some(booking => booking.orderId === row.orderId)) {
+                    && !snapshot.bookings.some(booking => booking.orderId === row.orderId)
+                    && !snapshot.cases.some(value => value.orderId === row.orderId && value.kind === "RETURN_READY_EXPIRED")) {
                     eligibleOrders.set(row.orderId, row.orderNumber);
                 }
             }
@@ -126,7 +128,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
             }
             await reload(signal);
             if (signal.aborted) return false;
-            if (attempt) await refreshBoard(signal).catch(() => undefined);
+            if (attempt || url.endsWith("/reprepare")) await refreshBoard(signal).catch(() => undefined);
             if (signal.aborted) return false;
             setMessage("Dispatch record updated.");
             return true;
@@ -197,6 +199,18 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     <strong>{labels[value.kind] ?? value.kind}</strong>
                     <p>{value.orderNumber} · {value.owner || "Branch owner needed"}</p>
                     <p className="text-stone-700">Since {time.format(new Date(value.since))} IST</p>
+                    {canPrepare && value.kind === "RETURN_READY_EXPIRED" && <form className="mt-2 flex flex-wrap gap-2" onSubmit={event => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const reason = String(new FormData(form).get("reason") ?? "").trim();
+                        if (reason) void update(`${endpoint}/orders/${value.orderId}/reprepare`, {reason})
+                            .then(saved => { if (saved) form.reset(); });
+                    }}>
+                        <input required name="reason" aria-label="Fresh preparation reason" maxLength={240}
+                            placeholder="Reason for fresh preparation" className={inputClass} />
+                        <button disabled={busy} className={buttonClass}>Send back to kitchen</button>
+                    </form>}
+
                 </li>)}</ul> : <p className="text-sm text-stone-700">No unresolved delivery exceptions.</p>}
             {eligibleOrders.size > 0 && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
                 <h3 className="font-semibold">Partner fallback</h3>

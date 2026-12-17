@@ -11,7 +11,7 @@ export default function DeliveryTimeline({order}: {order: CustomerOrderResponse}
         ["CONFIRMED", "PREPARING"].includes(order.orderStatus);
     return <section aria-label="Delivery progress" className="space-y-3 rounded-xl border border-[#eadbd2] bg-white p-4 text-stone-900">
         <h2 className="font-semibold text-[#7a1625]"><T text="Delivery progress"/></h2>
-        {order.orderStatus === "READY_FOR_DELIVERY" && !!order.deliveryReturnRevision && <p role="status" className="text-sm text-stone-800">
+        {!!order.deliveryReturnRevision && ["READY_FOR_DELIVERY", "PREPARING"].includes(order.orderStatus) && <p role="status" className="text-sm text-stone-800">
             <T text="Your order was returned to the branch. The branch is arranging the next step."/>
         </p>}
         <ol className="space-y-2">

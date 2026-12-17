@@ -257,8 +257,13 @@ For a ready order whose assigned rider did not collect it, choose **Rider did no
 and record the reason. That releases the assignment for a replacement rider or a partner.
 For a collected partner order, a branch supervisor can verify a return only after the branch
 has received the parcel. Record the return against the current partner reference. The order
-returns to **Ready at branch**, the customer timeline reflects the return, and dispatch can
-verify a new booking. Delivery Operations keeps the original booking and return in its audit.
+keeps its original kitchen-ready time. If the holding limit has elapsed, the order goes to
+**Preparing** and kitchen staff must prepare it afresh and mark it ready before handover. A
+parcel still within its original holding limit returns to **Ready at branch**. If its limit
+expires while waiting, release any booking or assignment and choose **Send back to kitchen**
+in Delivery exceptions. The customer
+gets a return notification and a new dispatch notification when a replacement takes custody.
+Delivery Operations records each verified return in its audit.
 
 During a dispatch pilot rollback, a branch manager can resume an existing checkout pause and
 reconcile already booked or collected partner orders from Delivery Exceptions.

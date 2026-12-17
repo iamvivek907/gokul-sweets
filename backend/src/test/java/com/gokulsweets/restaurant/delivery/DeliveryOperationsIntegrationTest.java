@@ -76,7 +76,7 @@ class DeliveryOperationsIntegrationTest {
                         Long.class,
                         branch);
         jdbc.update(
-                """
+"""
 INSERT INTO delivery_pilot_assignments(order_id,rider_id,window_id,state)
 SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
 """,
@@ -118,6 +118,12 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
                                 "COLLECTED",
                                 "Courier took custody",
                                 confirmed));
+        var originalReady =
+                jdbc.queryForObject(
+                        "SELECT delivery_ready_at FROM orders WHERE id=?",
+                        java.time.LocalDateTime.class,
+                        order);
+        assertThat(originalReady).isNotNull();
         var verifiedReturn =
                 new DeliveryOperations.BookingCommand(
                         key,
@@ -129,12 +135,39 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
         assertThat(service.recordBooking(branch, order, verifiedReturn)).isEqualTo(returned);
         assertThat(
                         jdbc.queryForObject(
+                                "SELECT delivery_ready_at FROM orders WHERE id=?",
+                                java.time.LocalDateTime.class,
+                                order))
+                .isEqualTo(originalReady);
+        verify(fixture.notifications(), times(1))
+                .correction(eq(order), eq(key), anyString(), anyString());
+        assertThat(
+                        jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, order))
                 .isEqualTo("READY_FOR_DELIVERY");
         assertThat(service.snapshot(branch).audit())
                 .extracting(DeliveryOperations.Event::action)
                 .containsExactly("PARTNER_RETURNED", "PARTNER_COLLECTED", "PARTNER_CONFIRMED");
         assertThat(service.snapshot(branch).bookings()).isEmpty();
+        jdbc.update(
+"""
+UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '45 minutes'
+WHERE id=?
+""",
+                order);
+        assertThat(service.snapshot(branch).cases())
+                .extracting(DeliveryOperations.Case::kind)
+                .contains("RETURN_READY_EXPIRED");
+        assertThatThrownBy(() -> dispatch.requireAssignment(order))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fresh preparation");
+        service.reprepare(branch, order, "Kitchen will prepare a fresh parcel");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("PREPARING");
+        jdbc.update("UPDATE orders SET order_status='READY_FOR_DELIVERY' WHERE id=?", order);
+
         assertThat(
                         service.recordBooking(
                                         branch,
@@ -146,6 +179,61 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
                                                 "New booking verified",
                                                 null))
                                 .state())
+                .isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    void expiredReturnRequiresFreshPreparationBeforePickupCanBeBooked() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-E-" + id);
+        long order = readyDelivery(branch, id);
+        var service = operations(id).service();
+        UUID key = UUID.randomUUID();
+        String reference = "Expired-return-" + id;
+        var confirmed =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key, reference, "CONFIRMED", "Partner booked", null));
+        var collected =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key, reference, "COLLECTED", "Verified pickup", confirmed));
+        // Keep the response deterministic and simulate time spent with the original courier.
+        jdbc.update(
+"""
+UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '45 minutes'
+WHERE id=?
+""",
+                order);
+        service.recordBooking(
+                branch,
+                order,
+                new DeliveryOperations.BookingCommand(
+                        key, reference, "RETURNED", "Verified return", collected));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("PREPARING");
+        var replacement =
+                new DeliveryOperations.BookingCommand(
+                        UUID.randomUUID(), "Replacement-" + id, "CONFIRMED", "New booking", null);
+        assertThatThrownBy(() -> service.recordBooking(branch, order, replacement))
+                .isInstanceOf(ResponseStatusException.class);
+        jdbc.update("UPDATE orders SET order_status='READY_FOR_DELIVERY' WHERE id=?", order);
+        assertThat(
+                        jdbc.queryForObject(
+"""
+SELECT delivery_ready_at > (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '1 minute'
+FROM orders WHERE id=?
+""",
+                                Boolean.class,
+                                order))
+                .isTrue();
+        assertThat(service.recordBooking(branch, order, replacement).state())
                 .isEqualTo("CONFIRMED");
     }
 
@@ -406,7 +494,7 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
 
     private long readyDelivery(long branch, String id) {
         return jdbc.queryForObject(
-                """
+"""
 WITH zone AS (
     INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
     VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
@@ -419,9 +507,10 @@ WITH zone AS (
 )
 INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
                    reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
-                   delivery_address_line,delivery_locality,delivery_postal_code)
+                   delivery_address_line,delivery_locality,delivery_postal_code,delivery_ready_at)
 SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,'DELIVERY',
-       hold.window_id,hold.hold_key,'Test address','Hazratganj','226001' FROM hold RETURNING id
+       hold.window_id,hold.hold_key,'Test address','Hazratganj','226001',
+       clock_timestamp() AT TIME ZONE 'Asia/Kolkata' FROM hold RETURNING id
 """,
                 Long.class,
                 branch,
@@ -441,7 +530,7 @@ SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,
     private Fixture operations(String id) {
         long actorId =
                 jdbc.queryForObject(
-                        """
+"""
 INSERT INTO staff_users(username,password_hash,full_name,role_id)
 SELECT ?,'unused-test-hash','Pilot operator',id FROM roles ORDER BY id LIMIT 1 RETURNING id
 """,

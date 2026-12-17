@@ -14,8 +14,18 @@ public class MobileCompatibilityController {
     @Value("${gokul.mobile.recommended-build:3}")
     private int recommendedBuild;
 
+    @Value("${gokul.staff-device-sessions.enabled:false}")
+    private boolean staffDeviceSessions;
+
+    @Value("${gokul.rider-devices.enabled:false}")
+    private boolean riderDevices;
+
     /** The currently supported API versions and the recommended app build. */
-    public record Compatibility(int apiVersion, int recommendedBuild) {}
+    public record Compatibility(
+            int apiVersion,
+            int recommendedBuild,
+            boolean staffApprovedLogin,
+            boolean riderApprovedLogin) {}
 
     /** Provides optional update guidance for existing clients. */
     @GetMapping("/api/mobile/v1/compatibility")
@@ -25,7 +35,9 @@ public class MobileCompatibilityController {
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(new Compatibility(1, recommendedBuild));
+                    .body(
+                            new Compatibility(
+                                    1, recommendedBuild, staffDeviceSessions, riderDevices));
         } finally {
             MethodTiming.finish(started, MobileCompatibilityController.class, "compatibility()");
         }

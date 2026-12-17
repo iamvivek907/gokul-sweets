@@ -114,6 +114,68 @@ class CustomerNotificationInboxIntegrationTest {
     }
 
     @Test
+    void redispatchAfterVerifiedReturnCreatesOneNewNotification() {
+        var fixture = fixture("CONFIRMED");
+        long branch =
+                jdbc.queryForObject(
+                        "SELECT branch_id FROM orders WHERE id=?", Long.class, fixture.id());
+        long window =
+                jdbc.queryForObject(
+"""
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'inbox','226001','10:00','20:00',true,false) RETURNING id
+)
+INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
+""",
+                        Long.class,
+                        branch);
+        String key = "inbox-" + UUID.randomUUID();
+        jdbc.update(
+"""
+INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+VALUES (?,?,repeat('0',64),now()+interval '10 minutes')
+""",
+                key,
+                window);
+        jdbc.update(
+"""
+UPDATE orders SET fulfillment_type='DELIVERY',pickup_slot_id=NULL,pickup_type=NULL,
+    delivery_window_id=?,delivery_hold_key=?,delivery_address_line='Test address',
+    delivery_locality='Inbox',delivery_postal_code='226001',order_status='OUT_FOR_DELIVERY'
+WHERE id=?
+""",
+                window,
+                key,
+                fixture.id());
+        inbox.orderReady(fixture.id());
+        inbox.orderReady(fixture.id());
+        assertThat(inbox.page("DEV", subject, null).messages()).hasSize(1);
+        long actor =
+                jdbc.queryForObject(
+"""
+INSERT INTO staff_users(username,password_hash,full_name,role_id)
+SELECT ?,'unused','Inbox supervisor',id FROM roles ORDER BY id LIMIT 1 RETURNING id
+""",
+                        Long.class,
+                        UUID.randomUUID().toString());
+        jdbc.update(
+"""
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+VALUES (?,?,?,'PARTNER_RETURNED','Parcel returned')
+""",
+                branch,
+                fixture.id(),
+                actor);
+        inbox.orderReady(fixture.id());
+        inbox.orderReady(fixture.id());
+        assertThat(inbox.page("DEV", subject, null).messages())
+                .extracting(CustomerNotificationInbox.Signal::kind)
+                .containsExactly("OUT_FOR_DELIVERY", "OUT_FOR_DELIVERY");
+    }
+
+    @Test
     void revisedEstimatesAreDistinctButExactStaffRetryDoesNotDuplicate() {
         var fixture = fixture("CONFIRMED");
         var revised = LocalDateTime.of(2026, 9, 30, 12, 0);
@@ -165,7 +227,7 @@ class CustomerNotificationInboxIntegrationTest {
         var fixture = fixture("READY_FOR_PICKUP");
         for (int i = 0; i < 35; i++)
             jdbc.update(
-                    """
+"""
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind, target_type, target_id, title, message)
 VALUES ('DEV', ?, ?, 'TEST', 'ORDER', ?, 'Test update', 'Open current order')
 """,
@@ -347,7 +409,7 @@ VALUES ('DEV', ?, ?, 'TEST', 'ORDER', ?, 'Test update', 'Open current order')
                         "SELECT branch_id FROM orders WHERE id = ?", Long.class, fixture.id());
         UUID enquiry = UUID.randomUUID();
         jdbc.update(
-                """
+"""
 INSERT INTO occasion_enquiries(id, environment, subject_id, branch_id, occasion_type,
     service_date, guest_count, fulfilment, status)
 VALUES (?, 'DEV', ?, ?, 'Family celebration', '2026-10-05', 20, 'PICKUP', 'PAID')
@@ -357,7 +419,7 @@ VALUES (?, 'DEV', ?, ?, 'Family celebration', '2026-10-05', 20, 'PICKUP', 'PAID'
                 branch);
         String merchant = "INBOX-OCCASION-" + UUID.randomUUID();
         jdbc.update(
-                """
+"""
 INSERT INTO occasion_payment_attempts(id, enquiry_id, environment, stage, status, amount,
     merchant_order_id, expires_at)
 VALUES (?, ?, 'DEV', 'DEPOSIT', 'PENDING', 100, ?, CURRENT_TIMESTAMP + INTERVAL '1 hour')
@@ -441,7 +503,7 @@ VALUES (?, ?, 'DEV', 'DEPOSIT', 'PENDING', 100, ?, CURRENT_TIMESTAMP + INTERVAL 
     void searchAndUnreadFilterApplyBeforePaginationAcrossHundredsOfEvents() {
         fixture("CONFIRMED");
         jdbc.update(
-                """
+"""
 INSERT INTO customer_notification_events(environment,subject_id,event_key,kind,target_type,target_id,title,message)
 SELECT 'DEV',?,'scale:'||n,'CONFIRMED','ORDER','SCALE-'||n,'Order update','Payment verified'
 FROM generate_series(1,105) n
@@ -480,7 +542,7 @@ FROM generate_series(1,105) n
         String number = "GKS-INBOX-" + UUID.randomUUID();
         Long order =
                 jdbc.queryForObject(
-                        """
+"""
 INSERT INTO orders(order_number, branch_id, pickup_slot_id, customer_name, customer_phone,
     pickup_type, order_status, reservation_expires_at)
 VALUES (?, ?, ?, 'Test customer', '9876543210', 'NORMAL', ?, CURRENT_TIMESTAMP) RETURNING id

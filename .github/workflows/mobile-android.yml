@@ -60,6 +60,7 @@ jobs:
         run: |
           bash mobile/scripts/test-publish-dev-apks.sh
           python3 mobile/scripts/test-publish-github-dev-apks.py
+          python3 mobile/scripts/test_dev_login_compatibility.py
       - name: Verify DEV APK signing with a temporary test key
         working-directory: mobile
         run: |
@@ -107,6 +108,12 @@ jobs:
         with:
           name: gokul-dev-unsigned
           path: ${{ runner.temp }}/dev-unsigned/
+      - name: Require both approved login flows on the deployed DEV API
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 15 \
+            --retry 2 https://api-dev.gokulsweets.in/api/mobile/v1/compatibility \
+            | python3 mobile/scripts/verify_dev_login_compatibility.py
       - name: Install Android signing tools
         uses: android-actions/setup-android@v4
         with:

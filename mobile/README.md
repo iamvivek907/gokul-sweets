@@ -63,6 +63,10 @@ The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after th
 
 ### Android — signed release publication
 
+The signing job checks the deployed DEV compatibility endpoint and requires both approved sign-in
+flows to be enabled. If the check fails, deploy the backend, enable the two device flags and
+rerun **Verify Android apps** on DEV.
+
 The public GitHub repository is the default APK host. No extra bucket, web-server token or frontend redeployment is needed for each update. Configure the protected **android-dev-signing** environment with the two persistent signing secrets above, merge the reviewed change to DEV, and run **Verify Android apps** on DEV. The first successfully signed publication appears on the DEV installation centre within its five-minute refresh interval.
 
 - Each workflow run allocates a monotonic Android versionCode; reruns use the same code. Both APKs must have the same signing certificate, package IDs and version. The publisher compares certificate fingerprints and version history against retained release metadata and refuses downgraded or conflicting versions. Withdrawing an older APK asset does not block a higher correctly signed build; retain the historical release metadata for signing-key continuity. A retry of an incomplete or withdrawn same-build release fails closed rather than overwriting its assets.
