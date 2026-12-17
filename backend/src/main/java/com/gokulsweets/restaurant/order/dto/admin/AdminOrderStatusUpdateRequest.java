@@ -9,9 +9,12 @@ import jakarta.validation.constraints.NotNull;
  *
  * @param status the status
  * @param pickupCode the pickup code
+ * @param handoverExceptionReason supervisor's reason for a delivery handover without a code
  */
 public record AdminOrderStatusUpdateRequest(
-        @NotNull(message = "Order status is required.") OrderStatus status, String pickupCode) {
+        @NotNull(message = "Order status is required.") OrderStatus status,
+        String pickupCode,
+        String handoverExceptionReason) {
 
     /**
      * Creates a admin order status update request instance.
@@ -19,6 +22,6 @@ public record AdminOrderStatusUpdateRequest(
      * @param status the status
      */
     public AdminOrderStatusUpdateRequest(OrderStatus status) {
-        this(status, null);
+        this(status, null, null);
     }
 }

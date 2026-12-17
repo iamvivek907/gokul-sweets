@@ -242,7 +242,10 @@ public class AdminOrderController {
                     request.status());
             return ResponseEntity.ok(
                     lifecycleCoordinator.transitionStatus(
-                            orderNumber, request.status(), request.pickupCode()));
+                            orderNumber,
+                            request.status(),
+                            request.pickupCode(),
+                            request.handoverExceptionReason()));
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

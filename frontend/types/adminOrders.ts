@@ -341,6 +341,7 @@ export interface AdminOrderDetail {
 
 export interface AdminOrderStatusUpdateRequest {
     pickupCode?: string;
+    handoverExceptionReason?: string;
 
     status: OrderStatus;
 }

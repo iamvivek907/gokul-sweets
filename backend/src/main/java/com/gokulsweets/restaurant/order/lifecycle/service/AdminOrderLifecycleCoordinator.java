@@ -99,13 +99,38 @@ public class AdminOrderLifecycleCoordinator {
     @Transactional(noRollbackFor = PickupCodeRejectedException.class)
     public AdminOrderDetailResponse transitionStatus(
             String orderNumber, OrderStatus targetStatus, String pickupCode) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         AdminOrderLifecycleCoordinator.class,
                         "transitionStatus(String,OrderStatus,String)");
         try {
+            return transitionStatus(orderNumber, targetStatus, pickupCode, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderLifecycleCoordinator.class,
+                    "transitionStatus(String,OrderStatus,String)");
+        }
+    }
+
+    /** Applies an order transition and forwards an explicit supervisor handover reason. */
+    @Transactional(noRollbackFor = PickupCodeRejectedException.class)
+    public AdminOrderDetailResponse transitionStatus(
+            String orderNumber,
+            OrderStatus targetStatus,
+            String pickupCode,
+            String handoverReason) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        AdminOrderLifecycleCoordinator.class,
+                        "transitionStatus(String,OrderStatus,String,String)");
+        try {
             AdminOrderDetailResponse response =
-                    workflowService.transitionStatus(orderNumber, targetStatus, pickupCode);
+                    handoverReason == null
+                            ? workflowService.transitionStatus(
+                                    orderNumber, targetStatus, pickupCode)
+                            : workflowService.transitionStatus(
+                                    orderNumber, targetStatus, pickupCode, handoverReason);
             if (targetStatus == OrderStatus.PICKED_UP || targetStatus == OrderStatus.DELIVERED) {
                 inventoryLifecycleService.fulfilOrderInventory(orderNumber, currentActor());
             }
@@ -114,7 +139,7 @@ public class AdminOrderLifecycleCoordinator {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     AdminOrderLifecycleCoordinator.class,
-                    "transitionStatus(String,OrderStatus,String)");
+                    "transitionStatus(String,OrderStatus,String,String)");
         }
     }
 

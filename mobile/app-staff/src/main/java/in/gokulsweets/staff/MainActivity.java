@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private Button nextPage;
     private TextView pageSummary;
     private int queuePage;
+    private String queueRevision = "";
     private String activeSearch = "";
     private static final int QUEUE_PAGE_SIZE = 25;
     private LinearLayout settings;
@@ -274,6 +275,7 @@ public final class MainActivity extends Activity {
         if (deciding || vault.read().isEmpty()) return;
         cancelRequest();
         queuePage = Math.max(0, page);
+        if (queuePage == 0) queueRevision = "";
         activeSearch = search.trim();
         rows.removeAllViews();
         pageControls.setVisibility(View.GONE);
@@ -290,6 +292,7 @@ public final class MainActivity extends Activity {
             return;
         }
         int requestedPage = queuePage;
+        String revision = queueRevision;
         String search = activeSearch;
         QueueRequest request = new QueueRequest();
         activeRequest = request;
@@ -302,7 +305,8 @@ public final class MainActivity extends Activity {
                             String failure =
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
-                                result = fetchQueue(token, requestedPage, search, request);
+                                result =
+                                        fetchQueue(token, requestedPage, search, revision, request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -367,7 +371,8 @@ public final class MainActivity extends Activity {
                         }));
     }
 
-    private JSONObject fetchQueue(String token, int page, String search, QueueRequest request)
+    private JSONObject fetchQueue(
+            String token, int page, String search, String revision, QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
@@ -375,7 +380,9 @@ public final class MainActivity extends Activity {
                                 + "/api/mobile/v1/staff/order-acceptance?page="
                                 + page
                                 + "&query="
-                                + Uri.encode(search));
+                                + Uri.encode(search)
+                                + "&revision="
+                                + Uri.encode(revision));
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -414,6 +421,7 @@ public final class MainActivity extends Activity {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
             queuePage = queue.optInt("page", 0);
+            queueRevision = queue.optString("revision", "");
             long total = queue.optLong("total", items.length());
             status.setText(
                     items.length() == 0
@@ -421,6 +429,8 @@ public final class MainActivity extends Activity {
                                     ? "No paid orders in the queue."
                                     : "No orders match that number.")
                             : "Branch " + branch + " · " + total + " orders");
+            if (queue.optBoolean("restarted"))
+                status.append("\nOrders changed. Back to the first page.");
             long offset = (long) queuePage * QUEUE_PAGE_SIZE;
             pageSummary.setText((offset + 1) + "–" + (offset + items.length()) + " of " + total);
             pageControls.setVisibility(
@@ -679,6 +689,7 @@ public final class MainActivity extends Activity {
         orderSearch.setText("");
         activeSearch = "";
         queuePage = 0;
+        queueRevision = "";
         renderAccess();
         credential.setText("");
         status.setText("Signed out on this device. If offline, ask your supervisor to revoke it.");

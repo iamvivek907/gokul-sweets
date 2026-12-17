@@ -155,8 +155,16 @@ ORDER BY u.full_name,u.id
      * @param orders one page of decisions without customer contact details
      * @param page current zero-based page
      * @param total orders matching the current search
+     * @param revision fingerprint of the current ordered result
+     * @param restarted whether paging restarted after that result changed
      */
-    public record DeviceQueue(long branchId, List<Decision> orders, int page, long total) {}
+    public record DeviceQueue(
+            long branchId,
+            List<Decision> orders,
+            int page,
+            long total,
+            String revision,
+            boolean restarted) {}
 
     private static final int DEVICE_QUEUE_PAGE_SIZE = 25;
 
@@ -320,17 +328,21 @@ ON CONFLICT(order_id) DO NOTHING
      * @param bearer staff device Authorization header
      * @param page zero-based page of matching orders, or null for the older queue format
      * @param query optional order-number search
+     * @param revision fingerprint from the last visible page
      * @return assigned branch and its current queue
      */
-    @Transactional(readOnly = true)
-    public DeviceQueue deviceQueue(String bearer, Integer page, String query) {
+    @Transactional(
+            readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public DeviceQueue deviceQueue(String bearer, Integer page, String query, String revision) {
         final long started =
-                MethodTiming.start(OrderAcceptance.class, "deviceQueue(String,Integer,String)");
+                MethodTiming.start(
+                        OrderAcceptance.class, "deviceQueue(String,Integer,String,String)");
         try {
             var device = devices.verify(bearer);
             if (page == null) {
                 var orders = readBranchQueue(device.branchId());
-                return new DeviceQueue(device.branchId(), orders, 0, orders.size());
+                return new DeviceQueue(device.branchId(), orders, 0, orders.size(), null, false);
             }
             String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
             if (page < 0 || search.length() > 40)
@@ -343,11 +355,21 @@ LEFT JOIN staff_users u ON u.id=a.handler_id
 WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
   AND strpos(lower(o.order_number),?)>0
 """;
-            long total =
-                    jdbc.queryForObject(
-                            "SELECT count(*) " + filter, Long.class, device.branchId(), search);
+            var summary =
+                    jdbc.queryForMap(
+                            """
+SELECT count(*) AS total,
+       md5(coalesce(string_agg(a.order_id::text, ',' ORDER BY
+           (a.state='PENDING') DESC,a.deadline,a.order_id), '')) AS revision
+"""
+                                    + filter,
+                            device.branchId(),
+                            search);
+            long total = ((Number) summary.get("total")).longValue();
+            String currentRevision = (String) summary.get("revision");
+            boolean restarted = page > 0 && !currentRevision.equals(revision);
             int lastPage = (int) Math.max(0, (total - 1) / DEVICE_QUEUE_PAGE_SIZE);
-            int selected = Math.min(page, lastPage);
+            int selected = restarted ? 0 : Math.min(page, lastPage);
             var rows =
                     jdbc.query(
                             "SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name "
@@ -359,10 +381,11 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
                             search,
                             DEVICE_QUEUE_PAGE_SIZE,
                             (long) selected * DEVICE_QUEUE_PAGE_SIZE);
-            return new DeviceQueue(device.branchId(), rows, selected, total);
+            return new DeviceQueue(
+                    device.branchId(), rows, selected, total, currentRevision, restarted);
         } finally {
             MethodTiming.finish(
-                    started, OrderAcceptance.class, "deviceQueue(String,Integer,String)");
+                    started, OrderAcceptance.class, "deviceQueue(String,Integer,String,String)");
         }
     }
 

@@ -160,11 +160,23 @@ class AdminDeliveryPreparationWorkflowTest {
         workflow.transitionStatus(order.getOrderNumber(), OrderStatus.READY_FOR_DELIVERY);
         verify(staff).requirePermission(PermissionName.ORDER_MARK_READY);
         order.setOrderStatus(OrderStatus.READY_FOR_DELIVERY);
-        workflow.transitionStatus(order.getOrderNumber(), OrderStatus.OUT_FOR_DELIVERY);
+        workflow.transitionStatus(
+                order.getOrderNumber(),
+                OrderStatus.OUT_FOR_DELIVERY,
+                null,
+                "Verified assigned rider and package");
         verify(staff).requirePermission(PermissionName.ORDER_DISPATCH_DELIVERY);
+        verify(dispatch)
+                .recordSupervisorHandover(42L, false, "Verified assigned rider and package");
         order.setOrderStatus(OrderStatus.OUT_FOR_DELIVERY);
-        workflow.transitionStatus(order.getOrderNumber(), OrderStatus.DELIVERED);
+        workflow.transitionStatus(
+                order.getOrderNumber(),
+                OrderStatus.DELIVERED,
+                null,
+                "Verified delivery with the customer");
         verify(staff).requirePermission(PermissionName.ORDER_CONFIRM_DELIVERY);
+        verify(dispatch)
+                .requireSupervisorDeliveryOverride(42L, "Verified delivery with the customer");
         verify(staff, times(4)).requireBranchAccess(7L);
         verifyNoInteractions(kots);
 

@@ -791,6 +791,7 @@ public final class MainActivity extends Activity {
                 () -> {
                     String code = "";
                     String expiry = "";
+                    boolean locked = false;
                     try {
                         var result =
                                 PrivateApi.request(
@@ -799,7 +800,8 @@ public final class MainActivity extends Activity {
                                         token,
                                         null,
                                         null);
-                        code = result.getString("code");
+                        locked = result.isNull("code");
+                        if (!locked) code = result.getString("code");
                         expiry =
                                 java.time.OffsetDateTime.parse(result.getString("expiresAt"))
                                         .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
@@ -811,28 +813,37 @@ public final class MainActivity extends Activity {
                     }
                     String shownCode = code;
                     String shownExpiry = expiry;
+                    boolean showLocked = locked;
                     runOnUiThread(
                             () -> {
                                 busy = false;
                                 if (isDestroyed() || !foreground || !token.equals(vault.read()))
                                     return;
-                                if (!shownCode.matches("[0-9]{6}") || shownExpiry.isEmpty()) {
+                                if ((!showLocked && !shownCode.matches("[0-9]{6}"))
+                                        || shownExpiry.isEmpty()) {
                                     status.setText(
                                             "Could not get your pickup code. Check your shift and"
                                                     + " try again.");
                                     return;
                                 }
-                                status.setText("Show this code to branch staff at pickup.");
+                                status.setText(
+                                        showLocked
+                                                ? "Pickup code locked after too many tries."
+                                                : "Show this code to branch staff at pickup.");
                                 pickupCodeDialog =
                                         new android.app.AlertDialog.Builder(this)
                                                 .setTitle("Branch pickup code")
                                                 .setMessage(
-                                                        shownCode
-                                                                + "\n\n"
-                                                                + "Show this at the branch. Valid"
-                                                                + " until "
-                                                                + shownExpiry
-                                                                + " IST.")
+                                                        showLocked
+                                                                ? "Ask for a new code after "
+                                                                        + shownExpiry
+                                                                        + " IST."
+                                                                : shownCode
+                                                                        + "\n\n"
+                                                                        + "Show this at the branch."
+                                                                        + " Valid until "
+                                                                        + shownExpiry
+                                                                        + " IST.")
                                                 .setPositiveButton("Done", null)
                                                 .show();
                             });

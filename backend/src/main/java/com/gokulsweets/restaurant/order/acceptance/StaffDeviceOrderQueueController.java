@@ -34,17 +34,21 @@ public class StaffDeviceOrderQueueController {
     public ResponseEntity<OrderAcceptance.DeviceQueue> queue(
             @RequestHeader(value = "Authorization", required = false) String bearer,
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) String query) {
+            @RequestParam(required = false) String query,
+            @RequestParam(required = false) String revision) {
         final long started =
                 MethodTiming.start(
-                        StaffDeviceOrderQueueController.class, "queue(String,Integer,String)");
+                        StaffDeviceOrderQueueController.class,
+                        "queue(String,Integer,String,String)");
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(acceptance.deviceQueue(bearer, page, query));
+                    .body(acceptance.deviceQueue(bearer, page, query, revision));
         } finally {
             MethodTiming.finish(
-                    started, StaffDeviceOrderQueueController.class, "queue(String,Integer,String)");
+                    started,
+                    StaffDeviceOrderQueueController.class,
+                    "queue(String,Integer,String,String)");
         }
     }
 

@@ -276,16 +276,16 @@ class StaffSessionLifetimeIntegrationTest {
         var phone = devices.issue(branch, browserSession.token());
         String bearer = "Bearer " + phone.token();
 
-        var response = deviceQueue.queue(bearer, 0, "");
+        var response = deviceQueue.queue(bearer, 0, "", null);
         assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
         assertThat(response.getBody().branchId()).isEqualTo(branch);
         assertThat(response.getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(ownOrder);
-        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token(), 0, ""))
+        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token(), 0, "", null))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         devices.revoke(phone.device().id());
-        assertThatThrownBy(() -> deviceQueue.queue(bearer, 0, ""))
+        assertThatThrownBy(() -> deviceQueue.queue(bearer, 0, "", null))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 
@@ -319,15 +319,28 @@ SELECT id,branch_id,clock_timestamp(),clock_timestamp()+interval '3 minutes',
         queueFixture(owner.getId(), "OTHER-" + prefix + "125");
         var phone = devices.issue(branch, sessions.issue(owner).token());
         String bearer = "Bearer " + phone.token();
-        var first = deviceQueue.queue(bearer, 0, "").getBody();
+        var first = deviceQueue.queue(bearer, 0, "", null).getBody();
         assertThat(first.total()).isEqualTo(126);
         assertThat(first.orders()).hasSize(25);
-        var last = deviceQueue.queue(bearer, 99, "").getBody();
+        var last = deviceQueue.queue(bearer, 99, "", first.revision()).getBody();
         assertThat(last.page()).isEqualTo(5);
         assertThat(last.orders()).hasSize(1);
-        assertThat(deviceQueue.queue(bearer, 9, prefix + "125").getBody().orders())
+        assertThat(deviceQueue.queue(bearer, 0, prefix + "125", null).getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(prefix + "125");
+        var beforeNext = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
+        String firstUnread = beforeNext.orders().getFirst().orderNumber();
+        jdbc.update(
+                """
+UPDATE paid_order_acceptance SET state='ACCEPTED'
+WHERE order_id=(SELECT id FROM orders WHERE order_number=?)
+""",
+                first.orders().getFirst().orderNumber());
+        var restarted = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
+        assertThat(restarted.restarted()).isTrue();
+        assertThat(restarted.page()).isZero();
+        assertThat(restarted.orders()).extracting(Decision::orderNumber).contains(firstUnread);
+        assertThat(restarted.revision()).isNotEqualTo(first.revision());
     }
 
     @Test
@@ -532,6 +545,30 @@ WHERE o.order_number=?
                                 ids.getFirst()))
                 .isNull();
         pilot.requireAssignment(ids.getFirst());
+        long order = ids.getFirst();
+        assertThatThrownBy(() -> pilot.recordSupervisorHandover(order, false, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        org.mockito.Mockito.doThrow(
+                        new org.springframework.security.access.AccessDeniedException("Denied"))
+                .when(deviceAuthorization)
+                .requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+        assertThatThrownBy(
+                        () ->
+                                pilot.recordSupervisorHandover(
+                                        order, false, "Rider and package verified"))
+                .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+        org.mockito.Mockito.doNothing()
+                .when(deviceAuthorization)
+                .requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+        pilot.recordSupervisorHandover(order, false, "Rider and package verified");
+        assertThatThrownBy(() -> pilot.requireSupervisorDeliveryOverride(order, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT action FROM delivery_operations_audit WHERE order_id=?",
+                                String.class,
+                                order))
+                .containsExactly("MANUAL_PICKUP_OVERRIDE");
     }
 
     @Test
@@ -585,11 +622,33 @@ WHERE o.order_number=?
                                 Integer.class,
                                 trip))
                 .isEqualTo(1);
+        jdbc.update(
+                "UPDATE delivery_trip_pickup_codes SET failed_attempts=5 WHERE trip_id=?", trip);
+        var locked = tripPickupCodes.issue(fixture.token(), trip);
+        assertThat(locked.code()).isNull();
+        assertThat(locked.expiresAt()).isEqualTo(code.expiresAt());
+        assertThatThrownBy(
+                        () ->
+                                deliveryTrips.lockForDispatch(
+                                        fixture.branch(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(
+                                                code.code(), correctOrders)))
+                .isInstanceOf(
+                        com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+                .hasMessageContaining("Too many tries");
+        jdbc.update(
+                "UPDATE delivery_trip_pickup_codes SET expires_at=clock_timestamp() WHERE"
+                        + " trip_id=?",
+                trip);
+        var renewed = tripPickupCodes.issue(fixture.token(), trip);
+        assertThat(renewed.code()).matches("[0-9]{6}");
+
         assertThat(
                         deliveryTrips.lockForDispatch(
                                 fixture.branch(),
                                 trip,
-                                new DeliveryTrips.PickupManifest(code.code(), correctOrders)))
+                                new DeliveryTrips.PickupManifest(renewed.code(), correctOrders)))
                 .extracting(DeliveryTrips.StopView::orderNumber)
                 .containsExactlyInAnyOrderElementsOf(correctOrders);
         assertThat(

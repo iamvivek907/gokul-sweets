@@ -512,26 +512,19 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
     }
 
     /**
-     * Allows only a supervisor to manually confirm a grouped delivery, within its promised window.
-     * The shared terminal effects record the authenticated staff actor. Legacy delivery is
-     * unchanged.
+     * Allows only a supervisor to confirm a delivery without the customer code. Records the reason
+     * for both single orders and grouped stops under the caller's order lock.
      */
-    public void requireSupervisorDeliveryOverride(long orderId) {
+    public void requireSupervisorDeliveryOverride(long orderId, String reason) {
         final long started =
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class,
-                        "requireSupervisorDeliveryOverride(long)");
+                        "requireSupervisorDeliveryOverride(long,String)");
         try {
             if (hasActivePartnerBooking(orderId))
                 throw new IllegalStateException(
                         "Use the partner fallback record to verify delivery.");
-            if (!Boolean.TRUE.equals(
-                    jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
-                                    + " order_id=? AND trip_id IS NOT NULL)",
-                            Boolean.class,
-                            orderId))) return;
-            staff.requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+            recordSupervisorHandover(orderId, true, reason);
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
@@ -555,7 +548,37 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
             MethodTiming.finish(
                     started,
                     DeliveryDispatchPilotService.class,
-                    "requireSupervisorDeliveryOverride(long)");
+                    "requireSupervisorDeliveryOverride(long,String)");
+        }
+    }
+
+    /** Audits a code-free handover by an authorized branch supervisor in the order transaction. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordSupervisorHandover(long orderId, boolean delivered, String reason) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class,
+                        "recordSupervisorHandover(long,boolean,String)");
+        try {
+            staff.requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+            String detail = reason == null ? "" : reason.trim();
+            if (detail.isEmpty() || detail.length() > 240)
+                throw new IllegalArgumentException(
+                        "Enter a handover exception reason of up to 240 characters.");
+            jdbc.update(
+                    """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+SELECT branch_id,id,?,?,? FROM orders WHERE id=?
+""",
+                    staff.getCurrentStaff().getId(),
+                    delivered ? "MANUAL_DELIVERY_OVERRIDE" : "MANUAL_PICKUP_OVERRIDE",
+                    detail,
+                    orderId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryDispatchPilotService.class,
+                    "recordSupervisorHandover(long,boolean,String)");
         }
     }
 

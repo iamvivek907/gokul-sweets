@@ -81,6 +81,9 @@ The portal and rider app display the estimated rider payout, separately from the
    rider device, exact trip membership and whole group's readiness, then consumes the code and
    records custody in one transaction. Wrong codes are limited to five attempts per five-minute
    code. The branch code is distinct from the customer's delivery code.
+   After five wrong entries the Rider app shows when a new code can be requested. For a
+   code-free single-order handover, a branch supervisor must verify custody in person and
+   record the reason in Admin Orders. Delivery Dispatch keeps an audit entry for the order.
 4. The rider sees only destinations of accepted trips. After handing over a stop, ask the customer
    for their private four-digit delivery code and enter it to confirm the stop. Existing
    loyalty and customer notification effects run once for the delivered transition. Customer
@@ -234,8 +237,9 @@ transfer flow still owns changes to collected grouped trips. Save proof codes in
 dispatch notes nor partner references.
 
 The native Staff queue can search the entire branch by order number and move between 25-order
-pages. Orders needing an answer are listed first. For high volume drills, use more than 100 paid
-orders and verify the last page, order-number search and branch isolation.
+pages. Orders needing an answer are listed first. If another operator changes the page order,
+the app returns to the first page and tells staff the queue changed. For high volume drills,
+use more than 100 paid orders and verify the last page, order-number search and branch isolation.
 
 Before cancelling a ready order with an active partner booking, verify and record the courier's
 release in Delivery Dispatch. This preserves the reconciliation record and avoids a courier

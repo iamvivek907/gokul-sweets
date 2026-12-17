@@ -27,7 +27,7 @@ public class DeliveryTripPickupCodes {
     private final JdbcTemplate jdbc;
     private final RiderDevices devices;
 
-    /** Code shown privately to the rider, distinct from the customer's delivery code. */
+    /** Private pickup code, or a lockout expiry with no code when attempts are exhausted. */
     public record PickupCode(String code, OffsetDateTime expiresAt) {}
 
     /** Issues or recovers the current code for the signed-in rider's accepted trip. */
@@ -75,7 +75,8 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
                     deviceHash,
                     String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000)));
             return jdbc.queryForObject(
-                    "SELECT code,expires_at FROM delivery_trip_pickup_codes WHERE trip_id=?",
+                    "SELECT CASE WHEN failed_attempts<5 THEN code END,expires_at"
+                            + " FROM delivery_trip_pickup_codes WHERE trip_id=?",
                     (rs, row) ->
                             new PickupCode(rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
                     trip);
@@ -111,15 +112,29 @@ WHERE p.trip_id=? AND t.id=p.trip_id AND d.token_hash=p.device_hash
                             trip,
                             code);
             if (consumed == 1) return;
-            jdbc.update(
-                    """
+            var failed =
+                    jdbc.queryForList(
+                            """
 UPDATE delivery_trip_pickup_codes SET failed_attempts=failed_attempts+1
 WHERE trip_id=? AND expires_at>clock_timestamp() AND failed_attempts<5
+RETURNING failed_attempts
 """,
-                    trip);
+                            Integer.class,
+                            trip);
+            if (failed.contains(5)
+                    || Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_trip_pickup_codes WHERE"
+                                            + " trip_id=? AND expires_at>clock_timestamp() AND"
+                                            + " failed_attempts>=5)",
+                                    Boolean.class,
+                                    trip))) {
+                throw new PickupCodeRejectedException(
+                        "Too many tries. Ask the rider to check when a new pickup code is"
+                                + " available.");
+            }
             throw new PickupCodeRejectedException(
-                    "Pickup code unavailable or incorrect. Check the rider's phone and try the"
-                            + " current code.");
+                    "Pickup code incorrect or expired. Ask the rider to show their current code.");
         } finally {
             MethodTiming.finish(started, DeliveryTripPickupCodes.class, "consume(UUID,String)");
         }

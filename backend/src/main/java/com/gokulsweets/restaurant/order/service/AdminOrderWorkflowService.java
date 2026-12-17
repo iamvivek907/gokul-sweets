@@ -117,12 +117,33 @@ public class AdminOrderWorkflowService {
                         AdminOrderWorkflowService.class,
                         "transitionStatus(String,OrderStatus,String)");
         try {
-            return transitionStatus(orderNumber, targetStatus, pickupCode, null);
+            return transitionStatus(orderNumber, targetStatus, pickupCode, null, null);
         } finally {
             MethodTiming.finish(
                     started,
                     AdminOrderWorkflowService.class,
                     "transitionStatus(String,OrderStatus,String)");
+        }
+    }
+
+    /** Applies a web order transition with a supervisor's verified code-free handover reason. */
+    @Transactional(noRollbackFor = PickupCodeRejectedException.class)
+    public AdminOrderDetailResponse transitionStatus(
+            String orderNumber,
+            OrderStatus targetStatus,
+            String pickupCode,
+            String handoverReason) {
+        final long started =
+                MethodTiming.start(
+                        AdminOrderWorkflowService.class,
+                        "transitionStatus(String,OrderStatus,String,String)");
+        try {
+            return transitionStatus(orderNumber, targetStatus, pickupCode, null, handoverReason);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderWorkflowService.class,
+                    "transitionStatus(String,OrderStatus,String,String)");
         }
     }
 
@@ -133,7 +154,7 @@ public class AdminOrderWorkflowService {
                 MethodTiming.start(
                         AdminOrderWorkflowService.class, "transitionGroupedDispatch(String,UUID)");
         try {
-            return transitionStatus(orderNumber, OrderStatus.OUT_FOR_DELIVERY, null, tripId);
+            return transitionStatus(orderNumber, OrderStatus.OUT_FOR_DELIVERY, null, tripId, null);
         } finally {
             MethodTiming.finish(
                     started,
@@ -144,11 +165,15 @@ public class AdminOrderWorkflowService {
 
     /** Applies one transition with an optional explicitly scoped grouped dispatch. */
     private AdminOrderDetailResponse transitionStatus(
-            String orderNumber, OrderStatus targetStatus, String pickupCode, UUID tripId) {
+            String orderNumber,
+            OrderStatus targetStatus,
+            String pickupCode,
+            UUID tripId,
+            String handoverReason) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         AdminOrderWorkflowService.class,
-                        "transitionStatus(String,OrderStatus,String,UUID)");
+                        "transitionStatus(String,OrderStatus,String,UUID,String)");
         try {
             Order order =
                     orderRepository
@@ -211,8 +236,12 @@ public class AdminOrderWorkflowService {
                 bulkReadiness.requireReady(order.getId());
             if (order.getFulfillmentType() == FulfillmentType.DELIVERY
                     && targetStatus == OrderStatus.OUT_FOR_DELIVERY) {
-                if (tripId == null) dispatch.requireAssignment(order.getId());
-                else dispatch.requireAssignment(order.getId(), tripId);
+                if (tripId == null) {
+                    dispatch.requireAssignment(order.getId());
+                    dispatch.recordSupervisorHandover(order.getId(), false, handoverReason);
+                } else {
+                    dispatch.requireAssignment(order.getId(), tripId);
+                }
             }
             /*
              * =====================================================
@@ -233,7 +262,7 @@ public class AdminOrderWorkflowService {
              * =====================================================
              */
             if (targetStatus == OrderStatus.DELIVERED)
-                dispatch.requireSupervisorDeliveryOverride(order.getId());
+                dispatch.requireSupervisorDeliveryOverride(order.getId(), handoverReason);
             int updatedRows =
                     orderRepository.transitionStatus(order.getId(), currentStatus, targetStatus);
             /*
@@ -292,7 +321,7 @@ public class AdminOrderWorkflowService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     AdminOrderWorkflowService.class,
-                    "transitionStatus(String,OrderStatus,String,UUID)");
+                    "transitionStatus(String,OrderStatus,String,UUID,String)");
         }
     }
 

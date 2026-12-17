@@ -52,9 +52,13 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
                 method:kind==="preview"?"GET":kind==="cancel"?"DELETE":"POST",signal:c.signal,
                 ...(manifest ? {headers:{"Content-Type":"application/json"},body:JSON.stringify(manifest)} : {}),
             });
-            if(!response.ok)throw new Error(kind==="dispatch"
-                ? "Pickup not confirmed. Check the rider’s current code and each order label."
-                : "Trip changed or equipment is unavailable. Refresh the plan.");
+            if(!response.ok){
+                if(kind==="dispatch"){
+                    const error=await response.json().catch(()=>null) as {message?:string}|null;
+                    throw new Error(error?.message || "Pickup not confirmed. Check the current trip and rider code.");
+                }
+                throw new Error("Trip changed or equipment is unavailable. Refresh the plan.");
+            }
             if(kind==="preview"){const result=await response.json() as Proposal;if(!c.signal.aborted)setProposal(result);}
             else if(!c.signal.aborted){
                 const offered=kind==="offer"?await response.json() as string[]:null;

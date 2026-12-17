@@ -65,8 +65,14 @@ struct RiderWorkspaceView: View {
     @State private var confirm: (trip: String, order: Int64)?
     @State private var deliveryCode = ""
     private struct BranchPickupCode: Decodable, Identifiable {
-        let code: String
-        var id: String { code }
+        let code: String?
+        let expiresAt: String
+        var id: String { expiresAt }
+        var expiration: Date? {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            return formatter.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
+        }
     }
     @State private var branchPickupCode: BranchPickupCode?
     private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
@@ -223,10 +229,22 @@ struct RiderWorkspaceView: View {
         .sheet(item: $branchPickupCode) { proof in
             VStack(spacing: 22) {
                 Text("Branch pickup code").font(.title.bold())
-                Text(proof.code).font(.system(size: 48, weight: .bold, design: .monospaced))
-                    .privacySensitive()
-                Text("Show this code to branch staff when collecting these orders.")
-                    .multilineTextAlignment(.center)
+                if let code = proof.code {
+                    Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
+                        .privacySensitive()
+                    Text("Show this code to branch staff at pickup.")
+                        .multilineTextAlignment(.center)
+                    if let expiry = proof.expiration {
+                        Text("Valid until \(ist(Int64(expiry.timeIntervalSince1970)))")
+                    }
+                } else {
+                    Text("Too many wrong tries").font(.headline)
+                    if let expiry = proof.expiration {
+                        Text("Ask for a new code after \(ist(Int64(expiry.timeIntervalSince1970))).")
+                    }
+                    Text("Close this screen, then tap Show branch pickup code again.")
+                        .multilineTextAlignment(.center)
+                }
                 Button("Done") { branchPickupCode = nil }.buttonStyle(.borderedProminent)
             }
             .padding(26)

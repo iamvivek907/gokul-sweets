@@ -491,8 +491,8 @@ function getTransitionLabel(
         switch (currentStatus) {
             case "CONFIRMED": return "Start Preparation";
             case "PREPARING": return "Mark Ready for Delivery";
-            case "READY_FOR_DELIVERY": return "Record Rider Handoff";
-            case "OUT_FOR_DELIVERY": return "Confirm Delivered";
+            case "READY_FOR_DELIVERY": return "Supervisor pickup exception";
+            case "OUT_FOR_DELIVERY": return "Supervisor delivery exception";
             default: return null;
         }
     }
@@ -2160,16 +2160,25 @@ export default function AdminOrdersPage() {
         }
 
 
-        if (
-            targetStatus
-            === "PICKED_UP" || targetStatus === "DELIVERED"
-        ) {
+        let handoverExceptionReason: string | undefined;
+        if (targetStatus === "OUT_FOR_DELIVERY" || targetStatus === "DELIVERED") {
+            if (!hasPermission("BRANCH_MANAGE")) return;
+            const reason = window.prompt(
+                targetStatus === "OUT_FOR_DELIVERY"
+                    ? `Only continue if you verified the assigned rider and the label on order ${selectedOrder.orderNumber}. Why is pickup being recorded without a code?`
+                    : `Only continue if you verified order ${selectedOrder.orderNumber} reached the customer. Why is delivery being recorded without a code?`
+            );
+            if (reason === null) return;
+            handoverExceptionReason = reason.trim();
+            if (!handoverExceptionReason || handoverExceptionReason.length > 240) {
+                setOrderActionError("Enter a handover exception reason of up to 240 characters.");
+                return;
+            }
+        } else if (targetStatus === "PICKED_UP") {
 
             const confirmed =
                 window.confirm(
-                    targetStatus === "DELIVERED"
-                        ? `Confirm that order ${selectedOrder.orderNumber} has reached the customer?`
-                        : `Mark order ${selectedOrder.orderNumber} as picked up?`
+                    `Mark order ${selectedOrder.orderNumber} as picked up?`
                 );
 
 
@@ -2202,7 +2211,8 @@ export default function AdminOrdersPage() {
                     selectedOrder.orderNumber,
                     {
                         status:
-                            targetStatus
+                            targetStatus,
+                        handoverExceptionReason
                     },
                     authorization
                 );
@@ -4871,7 +4881,8 @@ function OrderDetailDrawer({
             ? false
             : hasPermission(
                 requiredPermission
-            );
+            ) && ((requiredPermission !== "ORDER_DISPATCH_DELIVERY" && requiredPermission !== "ORDER_CONFIRM_DELIVERY")
+                || hasPermission("BRANCH_MANAGE"));
     
     const canPrintKot =
     order !== null

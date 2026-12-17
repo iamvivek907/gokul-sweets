@@ -15,6 +15,7 @@ struct StaffQueueView: View {
     @State private var orderSearch = ""
     @State private var activeSearch = ""
     @State private var queuePage = 0
+    @State private var queueRevision: String?
 
     private struct Attempt {
         let id = UUID()
@@ -119,7 +120,7 @@ struct StaffQueueView: View {
                                 .buttonStyle(.bordered).disabled(request != nil || (page + 1) * StaffQueue.pageSize >= total)
                         }
                     }
-                    if !pickupTrips.isEmpty {
+                    if !DeviceAccess.read().isEmpty && !pickupTrips.isEmpty {
                         Section("Grouped delivery pickups") {
                             ForEach(pickupTrips) { trip in
                                 VStack(alignment:.leading,spacing:6) {
@@ -210,6 +211,7 @@ struct StaffQueueView: View {
         guard request == nil else { return }
         activeSearch = String(search.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
         queuePage = max(0, page)
+        if queuePage == 0 { queueRevision = nil }
         queue = nil
         loadQueue()
     }
@@ -223,11 +225,12 @@ struct StaffQueueView: View {
             return
         }
         let requestedPage = queuePage
+        let revision = queueRevision
         let search = activeSearch
         if queue == nil { status = "Checking your assigned branch…" }
         request = Task {
             do {
-                let result = try await StaffQueue.load(token: token, page: requestedPage, search: search)
+                let result = try await StaffQueue.load(token: token, page: requestedPage, search: search, revision: revision)
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 if token != DeviceAccess.read() {
                     DeviceAccess.save(token)
@@ -235,6 +238,7 @@ struct StaffQueueView: View {
                 }
                 queue = result
                 queuePage = result.page ?? 0
+                queueRevision = result.revision
                 if let data = try? await DeviceAPI.request("staff/trips",token:token),
                    let pickups=try? JSONDecoder().decode(PickupList.self,from:data),
                    !Task.isCancelled,credential==enteredCredential {pickupTrips=pickups.trips}
@@ -244,12 +248,20 @@ struct StaffQueueView: View {
                 status = result.orders.isEmpty
                     ? (search.isEmpty ? "No paid orders in the queue." : "No orders match that number.")
                     : "\(result.total ?? result.orders.count) orders"
+                if result.restarted == true { status += "\nOrders changed. Back to the first page." }
             } catch {
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 queue = nil
                 if let failure = error as? DeviceAPI.Failure, [401, 403].contains(failure.status) {
                     DeviceAccess.clear()
                     credential = ""
+                    pickupTrips = []
+                    orderSearch = ""
+                    activeSearch = ""
+                    queuePage = 0
+                    queueRevision = nil
+                    alertStatus = ""
+                    updateAvailable = false
                     attempts = [:]
                     status = "Your device session expired or lost access. Get a new credential."
                 } else {
@@ -290,7 +302,7 @@ struct StaffQueueView: View {
                 if result.state != "PENDING" {
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total)
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {
@@ -312,6 +324,7 @@ struct StaffQueueView: View {
         orderSearch = ""
         activeSearch = ""
         queuePage = 0
+        queueRevision = nil
         attempts = [:]
         alertStatus = ""
         status = "Signed out on this device. If offline, ask your supervisor to revoke it."
@@ -353,6 +366,8 @@ private struct StaffQueue: Decodable {
     let orders: [Decision]
     let page: Int?
     let total: Int?
+    let revision: String?
+    let restarted: Bool?
     static let pageSize = 25
 
     struct Decision: Decodable, Identifiable {
@@ -376,10 +391,11 @@ private struct StaffQueue: Decodable {
         }
     }
 
-    static func load(token: String, page: Int, search: String) async throws -> StaffQueue {
+    static func load(token: String, page: Int, search: String, revision: String?) async throws -> StaffQueue {
         let data = try await DeviceAPI.request("staff/order-acceptance", token: token, query: [
             URLQueryItem(name: "page", value: String(page)),
-            URLQueryItem(name: "query", value: search)
+            URLQueryItem(name: "query", value: search),
+            URLQueryItem(name: "revision", value: revision)
         ])
         return try JSONDecoder().decode(StaffQueue.self, from: data)
     }
