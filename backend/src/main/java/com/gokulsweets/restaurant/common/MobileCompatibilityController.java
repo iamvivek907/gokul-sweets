@@ -40,7 +40,10 @@ public class MobileCompatibilityController {
                     .cacheControl(CacheControl.noStore())
                     .body(
                             new Compatibility(
-                                    1, recommendedBuild, staffDeviceSessions, riderDevices));
+                                    1,
+                                    recommendedBuild,
+                                    staffDeviceSessions.available(),
+                                    riderDevices));
         } finally {
             MethodTiming.finish(started, MobileCompatibilityController.class, "compatibility()");
         }
