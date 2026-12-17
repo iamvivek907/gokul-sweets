@@ -28,6 +28,7 @@ public class StaffDeviceOrderQueueController {
      * cookie cannot authorize this read.
      *
      * @param bearer staff device Authorization header
+     * @param scope pending, handled or all for a paged request
      * @return private, non-cacheable branch queue
      */
     @GetMapping("/api/mobile/v1/staff/order-acceptance")
@@ -35,20 +36,21 @@ public class StaffDeviceOrderQueueController {
             @RequestHeader(value = "Authorization", required = false) String bearer,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) String query,
-            @RequestParam(required = false) String revision) {
+            @RequestParam(required = false) String revision,
+            @RequestParam(defaultValue = "all") String scope) {
         final long started =
                 MethodTiming.start(
                         StaffDeviceOrderQueueController.class,
-                        "queue(String,Integer,String,String)");
+                        "queue(String,Integer,String,String,String)");
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(acceptance.deviceQueue(bearer, page, query, revision));
+                    .body(acceptance.deviceQueue(bearer, page, query, revision, scope));
         } finally {
             MethodTiming.finish(
                     started,
                     StaffDeviceOrderQueueController.class,
-                    "queue(String,Integer,String,String)");
+                    "queue(String,Integer,String,String,String)");
         }
     }
 

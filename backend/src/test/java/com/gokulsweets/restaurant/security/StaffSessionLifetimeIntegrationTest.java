@@ -333,16 +333,19 @@ class StaffSessionLifetimeIntegrationTest {
         var phone = devices.issue(branch, browserSession.token());
         String bearer = "Bearer " + phone.token();
 
-        var response = deviceQueue.queue(bearer, 0, "", null);
+        var response = deviceQueue.queue(bearer, 0, "", null, "pending");
         assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
         assertThat(response.getBody().branchId()).isEqualTo(branch);
         assertThat(response.getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(ownOrder);
-        assertThatThrownBy(() -> deviceQueue.queue("Bearer " + browserSession.token(), 0, "", null))
+        assertThatThrownBy(
+                        () ->
+                                deviceQueue.queue(
+                                        "Bearer " + browserSession.token(), 0, "", null, "pending"))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         devices.revoke(phone.device().id());
-        assertThatThrownBy(() -> deviceQueue.queue(bearer, 0, "", null))
+        assertThatThrownBy(() -> deviceQueue.queue(bearer, 0, "", null, "pending"))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 
@@ -376,20 +379,20 @@ SELECT id,branch_id,clock_timestamp(),clock_timestamp()+interval '3 minutes',
         queueFixture(owner.getId(), "OTHER-" + prefix + "125");
         var phone = devices.issue(branch, sessions.issue(owner).token());
         String bearer = "Bearer " + phone.token();
-        var first = deviceQueue.queue(bearer, 0, "", null).getBody();
+        var first = deviceQueue.queue(bearer, 0, "", null, "pending").getBody();
         assertThat(first.total()).isEqualTo(126);
         assertThat(first.orders()).hasSize(25);
         var last = first;
         for (int page = 1; page <= 5; page++) {
-            last = deviceQueue.queue(bearer, page, "", last.revision()).getBody();
+            last = deviceQueue.queue(bearer, page, "", last.revision(), "pending").getBody();
         }
         assertThat(last.page()).isEqualTo(5);
         assertThat(last.orders()).hasSize(1);
         assertThat(last.revision()).isNull();
-        assertThat(deviceQueue.queue(bearer, 0, prefix + "125", null).getBody().orders())
+        assertThat(deviceQueue.queue(bearer, 0, prefix + "125", null, "all").getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(prefix + "125");
-        var beforeNext = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
+        var beforeNext = deviceQueue.queue(bearer, 1, "", first.revision(), "pending").getBody();
         String firstUnread = beforeNext.orders().getFirst().orderNumber();
         jdbc.update(
                 """
@@ -400,10 +403,23 @@ WHERE order_id=(SELECT id FROM orders WHERE order_number=?)
         jdbc.update(
                 "UPDATE orders SET order_status='PREPARING' WHERE order_number=?",
                 first.orders().getLast().orderNumber());
-        var continued = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
+        var continued = deviceQueue.queue(bearer, 1, "", first.revision(), "pending").getBody();
         assertThat(continued.restarted()).isFalse();
         assertThat(continued.page()).isEqualTo(1);
         assertThat(continued.orders().getFirst().orderNumber()).isEqualTo(firstUnread);
+        // Another shift can have many accepted orders still waiting for preparation.
+        jdbc.update(
+                """
+UPDATE paid_order_acceptance SET state='ACCEPTED'
+WHERE order_id IN (SELECT id FROM orders WHERE branch_id=? AND order_number LIKE ?
+  AND order_status='CONFIRMED' ORDER BY id LIMIT 40)
+""",
+                branch,
+                prefix + "%");
+        var handled = deviceQueue.queue(bearer, 0, "", null, "handled").getBody();
+        assertThat(handled.orders()).hasSize(25).allMatch(item -> item.state().equals("ACCEPTED"));
+        var urgent = deviceQueue.queue(bearer, 0, "", null, "pending").getBody();
+        assertThat(urgent.orders()).hasSize(25).allMatch(item -> item.state().equals("PENDING"));
     }
 
     @Test
@@ -555,6 +571,17 @@ WHERE o.order_number=?
                 .isEqualTo(26.8);
         assertThatThrownBy(() -> riderDevices.location(token, 26.8, 84.1, sample - 121000, 10))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        // A physically returned parcel has no active partner custody and must survive
+        // candidate discovery, offer validation and rider acceptance.
+        jdbc.update(
+                """
+INSERT INTO delivery_partner_fallback(order_id,booking_key,reference,state,updated_by)
+VALUES (?,?,?,'RETURNED',?)
+""",
+                ids.getFirst(),
+                UUID.randomUUID(),
+                "TEST-RETURN-" + UUID.randomUUID(),
+                deviceAuthorization.getCurrentStaff().getId());
         var proposal = deliveryTrips.preview(branch);
         assertThat(proposal.plan().trips()).hasSize(1);
         assertThat(proposal.plan().trips().getFirst().stops()).hasSize(3);

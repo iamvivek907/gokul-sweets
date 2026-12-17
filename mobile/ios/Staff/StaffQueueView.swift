@@ -16,6 +16,7 @@ struct StaffQueueView: View {
     @State private var updateAvailable = false
     @State private var orderSearch = ""
     @State private var activeSearch = ""
+    @State private var showHandled = false
     @State private var queuePage = 0
     @State private var queueCursors: [Int: String] = [:]
 
@@ -68,13 +69,24 @@ struct StaffQueueView: View {
                             Button("Search orders") { openQueuePage(0, search: orderSearch) }
                                 .buttonStyle(.borderedProminent).disabled(request != nil)
                             if !activeSearch.isEmpty {
-                                Button("Show all orders") {
+                                Button("Clear search") {
                                     orderSearch = ""
                                     openQueuePage(0, search: "")
                                 }.disabled(request != nil)
                             }
                         }
-                        Button("Refresh queue", action: loadQueue).disabled(request != nil)
+                        if activeSearch.isEmpty {
+                            Picker("Queue view", selection: $showHandled) {
+                                Text("Needs a reply").tag(false)
+                                Text("Handled").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .disabled(request != nil)
+                            .onChange(of: showHandled) { _ in
+                                if !DeviceAccess.read().isEmpty { openQueuePage(0, search: "") }
+                            }
+                        }
+                        Button("Refresh queue") { openQueuePage(0, search: activeSearch) }.disabled(request != nil)
                     }
                     Text(status)
                         .foregroundStyle(.secondary)
@@ -257,10 +269,11 @@ struct StaffQueueView: View {
         let requestedPage = queuePage
         let revision = queueCursors[requestedPage]
         let search = activeSearch
+        let scope = search.isEmpty ? (showHandled ? "handled" : "pending") : "all"
         if queue == nil { status = "Checking your assigned branch…" }
         request = Task {
             do {
-                let result = try await StaffQueue.load(token: token, page: requestedPage, search: search, revision: revision)
+                let result = try await StaffQueue.load(token: token, page: requestedPage, search: search, revision: revision, scope: scope)
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 if token != DeviceAccess.read() {
                     DeviceAccess.save(token)
@@ -283,7 +296,7 @@ struct StaffQueueView: View {
                 guard !Task.isCancelled,credential==enteredCredential else{return}
                 for order in result.orders where order.state != "PENDING" { attempts.removeValue(forKey: order.id) }
                 status = result.orders.isEmpty
-                    ? (search.isEmpty ? "No paid orders in the queue." : "No orders match that number.")
+                    ? (search.isEmpty ? (scope == "handled" ? "No handled orders." : "No orders need a reply.") : "No orders match that number.")
                     : "\(result.total ?? result.orders.count) orders"
                 if result.restarted == true { status += "\nOrders changed. Back to the first page." }
             } catch {
@@ -355,6 +368,7 @@ struct StaffQueueView: View {
         credential = ""
         orderSearch = ""
         activeSearch = ""
+        showHandled = false
         queuePage = 0
         queueCursors = [:]
         alertStatus = ""
@@ -372,6 +386,7 @@ struct StaffQueueView: View {
         credential = ""
         orderSearch = ""
         activeSearch = ""
+        showHandled = false
         queuePage = 0
         queueCursors = [:]
         attempts = [:]
@@ -440,11 +455,12 @@ private struct StaffQueue: Decodable {
         }
     }
 
-    static func load(token: String, page: Int, search: String, revision: String?) async throws -> StaffQueue {
+    static func load(token: String, page: Int, search: String, revision: String?, scope: String) async throws -> StaffQueue {
         let data = try await DeviceAPI.request("staff/order-acceptance", token: token, query: [
             URLQueryItem(name: "page", value: String(page)),
             URLQueryItem(name: "query", value: search),
-            URLQueryItem(name: "revision", value: revision)
+            URLQueryItem(name: "revision", value: revision),
+            URLQueryItem(name: "scope", value: scope)
         ])
         return try JSONDecoder().decode(StaffQueue.self, from: data)
     }

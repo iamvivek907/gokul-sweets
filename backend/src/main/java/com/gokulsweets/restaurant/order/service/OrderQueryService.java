@@ -42,12 +42,14 @@ public class OrderQueryService {
     private final JdbcTemplate jdbc;
 
     /**
-     * Returns customer order.
+     * Reads customer order status and partner-return revision from the same database snapshot.
      *
      * @param orderNumber the order number
      * @return the get customer order result
      */
-    @Transactional(readOnly = true)
+    @Transactional(
+            readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public CustomerOrderResponse getCustomerOrder(String orderNumber) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(OrderQueryService.class, "getCustomerOrder(String)");

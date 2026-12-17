@@ -61,6 +61,8 @@ public final class MainActivity extends Activity {
     private TextView status;
     private LinearLayout rows;
     private LinearLayout queueControls;
+    private Button queueViewToggle;
+    private boolean showHandled;
     private LinearLayout pageControls;
     private EditText orderSearch;
     private Button previousPage;
@@ -141,7 +143,7 @@ public final class MainActivity extends Activity {
         refresh = new Button(this);
         refresh.setOnClickListener(view -> {
             if (vault.read().isEmpty()) signIn();
-            else loadQueue();
+            else openQueuePage(0, activeSearch);
         });
         content.addView(refresh);
         status = new TextView(this);
@@ -164,6 +166,12 @@ public final class MainActivity extends Activity {
                     openQueuePage(0, orderSearch.getText().toString());
                     return true;
                 });
+        queueViewToggle = action(queueControls, "View handled orders", () -> {
+            if (deciding || vault.read().isEmpty()) return;
+            showHandled = !showHandled;
+            queueViewToggle.setText(showHandled ? "View orders needing a reply" : "View handled orders");
+            openQueuePage(0, activeSearch);
+        });
         queueControls.addView(orderSearch);
         action(
                 queueControls,
@@ -171,7 +179,7 @@ public final class MainActivity extends Activity {
                 () -> openQueuePage(0, orderSearch.getText().toString()));
         action(
                 queueControls,
-                "Show all orders",
+                "Clear search",
                 () -> {
                     orderSearch.setText("");
                     openQueuePage(0, "");
@@ -299,6 +307,7 @@ public final class MainActivity extends Activity {
         username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
         if (!signedIn) pageControls.setVisibility(View.GONE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         refresh.setText(signedIn ? "Refresh queue" : "Sign in");
@@ -313,6 +322,7 @@ public final class MainActivity extends Activity {
         queuePage = Math.max(0, page);
         if (queuePage == 0) queueCursors.clear();
         activeSearch = search.trim();
+        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
         rows.removeAllViews();
         pageControls.setVisibility(View.GONE);
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
@@ -330,6 +340,7 @@ public final class MainActivity extends Activity {
         int requestedPage = queuePage;
         String revision = queueCursors.getOrDefault(requestedPage, "");
         String search = activeSearch;
+        String scope = search.isEmpty() ? (showHandled ? "handled" : "pending") : "all";
         QueueRequest request = new QueueRequest();
         activeRequest = request;
         refresh.setEnabled(false);
@@ -342,7 +353,7 @@ public final class MainActivity extends Activity {
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
                                 result =
-                                        fetchQueue(token, requestedPage, search, revision, request);
+                                        fetchQueue(token, requestedPage, search, revision, scope, request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -406,7 +417,7 @@ public final class MainActivity extends Activity {
     }
 
     private JSONObject fetchQueue(
-            String token, int page, String search, String revision, QueueRequest request)
+            String token, int page, String search, String revision, String scope, QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
@@ -416,7 +427,7 @@ public final class MainActivity extends Activity {
                                 + "&query="
                                 + Uri.encode(search)
                                 + "&revision="
-                                + Uri.encode(revision));
+                                + Uri.encode(revision) + "&scope=" + scope);
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -461,7 +472,7 @@ public final class MainActivity extends Activity {
             status.setText(
                     items.length() == 0
                             ? (activeSearch.isEmpty()
-                                    ? "No paid orders in the queue."
+                                    ? (showHandled ? "No handled orders." : "No orders need a reply.")
                                     : "No orders match that number.")
                             : "Branch " + branch + " · " + total + " orders");
             if (queue.optBoolean("restarted"))
@@ -722,6 +733,8 @@ public final class MainActivity extends Activity {
         resetQueue();
         attempts.clear();
         queueCursors.clear();
+        showHandled = false;
+        queueViewToggle.setText("View handled orders");
         queuePage = 0;
         activeSearch = "";
         orderSearch.setText("");
@@ -750,6 +763,8 @@ public final class MainActivity extends Activity {
         settingsOpen = false;
         orderSearch.setText("");
         activeSearch = "";
+        showHandled = false;
+        queueViewToggle.setText("View handled orders");
         queuePage = 0;
         queueCursors.clear();
         renderAccess();

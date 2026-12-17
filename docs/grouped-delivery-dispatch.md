@@ -236,9 +236,10 @@ An unconfirmed external booking blocks handover until staff resolves it. The exi
 transfer flow still owns changes to collected grouped trips. Save proof codes in neither the
 dispatch notes nor partner references.
 
-The native Staff queue can search the entire branch by order number and move between 25-order
-pages in response-deadline order. A page starts after the last order displayed on the previous
-page, even when another operator handled or removed that order. For high volume drills, use
+The native Staff queue opens on orders that need a reply. Staff can switch to handled orders
+or search both lists by order number. Each list uses 25-order pages in response-deadline order.
+A page starts after the last order on the previous page, even when another operator handled or
+removed that order. For high volume drills, use
 more than 100 paid orders and verify the last page, order-number search and branch isolation.
 
 Before cancelling a ready order with an active partner booking, verify and record the courier's
@@ -259,5 +260,6 @@ has received the parcel. Record the return against the current partner reference
 returns to **Ready at branch**, the customer timeline reflects the return, and dispatch can
 verify a new booking. Delivery Operations keeps the original booking and return in its audit.
 
-During a dispatch pilot rollback, a branch manager can resume an existing checkout pause.
+During a dispatch pilot rollback, a branch manager can resume an existing checkout pause and
+reconcile already booked or collected partner orders from Delivery Exceptions.
 The partner pickup guard stays in place until branch staff reconcile the booking.

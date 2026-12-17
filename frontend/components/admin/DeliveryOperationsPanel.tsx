@@ -8,6 +8,8 @@ type Snapshot = {
     checkout: {paused: boolean; reason: string};
     cases: {orderId: number; orderNumber: string; kind: string; owner: string | null; since: string}[];
     bookings: Booking[];
+    bookingOrderNumbers?: Record<number, string>;
+    pilotEnabled?: boolean;
     audit: {action: string; reason: string; actor: string; at: string}[];
 };
 type Order = {orderId: number; orderNumber: string; orderStatus: string};
@@ -42,11 +44,25 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     const bookingScope = bookingVersion(order, activeBooking);
     const [selectedAction, setSelectedAction] = useState<{order: string; scope: string; value: string} | null>(null);
     const action = selectedAction?.scope === bookingScope ? selectedAction.value : "";
-    const eligibleOrders = rows.filter(row => {
-        const booking = snapshot?.bookings.find(value => value.orderId === row.orderId);
-        if (booking?.state === "COLLECTED") return canComplete;
-        return canDispatch && row.orderStatus === "READY_FOR_DELIVERY";
-    });
+    const eligibleOrders = new Map<number, string>();
+    if (snapshot) {
+        for (const booking of snapshot.bookings) {
+            if (booking.state === "COLLECTED" ? canComplete : canDispatch) {
+                eligibleOrders.set(booking.orderId, snapshot.bookingOrderNumbers?.[booking.orderId]
+                    ?? rows.find(row => row.orderId === booking.orderId)?.orderNumber
+                    ?? `Order #${booking.orderId}`);
+            }
+        }
+        if (canDispatch && snapshot.pilotEnabled !== false) {
+            for (const row of rows) {
+                if (row.orderStatus === "READY_FOR_DELIVERY"
+                    && !snapshot.bookings.some(booking => booking.orderId === row.orderId)) {
+                    eligibleOrders.set(row.orderId, row.orderNumber);
+                }
+            }
+        }
+    }
+
 
     const reload = useCallback(async (signal: AbortSignal) => {
         const revision = ++snapshots.current;
@@ -131,7 +147,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     function submitBooking(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const orderId = Number(order);
-        if (!action || !eligibleOrders.some(row => row.orderId === orderId)) return;
+        if (!action || !eligibleOrders.has(orderId)) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         const reason = String(data.get("reason") ?? "").trim();
@@ -166,7 +182,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         {message && <p role="status" className="rounded-lg bg-white p-3 text-sm text-stone-800">{message}</p>}
         {snapshot && <>
             {snapshot.checkout.paused && <p className="text-sm text-stone-800">{snapshot.checkout.reason}</p>}
-            {canPause && <form className="flex flex-wrap gap-2" onSubmit={event => {
+            {canPause && (snapshot.pilotEnabled !== false || snapshot.checkout.paused) && <form className="flex flex-wrap gap-2" onSubmit={event => {
                 event.preventDefault();
                 const form = event.currentTarget;
                 const reason = new FormData(form).get("reason");
@@ -182,7 +198,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     <p>{value.orderNumber} · {value.owner || "Branch owner needed"}</p>
                     <p className="text-stone-700">Since {time.format(new Date(value.since))} IST</p>
                 </li>)}</ul> : <p className="text-sm text-stone-700">No unresolved delivery exceptions.</p>}
-            {eligibleOrders.length > 0 && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
+            {eligibleOrders.size > 0 && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
                 <h3 className="font-semibold">Partner fallback</h3>
                 <p className="text-sm text-stone-700">Record the booking from the partner. If the outcome is unclear, verify it before arranging another pickup.</p>
                 <div className="flex flex-wrap gap-2">
@@ -191,7 +207,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                         setSelectedAction(null);
                     }} aria-label="Partner booking order" className={inputClass}>
                         <option value="">Choose a delivery</option>
-                        {eligibleOrders.map(row => <option key={row.orderId} value={row.orderId}>{row.orderNumber}</option>)}
+                        {Array.from(eligibleOrders, ([id, number]) => <option key={id} value={id}>{number}</option>)}
                     </select>
                     <select required disabled={busy || !order} value={action} name="state" aria-label="Partner booking status" className={inputClass}
                         onChange={event => setSelectedAction({order, scope: bookingScope, value: event.target.value})}>
@@ -204,7 +220,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                                 <option value="COLLECTED">Verify partner pickup</option>
                                 <option value="RELEASED">Partner release verified</option>
                             </> : <>
-                                <option value="UNCERTAIN">Booking unconfirmed</option>
+                                {snapshot.pilotEnabled !== false && <option value="UNCERTAIN">Booking unconfirmed</option>}
                                 <option value="CONFIRMED">Partner confirmed</option>
                                 {activeBooking && <option value="RELEASED">Partner release verified</option>}
                             </>}

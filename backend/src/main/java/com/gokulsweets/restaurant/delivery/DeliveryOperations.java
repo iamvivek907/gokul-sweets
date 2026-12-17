@@ -16,8 +16,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** Branch-scoped support, checkout controls and manually reconciled partner bookings. */
 @Service
@@ -44,7 +46,15 @@ public class DeliveryOperations {
 
     /** Dashboard snapshot for one authorized branch. */
     public record Snapshot(
-            Pause checkout, List<Case> cases, List<Booking> bookings, List<Event> audit) {}
+            Pause checkout,
+            List<Case> cases,
+            List<Booking> bookings,
+            List<Event> audit,
+            Map<Long, String> bookingOrderNumbers,
+            boolean pilotEnabled) {}
+
+    /** Active booking with its branch-visible order number for recovery during a rollback. */
+    private record BookingRow(Booking booking, String orderNumber) {}
 
     /** Updates a manually recorded booking against the active booking the operator reviewed. */
     public record BookingCommand(
@@ -113,18 +123,20 @@ LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIM
             var bookings =
                     jdbc.query(
                             """
-SELECT f.order_id,f.booking_key,f.reference,f.state
+SELECT f.order_id,f.booking_key,f.reference,f.state,o.order_number
 FROM delivery_partner_fallback f JOIN orders o ON o.id=f.order_id
 WHERE o.branch_id=? AND o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
   AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED')
 ORDER BY f.updated_at DESC,f.order_id
 """,
                             (rs, i) ->
-                                    new Booking(
-                                            rs.getLong(1),
-                                            rs.getObject(2, UUID.class),
-                                            rs.getString(3),
-                                            rs.getString(4)),
+                                    new BookingRow(
+                                            new Booking(
+                                                    rs.getLong(1),
+                                                    rs.getObject(2, UUID.class),
+                                                    rs.getString(3),
+                                                    rs.getString(4)),
+                                            rs.getString(5)),
                             branch);
             var audit =
                     jdbc.query(
@@ -151,8 +163,14 @@ SELECT action,reason,actor,occurred_at FROM (
             return new Snapshot(
                     pauses.isEmpty() ? new Pause(false, "") : pauses.getFirst(),
                     cases,
-                    bookings,
-                    audit);
+                    bookings.stream().map(BookingRow::booking).toList(),
+                    audit,
+                    bookings.stream()
+                            .collect(
+                                    Collectors.toMap(
+                                            row -> row.booking().orderId(),
+                                            BookingRow::orderNumber)),
+                    flags.isDeliveryDispatchPilot());
         } finally {
             MethodTiming.finish(started, DeliveryOperations.class, "snapshot(long)");
         }

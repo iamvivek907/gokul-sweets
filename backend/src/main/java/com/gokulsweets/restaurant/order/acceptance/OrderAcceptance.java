@@ -332,15 +332,17 @@ ON CONFLICT(order_id) DO NOTHING
      * @param page zero-based page of matching orders, or null for the older queue format
      * @param query optional order-number search
      * @param revision cursor returned for the requested page
+     * @param scope orders awaiting a reply, handled orders, or the full search
      * @return assigned branch and its current queue
      */
     @Transactional(
             readOnly = true,
             isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public DeviceQueue deviceQueue(String bearer, Integer page, String query, String revision) {
+    public DeviceQueue deviceQueue(
+            String bearer, Integer page, String query, String revision, String scope) {
         final long started =
                 MethodTiming.start(
-                        OrderAcceptance.class, "deviceQueue(String,Integer,String,String)");
+                        OrderAcceptance.class, "deviceQueue(String,Integer,String,String,String)");
         try {
             var device = devices.verify(bearer);
             if (page == null) {
@@ -351,13 +353,23 @@ ON CONFLICT(order_id) DO NOTHING
             if (page < 0 || search.length() > 40)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Check the order search or page.");
+            String stateFilter =
+                    switch (scope) {
+                        case "pending" -> " AND a.state='PENDING'";
+                        case "handled" -> " AND a.state<>'PENDING'";
+                        case "all" -> "";
+                        default ->
+                                throw new ResponseStatusException(
+                                        HttpStatus.BAD_REQUEST, "Choose a queue view.");
+                    };
             String filter =
                     """
 FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
 LEFT JOIN staff_users u ON u.id=a.handler_id
 WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
   AND strpos(lower(o.order_number),?)>0
-""";
+"""
+                            + stateFilter;
             long total =
                     jdbc.queryForObject(
                             "SELECT count(*) " + filter, Long.class, device.branchId(), search);
@@ -412,7 +424,9 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
                     restarted);
         } finally {
             MethodTiming.finish(
-                    started, OrderAcceptance.class, "deviceQueue(String,Integer,String,String)");
+                    started,
+                    OrderAcceptance.class,
+                    "deviceQueue(String,Integer,String,String,String)");
         }
     }
 

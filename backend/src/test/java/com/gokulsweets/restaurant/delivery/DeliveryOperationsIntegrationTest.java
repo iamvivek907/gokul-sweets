@@ -150,6 +150,47 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
     }
 
     @Test
+    void rollbackExposesOrderNumberAndAllowsVerifiedReturnOfCollectedBooking() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-X-" + id);
+        long order = readyDelivery(branch, id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        UUID key = UUID.randomUUID();
+        String reference = "Courier-" + id;
+        var confirmed =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key, reference, "CONFIRMED", "Partner booked", null));
+        var collected =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key, reference, "COLLECTED", "Verified pickup", confirmed));
+        fixture.flags().setDeliveryDispatchPilot(false);
+
+        var duringRollback = service.snapshot(branch);
+        assertThat(duringRollback.pilotEnabled()).isFalse();
+        assertThat(duringRollback.bookings()).containsExactly(collected);
+        assertThat(duringRollback.bookingOrderNumbers()).containsEntry(order, "S5-" + id);
+        assertThat(
+                        service.recordBooking(
+                                        branch,
+                                        order,
+                                        new DeliveryOperations.BookingCommand(
+                                                key,
+                                                reference,
+                                                "RETURNED",
+                                                "Branch verified parcel return",
+                                                collected))
+                                .state())
+                .isEqualTo("RETURNED");
+    }
+
+    @Test
     void partnerPickupAndDeliveryKeepCustodyOnTheVerifiedBooking() {
         String id = UUID.randomUUID().toString().substring(0, 8);
         long branch = branch("S5-C-" + id);

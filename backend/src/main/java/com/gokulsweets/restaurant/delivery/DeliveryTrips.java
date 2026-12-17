@@ -294,7 +294,7 @@ LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
 WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
   AND (a.order_id IS NULL OR a.state='ACCEPTED')
   AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
-  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
+  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
   AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes'
   AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()+interval '2 minutes'
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=clock_timestamp()+interval '2 minutes')
@@ -733,7 +733,7 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
  LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
  WHERE o.id=? AND o.branch_id=? AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
  AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY') AND (a.order_id IS NULL OR a.state='ACCEPTED')
- AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
+ AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=to_timestamp(?) AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?)
  AND (o.estimated_ready_at IS NULL OR o.order_status='READY_FOR_DELIVERY'
       OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?))
@@ -1320,7 +1320,7 @@ WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','R
        AND (o.estimated_ready_at IS NULL OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
   AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at+make_interval(secs=>?)>t.depart_at)
   AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
-  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state<>'RELEASED')
+  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
 ON CONFLICT(order_id) DO UPDATE SET rider_id=excluded.rider_id,window_id=excluded.window_id,state='ASSIGNED',trip_id=excluded.trip_id,outcome=NULL,updated_at=CURRENT_TIMESTAMP
 WHERE delivery_pilot_assignments.state='EXCEPTION'
 """,
