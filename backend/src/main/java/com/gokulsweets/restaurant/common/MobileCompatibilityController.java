@@ -1,6 +1,9 @@
 package com.gokulsweets.restaurant.common;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.StaffDeviceSessions;
+
+import lombok.RequiredArgsConstructor;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
@@ -10,12 +13,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** Advertises a backwards-compatible mobile contract without interrupting active work. */
 @RestController
+@RequiredArgsConstructor
 public class MobileCompatibilityController {
+    private final StaffDeviceSessions staffDeviceSessions;
+
     @Value("${gokul.mobile.recommended-build:3}")
     private int recommendedBuild;
-
-    @Value("${gokul.staff-device-sessions.enabled:false}")
-    private boolean staffDeviceSessions;
 
     @Value("${gokul.rider-devices.enabled:false}")
     private boolean riderDevices;
