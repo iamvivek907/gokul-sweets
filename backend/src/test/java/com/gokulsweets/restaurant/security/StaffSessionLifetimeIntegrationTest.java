@@ -173,12 +173,13 @@ class StaffSessionLifetimeIntegrationTest {
         long roleId =
                 jdbc.queryForObject("SELECT id FROM roles WHERE name=?", Long.class, roleName);
         var user = new StaffUser();
+        user.setUsername("session-" + UUID.randomUUID());
         user.setId(
                 jdbc.queryForObject(
                         "INSERT INTO staff_users(username,password_hash,full_name,role_id) VALUES"
                                 + " (?,'test','Session test',?) RETURNING id",
                         Long.class,
-                        "session-" + UUID.randomUUID(),
+                        user.getUsername(),
                         roleId));
         var role = new Role();
         role.setName(roleName);
