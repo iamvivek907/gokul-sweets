@@ -211,8 +211,10 @@ struct StaffQueueView: View {
             do {
                 let token = try await DeviceAPI.signIn(role: "staff", username: name, password: secret)
                 guard !Task.isCancelled, scenePhase == .active else { return }
+                DeviceAccess.save(token)
                 credential = token
                 password = ""
+                Task { await push.sync() }
                 request = nil
                 loadQueue()
             } catch {
