@@ -27,6 +27,28 @@ enum DeviceAccess {
         SecItemAdd(entry as CFDictionary, nil)
     }
 
+    static func installationId() throws -> String {
+        var item = query
+        item[kSecAttrAccount as String] = "mobile-installation-id"
+        var lookup = item
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data,
+           let identifier = String(data: data, encoding: .utf8) {
+            return identifier
+        }
+        guard status == errSecItemNotFound else { throw URLError(.cannotCreateFile) }
+        let identifier = UUID().uuidString.lowercased()
+        item[kSecValueData as String] = Data(identifier.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let saved = SecItemAdd(item as CFDictionary, nil)
+        if saved == errSecDuplicateItem { return try installationId() }
+        guard saved == errSecSuccess else { throw URLError(.cannotCreateFile) }
+        return identifier
+    }
+
     static func clear() {
         SecItemDelete(query as CFDictionary)
     }
@@ -40,6 +62,21 @@ enum DeviceAPI {
 
     struct Compatibility: Decodable {
         let recommendedBuild: Int
+    }
+
+    /// Uses the password shown at device approval. Browser credentials stay in the web portal.
+    static func signIn(role: String, username: String, password: String) async throws -> String {
+        struct Login: Decodable { let token: String }
+        let data = try await request(role + "/login", method: "POST", body: [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password.trimmingCharacters(in: .whitespacesAndNewlines),
+            "installation": try DeviceAccess.installationId()
+        ])
+        let token = try JSONDecoder().decode(Login.self, from: data).token
+        guard token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            throw URLError(.cannotParseResponse)
+        }
+        return token
     }
 
     static func updateAvailable() async -> Bool {

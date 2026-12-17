@@ -23,6 +23,16 @@ public final class PrivateApi {
         }
     }
 
+    /** Exchanges an approved username and device password for the role's private session. */
+    public static String signIn(String role, String username, String password, String installation) throws Exception {
+        var result = request(role + "/login", "POST", null,
+                new JSONObject().put("username", username.trim()).put("password", password.trim())
+                        .put("installation", installation), null);
+        String token = result.getString("token");
+        if (!token.matches("[A-Za-z0-9_-]{43}")) throw new IOException("Invalid session response");
+        return token;
+    }
+
     /** Sends a bounded HTTPS request and parses a response with no persistent cache. */
     public static JSONObject request(String path, String method, String token, JSONObject body, String key)
             throws Exception {

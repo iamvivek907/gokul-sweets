@@ -102,6 +102,16 @@ AND o.order_status='OUT_FOR_DELIVERY'
                                     .findFirst()
                                     .orElse(null)
                             : null;
+            long returnRevision =
+                    order.getFulfillmentType()
+                                    == com.gokulsweets.restaurant.order.enums.FulfillmentType
+                                            .DELIVERY
+                            ? jdbc.queryForObject(
+                                    "SELECT coalesce(max(id),0) FROM delivery_operations_audit"
+                                            + " WHERE order_id=? AND action='PARTNER_RETURNED'",
+                                    Long.class,
+                                    order.getId())
+                            : 0;
             return new CustomerOrderResponse(
                     order.getOrderNumber(),
                     order.getCustomerOrderNumber(),
@@ -148,7 +158,8 @@ AND o.order_status='OUT_FOR_DELIVERY'
                     order.getBranch().getId(),
                     slot == null ? null : slot.getId(),
                     acceptance.isEmpty() ? null : acceptance.getFirst(),
-                    tripEta);
+                    tripEta,
+                    returnRevision);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, OrderQueryService.class, "getCustomerOrder(String)");

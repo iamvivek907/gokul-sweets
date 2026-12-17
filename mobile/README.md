@@ -113,3 +113,16 @@ Staff and Rider before widening distribution.
 The DEV signing environments should allow only the DEV branch. Configure
 required reviewers where supported and leave production credentials out of DEV.
 Physical-device installation and upgrade remain release acceptance checks.
+
+### Staff and Rider sign-in
+
+Approve the phone in **Order Desk → Staff app devices** or **Delivery Dispatch → Rider devices
+and shifts**. The approval displays a username and device password. Share both directly with
+the person using the phone. The Staff username comes from the staff web account. Rider usernames
+come from the branch roster. Staff use the issued device password on the phone and their usual
+web password in the Admin portal.
+
+The first successful sign-in binds that approval to the app installation. If the response is lost,
+retry with the same details on the same phone. Signing out online revokes the approval.
+A replacement phone needs a fresh approval. Staff can search by order number or page through
+the queue in response-deadline order, even while another device handles orders.

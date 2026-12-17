@@ -58,6 +58,19 @@ public final class DeviceCredential {
         }
     }
 
+    /** Stable random key for retrying an approval on its original installation. */
+    public String installationId() {
+        synchronized (LOCK) {
+            String installation = store.getString("installation", "");
+            if (!installation.isEmpty()) return installation;
+            installation = java.util.UUID.randomUUID().toString();
+            if (!store.edit().putString("installation", installation).commit()) {
+                throw new IllegalStateException("Could not store the installation identity");
+            }
+            return installation;
+        }
+    }
+
     /** Removes the locally usable credential. */
     public void clear() {
         synchronized (LOCK) {

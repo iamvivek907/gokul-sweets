@@ -9,7 +9,7 @@ const endpoint = "/api/admin/auth/device-sessions";
 /** Enrollment credentials live only in the currently selected account and branch's UI. */
 export default function NativeStaffDevices({branchId, authorization, canManage}: {branchId: number; authorization: string; canManage: boolean}) {
     const [devices, setDevices] = useState<Device[]>([]);
-    const [credential, setCredential] = useState("");
+    const [credential, setCredential] = useState<{username: string; token: string} | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
     const [available, setAvailable] = useState(false);
@@ -39,7 +39,7 @@ export default function NativeStaffDevices({branchId, authorization, canManage}:
         const controller = scope.current;
         if (!controller || controller.signal.aborted || busy) return;
         setBusy(true);
-        setCredential("");
+        setCredential(null);
         setMessage("");
         try {
             const response = await adminFetch(device ? managementPath + "/" + device.id : path, authorization, {
@@ -47,9 +47,9 @@ export default function NativeStaffDevices({branchId, authorization, canManage}:
             });
             if (!response.ok) throw new Error("Action unavailable");
             if (!device) {
-                const result = await response.json() as {device: Device; token: string};
+                const result = await response.json() as {device: Device; token: string; username: string};
                 if (controller.signal.aborted) return;
-                setCredential(result.token);
+                setCredential(result);
                 setDevices(current => [result.device, ...current]);
             } else if (!controller.signal.aborted) {
                 setDevices(current => current.filter(item => item.id !== device.id));
@@ -65,12 +65,13 @@ export default function NativeStaffDevices({branchId, authorization, canManage}:
     if (!available && !message) return null;
     return <section className="mb-4 rounded-xl border bg-white p-4">
         <h2 className="text-lg font-bold">Staff app devices</h2>
-        <p className="my-2 text-sm">Approve a phone for this branch. Give the credential directly to the staff member. Revoke any lost phone.</p>
+        <p className="my-2 text-sm">Approve a phone for this branch. Share the username and device password directly with the staff member. Revoke any lost phone.</p>
         {available && <button disabled={busy} onClick={() => void change()} className="min-h-11 rounded-lg border px-4">Approve staff phone</button>}
         {credential && <div className="mt-3 rounded-lg border p-3">
-            <label htmlFor="staff-device-token">One-time credential display</label>
-            <input id="staff-device-token" className="my-2 block w-full rounded border p-2 font-mono" value={credential} readOnly autoComplete="off" />
-            <button className="min-h-11 rounded border px-3" onClick={() => setCredential("")}>Hide credential</button>
+            <p className="mb-2">Username <strong>{credential.username}</strong></p>
+            <label htmlFor="staff-device-token">Device password</label>
+            <input id="staff-device-token" className="my-2 block w-full rounded border p-2 font-mono" value={credential.token} readOnly autoComplete="off" />
+            <button className="min-h-11 rounded border px-3" onClick={() => setCredential(null)}>Hide sign-in details</button>
         </div>}
         {devices.map(device => <div key={device.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
             <span className="text-sm">Staff #{device.staffId} · Device {device.id.slice(0, 8)} · expires {new Date(device.expiresAt).toLocaleString("en-IN", {timeZone: "Asia/Kolkata"})} IST</span>

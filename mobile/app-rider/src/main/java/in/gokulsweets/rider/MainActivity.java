@@ -13,9 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -37,7 +35,9 @@ public final class MainActivity extends Activity {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private DeviceCredential vault;
-    private EditText credential;
+    private EditText username;
+    private EditText password;
+    private boolean signingIn;
     private TextView status;
     private TextView jobs;
     private TextView tripRecovery;
@@ -123,18 +123,26 @@ public final class MainActivity extends Activity {
         title.setTextSize(26);
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         content.addView(title);
-        credential = new EditText(this);
-        credential.setHint("Approved rider credential");
-        credential.setSingleLine(true);
-        credential.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        credential.setSaveEnabled(false);
-        credential.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        credential.setText(vault.read());
-        content.addView(credential);
-        refreshButton = action(content, "Sign in", () -> refresh(null));
+        username = new EditText(this);
+        username.setHint("Username");
+        username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSingleLine(true);
+        content.addView(username);
+        password = new EditText(this);
+        password.setHint("Device password");
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        content.addView(password);
+
+        refreshButton = action(content, "Sign in", () -> {
+            if (vault.read().isEmpty()) signIn();
+            else refresh(null);
+        });
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText("Enter the credential approved by your branch supervisor.");
+        status.setText("Enter the username and device password from your branch supervisor.");
         content.addView(status);
         tripRecovery = new TextView(this);
         tripRecovery.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -199,21 +207,7 @@ public final class MainActivity extends Activity {
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
-        credential.addTextChangedListener(
-                new TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
 
-                    @Override
-                    public void onTextChanged(
-                            CharSequence text, int start, int before, int count) {}
-
-                    @Override
-                    public void afterTextChanged(Editable text) {
-                        ++revision;
-                    }
-                });
         renderAccess();
         scroll.addView(content);
         setContentView(scroll);
@@ -226,9 +220,54 @@ public final class MainActivity extends Activity {
                         Uri.parse(in.gokulsweets.mobile.core.BuildConfig.APP_CATALOGUE)));
     }
 
+    private void signIn() {
+        if (signingIn || !foreground) return;
+        String name = username.getText().toString().trim();
+        String secret = password.getText().toString().trim();
+        if (name.isEmpty() || secret.isEmpty()) {
+            status.setText("Enter your username and device password.");
+            return;
+        }
+        signingIn = true;
+        refreshButton.setEnabled(false);
+        status.setText("Signing in…");
+        worker.execute(() -> {
+            String session = "";
+            String feedback = "Could not sign in. Check your connection and retry.";
+            try {
+                session = PrivateApi.signIn("rider", name, secret, vault.installationId());
+            } catch (PrivateApi.Rejected rejected) {
+                if (rejected.status == 401) {
+                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
+                }
+            } catch (Exception ignored) {
+                // Credentials and session responses stay out of logs.
+            }
+            String token = session;
+            String message = feedback;
+            runOnUiThread(() -> {
+                signingIn = false;
+                refreshButton.setEnabled(true);
+                if (isDestroyed() || !foreground) return;
+                if (token.isEmpty()) {
+                    status.setText(message);
+                    return;
+                }
+                vault.save(token);
+                password.setText("");
+                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                renderAccess();
+
+                refresh(null);
+            });
+        });
+    }
+
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
-        credential.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         refreshButton.setText(signedIn ? "Refresh trips" : "Sign in");
         shiftControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
@@ -252,7 +291,7 @@ public final class MainActivity extends Activity {
 
     private void refresh(String command) {
         if (busy || !foreground) return;
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (!token.matches("[A-Za-z0-9_-]{43}")) {
             status.setText("Enter a valid rider credential.");
             return;
@@ -328,7 +367,7 @@ public final class MainActivity extends Activity {
                                 if (isDestroyed()
                                         || !foreground
                                         || requestRevision != revision
-                                        || !token.equals(credential.getText().toString().trim()))
+                                        || !token.equals(vault.read()))
                                     return;
                                 if (acknowledged
                                         && requestedStopRevision == shiftStopRevision
@@ -348,7 +387,7 @@ public final class MainActivity extends Activity {
                                     jobs.setText("");
                                     onShift = false;
                                     stopLocation();
-                                    credential.setText("");
+                                    password.setText("");
                                     status.setText(
                                             "Device access expired or was revoked. Ask your"
                                                     + " supervisor to approve this device.");
@@ -512,7 +551,7 @@ public final class MainActivity extends Activity {
 
     private void requestShiftStop(String command) {
         String approved = vault.read();
-        if (approved.isEmpty() || !approved.equals(credential.getText().toString().trim())) {
+        if (approved.isEmpty()) {
             status.setText("Sign in before changing your shift.");
             return;
         }
@@ -917,7 +956,7 @@ public final class MainActivity extends Activity {
         dismissTripRecovery.setVisibility(View.GONE);
         getSystemService(android.app.NotificationManager.class).cancelAll();
         onShift = false;
-        credential.setText("");
+        password.setText("");
         jobs.setText("");
         tripCards.removeAllViews();
         stopLocation();

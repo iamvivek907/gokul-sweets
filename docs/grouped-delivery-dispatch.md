@@ -237,9 +237,9 @@ transfer flow still owns changes to collected grouped trips. Save proof codes in
 dispatch notes nor partner references.
 
 The native Staff queue can search the entire branch by order number and move between 25-order
-pages. Orders needing an answer are listed first. If another operator changes the page order,
-the app returns to the first page and tells staff the queue changed. For high volume drills,
-use more than 100 paid orders and verify the last page, order-number search and branch isolation.
+pages in response-deadline order. A page starts after the last order displayed on the previous
+page, even when another operator handled or removed that order. For high volume drills, use
+more than 100 paid orders and verify the last page, order-number search and branch isolation.
 
 Before cancelling a ready order with an active partner booking, verify and record the courier's
 release in Delivery Dispatch. This preserves the reconciliation record and avoids a courier
@@ -249,3 +249,15 @@ Partner bookings awaiting confirmation, pickup or delivery remain on the dispatc
 their delivery date. If a second dispatcher changes a booking while the form is open, review
 the latest booking before submitting a new decision. After a lost response, check the recorded
 state before arranging a replacement.
+
+## Recovery at the branch
+
+For a ready order whose assigned rider did not collect it, choose **Rider did not collect**
+and record the reason. That releases the assignment for a replacement rider or a partner.
+For a collected partner order, a branch supervisor can verify a return only after the branch
+has received the parcel. Record the return against the current partner reference. The order
+returns to **Ready at branch**, the customer timeline reflects the return, and dispatch can
+verify a new booking. Delivery Operations keeps the original booking and return in its audit.
+
+During a dispatch pilot rollback, a branch manager can resume an existing checkout pause.
+The partner pickup guard stays in place until branch staff reconcile the booking.

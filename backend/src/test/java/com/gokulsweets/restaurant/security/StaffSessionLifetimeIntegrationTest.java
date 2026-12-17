@@ -62,6 +62,62 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired jakarta.persistence.EntityManager entities;
     @Autowired MutableClock clock;
 
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void deviceLoginBindsApprovalToOneInstallationAndExistingBranch() {
+        var owner = user("OWNER_ADMIN");
+        org.mockito.Mockito.when(deviceAuthorization.getCurrentStaff()).thenReturn(owner);
+        long branch = queueFixture(owner.getId(), "DEVICE-LOGIN-" + UUID.randomUUID());
+        var issued = devices.issue(branch, sessions.issue(owner).token());
+        UUID installation = UUID.randomUUID();
+        var wrong =
+                new ApprovedDeviceLogin("different-staff", issued.token(), installation.toString());
+        assertThatThrownBy(() -> devices.login(wrong))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var input =
+                new ApprovedDeviceLogin(issued.username(), issued.token(), installation.toString());
+        var session = devices.login(input);
+        assertThat(session.token()).isNotEqualTo(issued.token());
+        assertThat(devices.login(input)).isEqualTo(session);
+        assertThat(devices.verify("Bearer " + session.token()).branchId()).isEqualTo(branch);
+        assertThatThrownBy(() -> devices.verify("Bearer " + issued.token()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(
+                        () ->
+                                devices.login(
+                                        new ApprovedDeviceLogin(
+                                                issued.username(),
+                                                issued.token(),
+                                                UUID.randomUUID().toString())))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Approved') RETURNING id",
+                        Long.class,
+                        branch);
+        var riderApproval = riderDevices.enroll(branch, rider);
+        var riderInput =
+                new ApprovedDeviceLogin(
+                        riderApproval.username(), riderApproval.token(), installation.toString());
+        var riderSession = riderDevices.login(riderInput);
+        assertThat(riderDevices.login(riderInput)).isEqualTo(riderSession);
+        assertThat(riderDevices.workspace("Bearer " + riderSession.token()).riderId())
+                .isEqualTo(rider);
+        assertThatThrownBy(
+                        () ->
+                                riderDevices.login(
+                                        new ApprovedDeviceLogin(
+                                                riderApproval.username(),
+                                                riderApproval.token(),
+                                                UUID.randomUUID().toString())))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        riderDevices.revoke(branch, rider, false);
+        assertThatThrownBy(() -> riderDevices.login(riderInput))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
     @TestConfiguration
     static class TimeConfiguration {
         @Bean
@@ -322,9 +378,13 @@ SELECT id,branch_id,clock_timestamp(),clock_timestamp()+interval '3 minutes',
         var first = deviceQueue.queue(bearer, 0, "", null).getBody();
         assertThat(first.total()).isEqualTo(126);
         assertThat(first.orders()).hasSize(25);
-        var last = deviceQueue.queue(bearer, 99, "", first.revision()).getBody();
+        var last = first;
+        for (int page = 1; page <= 5; page++) {
+            last = deviceQueue.queue(bearer, page, "", last.revision()).getBody();
+        }
         assertThat(last.page()).isEqualTo(5);
         assertThat(last.orders()).hasSize(1);
+        assertThat(last.revision()).isNull();
         assertThat(deviceQueue.queue(bearer, 0, prefix + "125", null).getBody().orders())
                 .extracting(Decision::orderNumber)
                 .containsExactly(prefix + "125");
@@ -336,11 +396,13 @@ UPDATE paid_order_acceptance SET state='ACCEPTED'
 WHERE order_id=(SELECT id FROM orders WHERE order_number=?)
 """,
                 first.orders().getFirst().orderNumber());
-        var restarted = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
-        assertThat(restarted.restarted()).isTrue();
-        assertThat(restarted.page()).isZero();
-        assertThat(restarted.orders()).extracting(Decision::orderNumber).contains(firstUnread);
-        assertThat(restarted.revision()).isNotEqualTo(first.revision());
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING' WHERE order_number=?",
+                first.orders().getLast().orderNumber());
+        var continued = deviceQueue.queue(bearer, 1, "", first.revision()).getBody();
+        assertThat(continued.restarted()).isFalse();
+        assertThat(continued.page()).isEqualTo(1);
+        assertThat(continued.orders().getFirst().orderNumber()).isEqualTo(firstUnread);
     }
 
     @Test

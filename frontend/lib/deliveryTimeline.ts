@@ -24,6 +24,9 @@ export function preservesDeliveryProgress(previous: CustomerOrderResponse, incom
     if (previous.fulfillmentType !== "DELIVERY" || incoming.fulfillmentType !== "DELIVERY") return true;
     if (previous.orderStatus === "DELIVERED") return incoming.orderStatus === "DELIVERED";
     if (previous.orderStatus === "CANCELLED") return incoming.orderStatus === "CANCELLED";
+    const previousReturn = previous.deliveryReturnRevision ?? 0;
+    const incomingReturn = incoming.deliveryReturnRevision ?? 0;
+    if (previousReturn !== incomingReturn) return incomingReturn > previousReturn;
     const oldRank = statusRank[previous.orderStatus];
     const newRank = statusRank[incoming.orderStatus];
     if (oldRank === undefined || newRank === undefined) return true;

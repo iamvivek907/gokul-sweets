@@ -141,7 +141,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         }
         const key = activeBooking?.key ?? bookingDraft.current?.key;
         if (!key) return;
-        const reference = action === "COLLECTED" || action === "DELIVERED" || action === "RELEASED"
+        const reference = action === "COLLECTED" || action === "DELIVERED" || action === "RETURNED" || action === "RELEASED"
             ? activeBooking?.reference ?? null
             : String(data.get("reference") ?? "").trim() || activeBooking?.reference || null;
         void update(`${endpoint}/orders/${orderId}/partner`, {
@@ -196,7 +196,10 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     <select required disabled={busy || !order} value={action} name="state" aria-label="Partner booking status" className={inputClass}
                         onChange={event => setSelectedAction({order, scope: bookingScope, value: event.target.value})}>
                         <option value="">Choose an action</option>
-                        {activeBooking?.state === "COLLECTED" ? <option value="DELIVERED">Verify partner delivery</option> :
+                        {activeBooking?.state === "COLLECTED" ? <>
+                            <option value="DELIVERED">Verify partner delivery</option>
+                            <option value="RETURNED">Verify parcel returned to branch</option>
+                        </> :
                             activeBooking?.state === "CONFIRMED" ? <>
                                 <option value="COLLECTED">Verify partner pickup</option>
                                 <option value="RELEASED">Partner release verified</option>

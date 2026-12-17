@@ -30,3 +30,13 @@ test("stale reads cannot reverse customer milestones", () => {
     assert.equal(api.preservesDeliveryProgress(order("OUT_FOR_DELIVERY"), order("DELIVERED")), true);
     assert.equal(api.preservesDeliveryProgress(order("PENDING_PAYMENT", null, "PENDING"), order("PAYMENT_FAILED")), true);
 });
+
+test("a verified return resets milestones for the next courier and rejects pre-return snapshots", () => {
+    const collected = order("OUT_FOR_DELIVERY", "ACCEPTED");
+    const returned = {...order("READY_FOR_DELIVERY", "ACCEPTED"), deliveryReturnRevision: 12};
+    const recollected = {...collected, deliveryReturnRevision: 12};
+    assert.equal(api.preservesDeliveryProgress(collected, returned), true);
+    assert.equal(api.preservesDeliveryProgress(returned, collected), false);
+    assert.equal(api.preservesDeliveryProgress(returned, recollected), true);
+    assert.equal(api.preservesDeliveryProgress(recollected, returned), false);
+});

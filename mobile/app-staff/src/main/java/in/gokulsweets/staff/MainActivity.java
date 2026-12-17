@@ -8,9 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -50,11 +48,15 @@ public final class MainActivity extends Activity {
     private static final DateTimeFormatter BUSINESS_TIME =
             DateTimeFormatter.ofPattern("d MMM, h:mm a 'IST'", Locale.ENGLISH)
                     .withZone(ZoneId.of("Asia/Kolkata"));
+    private static final String SESSION_EXPIRED =
+            "Your device session expired or lost access. Ask your supervisor to approve it again.";
     private static final String CREDENTIAL_PROMPT =
-            "Enter a credential issued from the staff portal.";
+            "Enter the username and device password shown when this phone was approved.";
     // A new read must be able to start while a cancelled connection unwinds.
     private final ExecutorService worker = Executors.newCachedThreadPool();
-    private EditText credential;
+    private EditText username;
+    private EditText password;
+    private boolean signingIn;
     private Button refresh;
     private TextView status;
     private LinearLayout rows;
@@ -65,10 +67,9 @@ public final class MainActivity extends Activity {
     private Button nextPage;
     private TextView pageSummary;
     private int queuePage;
-    private String queueRevision = "";
+    private final java.util.Map<Integer, String> queueCursors = new java.util.HashMap<>();
     private String activeSearch = "";
-    private static final int QUEUE_PAGE_SIZE = 25;
-    private LinearLayout settings;
+        private LinearLayout settings;
     private Button settingsButton;
     private Button installLink;
     private boolean settingsOpen;
@@ -85,10 +86,7 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (!foreground) return;
-                    if (!deciding
-                            && activeRequest == null
-                            && !vault.read().isEmpty()
-                            && credential.getText().toString().trim().equals(vault.read()))
+                    if (!deciding && activeRequest == null && !vault.read().isEmpty())
                         loadQueue();
                     timer.postDelayed(this, 12_000);
                 }
@@ -126,16 +124,25 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         content.addView(title);
 
-        credential = new EditText(this);
-        credential.setHint("Staff device credential");
-        credential.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        credential.setSingleLine(true);
-        credential.setSaveEnabled(false);
-        credential.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        content.addView(credential);
+        username = new EditText(this);
+        username.setHint("Username");
+        username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSingleLine(true);
+        content.addView(username);
+        password = new EditText(this);
+        password.setHint("Device password");
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        content.addView(password);
+
 
         refresh = new Button(this);
-        refresh.setOnClickListener(view -> loadQueue());
+        refresh.setOnClickListener(view -> {
+            if (vault.read().isEmpty()) signIn();
+            else loadQueue();
+        });
         content.addView(refresh);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -229,26 +236,10 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
 
-        credential.addTextChangedListener(
-                new TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
 
-                    @Override
-                    public void onTextChanged(
-                            CharSequence text, int start, int before, int count) {}
-
-                    @Override
-                    public void afterTextChanged(Editable text) {
-                        resetQueue();
-                        attempts.clear();
-                    }
-                });
 
         scroll.addView(content);
         setContentView(scroll);
-        credential.setText(vault.read());
         renderAccess();
     }
 
@@ -259,9 +250,54 @@ public final class MainActivity extends Activity {
                         Uri.parse(in.gokulsweets.mobile.core.BuildConfig.APP_CATALOGUE)));
     }
 
+    private void signIn() {
+        if (signingIn || !foreground) return;
+        String name = username.getText().toString().trim();
+        String secret = password.getText().toString().trim();
+        if (name.isEmpty() || secret.isEmpty()) {
+            status.setText("Enter your username and device password.");
+            return;
+        }
+        signingIn = true;
+        refresh.setEnabled(false);
+        status.setText("Signing in…");
+        worker.execute(() -> {
+            String session = "";
+            String feedback = "Could not sign in. Check your connection and retry.";
+            try {
+                session = PrivateApi.signIn("staff", name, secret, vault.installationId());
+            } catch (PrivateApi.Rejected rejected) {
+                if (rejected.status == 401) {
+                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
+                }
+            } catch (Exception ignored) {
+                // Credentials and session responses stay out of logs.
+            }
+            String token = session;
+            String message = feedback;
+            runOnUiThread(() -> {
+                signingIn = false;
+                refresh.setEnabled(true);
+                if (isDestroyed() || !foreground) return;
+                if (token.isEmpty()) {
+                    status.setText(message);
+                    return;
+                }
+                vault.save(token);
+                password.setText("");
+                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                renderAccess();
+                registerPush(false);
+                loadQueue();
+            });
+        });
+    }
+
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
-        credential.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
         if (!signedIn) pageControls.setVisibility(View.GONE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
@@ -275,7 +311,7 @@ public final class MainActivity extends Activity {
         if (deciding || vault.read().isEmpty()) return;
         cancelRequest();
         queuePage = Math.max(0, page);
-        if (queuePage == 0) queueRevision = "";
+        if (queuePage == 0) queueCursors.clear();
         activeSearch = search.trim();
         rows.removeAllViews();
         pageControls.setVisibility(View.GONE);
@@ -286,13 +322,13 @@ public final class MainActivity extends Activity {
 
     private void loadQueue() {
         if (deciding || activeRequest != null) return;
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (!token.matches("[A-Za-z0-9_-]{43}")) {
             status.setText("Enter a valid staff device credential.");
             return;
         }
         int requestedPage = queuePage;
-        String revision = queueRevision;
+        String revision = queueCursors.getOrDefault(requestedPage, "");
         String search = activeSearch;
         QueueRequest request = new QueueRequest();
         activeRequest = request;
@@ -324,18 +360,23 @@ public final class MainActivity extends Activity {
                                     /* The queue remains available during an update check. */
                                 }
                             }
-                            JSONObject queue = result;
                             org.json.JSONArray tripRows = null;
-                            if (queue != null) {
+                            if (result != null) {
                                 try {
                                     tripRows =
                                             PrivateApi.request(
                                                             "staff/trips", "GET", token, null, null)
                                                     .optJSONArray("trips");
+                                } catch (PrivateApi.Rejected rejected) {
+                                    if (rejected.status == 401) {
+                                        result = null;
+                                        failure = SESSION_EXPIRED;
+                                    }
                                 } catch (Exception ignored) {
                                     /* Compatibility with older API. */
                                 }
                             }
+                            JSONObject queue = result;
                             final org.json.JSONArray pickupTrips = tripRows;
                             String message = failure;
                             runOnUiThread(
@@ -345,14 +386,7 @@ public final class MainActivity extends Activity {
                                         refresh.setEnabled(true);
                                         if (queue == null) {
                                             rows.removeAllViews();
-                                            if (message.contains("expired or lost")) {
-                                                vault.clear();
-                                                settingsOpen = false;
-                                                renderAccess();
-                                                credential.setText("");
-                                                getSystemService(NotificationManager.class)
-                                                        .cancelAll();
-                                            }
+                                            if (SESSION_EXPIRED.equals(message)) expireSession();
                                             status.setText(message);
                                             return;
                                         }
@@ -395,8 +429,7 @@ public final class MainActivity extends Activity {
             request.checkActive();
             int code = connection.getResponseCode();
             if (code == 401 || code == 403) {
-                throw new QueueUnavailable(
-                        "Your device session has expired or lost access. Get a new credential.");
+                throw new QueueUnavailable(SESSION_EXPIRED);
             }
             if (code == 404) throw new QueueUnavailable("The native queue is unavailable in DEV.");
             if (code != 200) throw new IOException("Queue unavailable");
@@ -421,7 +454,9 @@ public final class MainActivity extends Activity {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
             queuePage = queue.optInt("page", 0);
-            queueRevision = queue.optString("revision", "");
+            String nextCursor = queue.isNull("revision") ? "" : queue.optString("revision", "");
+            if (nextCursor.isEmpty()) queueCursors.remove(queuePage + 1);
+            else queueCursors.put(queuePage + 1, nextCursor);
             long total = queue.optLong("total", items.length());
             status.setText(
                     items.length() == 0
@@ -431,12 +466,11 @@ public final class MainActivity extends Activity {
                             : "Branch " + branch + " · " + total + " orders");
             if (queue.optBoolean("restarted"))
                 status.append("\nOrders changed. Back to the first page.");
-            long offset = (long) queuePage * QUEUE_PAGE_SIZE;
-            pageSummary.setText((offset + 1) + "–" + (offset + items.length()) + " of " + total);
+            pageSummary.setText("Page " + (queuePage + 1) + " · " + total + " orders");
             pageControls.setVisibility(
-                    total > QUEUE_PAGE_SIZE && items.length() > 0 ? View.VISIBLE : View.GONE);
+                    queuePage > 0 || !nextCursor.isEmpty() ? View.VISIBLE : View.GONE);
             previousPage.setEnabled(queuePage > 0);
-            nextPage.setEnabled(offset + items.length() < total);
+            nextPage.setEnabled(!nextCursor.isEmpty());
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 String order = item.getString("orderNumber");
@@ -550,7 +584,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (credential == null) return;
+        if (password == null) return;
         resetQueue();
         foreground = false;
         timer.removeCallbacks(poll);
@@ -593,7 +627,7 @@ public final class MainActivity extends Activity {
     }
 
     private void submit(String order, String action, String reason) {
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (deciding || !token.matches("[A-Za-z0-9_-]{43}")) return;
         DecisionAttempt attempt =
                 attempts.computeIfAbsent(
@@ -609,6 +643,7 @@ public final class MainActivity extends Activity {
                     String result = null;
                     String error = "Response uncertain. Refresh and retry the same decision.";
                     boolean definitiveFailure = false;
+                    boolean expired = false;
                     try {
                         JSONObject body =
                                 new JSONObject()
@@ -624,7 +659,9 @@ public final class MainActivity extends Activity {
                                                     attempt.id())
                                             .getString("state");
                         } catch (PrivateApi.Rejected rejected) {
-                            if (rejected.status < 500
+                            if (rejected.status == 401) {
+                                expired = true;
+                            } else if (rejected.status < 500
                                     && rejected.status != 408
                                     && rejected.status != 429) {
                                 definitiveFailure = true;
@@ -642,9 +679,12 @@ public final class MainActivity extends Activity {
                                             .getString("state");
                             if (!"PENDING".equals(current)) result = current;
                         }
+                    } catch (PrivateApi.Rejected rejected) {
+                        expired = rejected.status == 401;
                     } catch (Exception ignored) {
                         /* Retain the attempt and its key for reconciliation. */
                     }
+                    boolean sessionExpired = expired;
                     String state = result;
                     String feedback = error;
                     boolean rejected = definitiveFailure;
@@ -653,8 +693,12 @@ public final class MainActivity extends Activity {
                                 deciding = false;
                                 if (isDestroyed()
                                         || !foreground
-                                        || !token.equals(credential.getText().toString().trim()))
+                                        || !token.equals(vault.read()))
                                     return;
+                                if (sessionExpired) {
+                                    expireSession();
+                                    return;
+                                }
                                 if (state != null && !"PENDING".equals(state) || rejected)
                                     attempts.remove(order);
                                 refresh.setEnabled(true);
@@ -673,6 +717,22 @@ public final class MainActivity extends Activity {
                 });
     }
 
+    private void expireSession() {
+        vault.clear();
+        resetQueue();
+        attempts.clear();
+        queueCursors.clear();
+        queuePage = 0;
+        activeSearch = "";
+        orderSearch.setText("");
+        settingsOpen = false;
+        updateAvailable = false;
+        renderAccess();
+        password.setText("");
+        getSystemService(NotificationManager.class).cancelAll();
+        status.setText(SESSION_EXPIRED);
+    }
+
     private void signOut() {
         String token = vault.read();
         if (token.matches("[A-Za-z0-9_-]{43}"))
@@ -685,13 +745,15 @@ public final class MainActivity extends Activity {
                         }
                     });
         vault.clear();
+        resetQueue();
+        attempts.clear();
         settingsOpen = false;
         orderSearch.setText("");
         activeSearch = "";
         queuePage = 0;
-        queueRevision = "";
+        queueCursors.clear();
         renderAccess();
-        credential.setText("");
+        password.setText("");
         status.setText("Signed out on this device. If offline, ask your supervisor to revoke it.");
         getSystemService(NotificationManager.class).cancelAll();
     }

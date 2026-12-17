@@ -122,6 +122,7 @@ export interface OrderResponse {
 export type BranchAcceptanceStatus = "PENDING" | "ACCEPTED" | "DECLINED" | "TIMED_OUT" | "CANCELLED";
 
 export interface CustomerOrderResponse {
+    deliveryReturnRevision?: number;
     estimatedDeliveryAt?: string | null;
     branchAcceptanceStatus?: BranchAcceptanceStatus | null;
     branchId?: number;

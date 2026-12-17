@@ -79,10 +79,12 @@ struct RiderWorkspaceView: View {
 
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
+    @State private var username = ""
+    @State private var password = ""
     @State private var workspace: Workspace?
     @State private var busy = false
     @State private var revision = 0
-    @State private var status = "Enter the credential approved by your branch supervisor."
+    @State private var status = "Enter the username and device password from your branch supervisor."
     @State private var updateAvailable = false
     @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
@@ -99,11 +101,15 @@ struct RiderWorkspaceView: View {
                 List {
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Rider") {
-                            SecureField("Approved rider credential", text: $token)
+                            TextField("Username", text: $username)
+                                .textContentType(.username)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .onChange(of: token) { _ in revision += 1 }
-                            Button("Sign in") { Task { await refresh() } }
+                            SecureField("Device password", text: $password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { Task { await signIn() } }
+                            Button("Sign in") { Task { await signIn() } }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(busy)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
@@ -272,6 +278,35 @@ struct RiderWorkspaceView: View {
             while !Task.isCancelled {
                 if !DeviceAccess.read().isEmpty { await refresh(activeShift ? "HEARTBEAT" : nil) }
                 try? await Task.sleep(for: .seconds(8))
+            }
+        }
+    }
+
+    private func signIn() async {
+        guard !busy else { return }
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !password.isEmpty else {
+            status = "Enter your username and device password."
+            return
+        }
+        busy = true
+        let currentRevision = revision
+        status = "Signing in…"
+        do {
+            let session = try await DeviceAPI.signIn(role: "rider", username: username, password: password)
+            busy = false
+            guard !Task.isCancelled, phase == .active, revision == currentRevision else { return }
+            token = session
+            password = ""
+            DeviceAccess.save(session)
+            await refresh()
+        } catch {
+            busy = false
+            guard !Task.isCancelled, phase == .active, revision == currentRevision else { return }
+            if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                status = "Check the username and device password, or ask your supervisor for a new approval."
+            } else {
+                status = "Could not sign in. Check your connection and try again."
             }
         }
     }

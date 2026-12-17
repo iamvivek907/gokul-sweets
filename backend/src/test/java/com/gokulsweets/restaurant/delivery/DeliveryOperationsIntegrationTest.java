@@ -50,6 +50,106 @@ class DeliveryOperationsIntegrationTest {
     }
 
     @Test
+    void rollbackStillLetsManagerResumeExistingPause() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-R-" + id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        service.changePause(branch, new DeliveryOperations.Pause(true, "Riders unavailable"));
+        fixture.flags().setDeliveryDispatchPilot(false);
+        assertThat(service.snapshot(branch).checkout().paused()).isTrue();
+        service.changePause(branch, new DeliveryOperations.Pause(false, "Riders available"));
+        assertThat(service.snapshot(branch).checkout().paused()).isFalse();
+    }
+
+    @Test
+    void riderNoShowAndVerifiedPartnerReturnAllowFreshAssignment() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-T-" + id);
+        long order = readyDelivery(branch, id);
+        var fixture = operations(id);
+        var service = fixture.service();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Rider') RETURNING id",
+                        Long.class,
+                        branch);
+        jdbc.update(
+                """
+INSERT INTO delivery_pilot_assignments(order_id,rider_id,window_id,state)
+SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
+""",
+                rider,
+                order);
+        var dispatch =
+                new DeliveryDispatchPilotService(
+                        fixture.flags(),
+                        fixture.staff(),
+                        jdbc,
+                        Clock.systemUTC(),
+                        mock(DeliveryTrips.class));
+        UUID key = UUID.randomUUID();
+        var confirm =
+                new DeliveryOperations.BookingCommand(
+                        key, "Partner-" + id, "CONFIRMED", "Booking confirmed", null);
+        assertThatThrownBy(() -> service.recordBooking(branch, order, confirm))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(
+                        () ->
+                                dispatch.exception(
+                                        branch,
+                                        order,
+                                        "RIDER_NO_SHOW",
+                                        "Old assignment",
+                                        false,
+                                        rider + 1))
+                .isInstanceOf(ResponseStatusException.class);
+        dispatch.exception(
+                branch, order, "RIDER_NO_SHOW", "No rider collected the parcel", false, rider);
+        var confirmed = service.recordBooking(branch, order, confirm);
+        var collected =
+                service.recordBooking(
+                        branch,
+                        order,
+                        new DeliveryOperations.BookingCommand(
+                                key,
+                                confirmed.reference(),
+                                "COLLECTED",
+                                "Courier took custody",
+                                confirmed));
+        var verifiedReturn =
+                new DeliveryOperations.BookingCommand(
+                        key,
+                        confirmed.reference(),
+                        "RETURNED",
+                        "Branch received the complete parcel",
+                        collected);
+        var returned = service.recordBooking(branch, order, verifiedReturn);
+        assertThat(service.recordBooking(branch, order, verifiedReturn)).isEqualTo(returned);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("READY_FOR_DELIVERY");
+        assertThat(service.snapshot(branch).audit())
+                .extracting(DeliveryOperations.Event::action)
+                .containsExactly("PARTNER_RETURNED", "PARTNER_COLLECTED", "PARTNER_CONFIRMED");
+        assertThat(service.snapshot(branch).bookings()).isEmpty();
+        assertThat(
+                        service.recordBooking(
+                                        branch,
+                                        order,
+                                        new DeliveryOperations.BookingCommand(
+                                                UUID.randomUUID(),
+                                                "New-" + id,
+                                                "CONFIRMED",
+                                                "New booking verified",
+                                                null))
+                                .state())
+                .isEqualTo("CONFIRMED");
+    }
+
+    @Test
     void partnerPickupAndDeliveryKeepCustodyOnTheVerifiedBooking() {
         String id = UUID.randomUUID().toString().substring(0, 8);
         long branch = branch("S5-C-" + id);

@@ -13,7 +13,7 @@ import {preferredAdminBranchId, rememberAdminBranchId} from "@/lib/adminBranchSe
 
 type Row = {orderId: number; orderNumber: string; windowId: number; date: string;
     start: string; end: string; orderStatus: string; riderId: number | null; state: string | null;
-    customerPhone: string; address: string};
+    customerPhone: string; address: string; tripId?: string | null};
 type Rider = {id: number; displayName: string; active: boolean};
 
 export default function DeliveryDispatchPage() {
@@ -128,6 +128,13 @@ export default function DeliveryDispatchPage() {
                     onClick={() => {const detail = window.prompt("Describe the delay or handoff issue");
                         if (detail?.trim()) void send(`${path}/orders/${row.orderId}/exception`,
                             {reason: "OTHER", detail: detail.trim(), customerContacted: false});}}>Record exception</button>}
+                {row.orderStatus === "READY_FOR_DELIVERY" && row.state === "ASSIGNED" && row.riderId && !row.tripId
+                    && hasPermission("ORDER_DISPATCH_DELIVERY") && <button type="button" disabled={busy}
+                        className="rounded border px-3 py-2" onClick={() => {
+                            const detail = window.prompt("Confirm this rider did not collect the order. Why are you releasing the assignment?");
+                            if (detail?.trim()) void send(`${path}/orders/${row.orderId}/exception`,
+                                {reason: "RIDER_NO_SHOW", detail: detail.trim(), customerContacted: false, expectedRider: row.riderId});
+                        }}>Rider did not collect</button>}
                 {row.orderStatus === "DELIVERED" && hasPermission("ORDER_CONFIRM_DELIVERY") && <button type="button" disabled={busy}
                     onClick={() => {const cost = window.prompt("Actual journey cost (INR)");
                         if (cost !== null && Number.isFinite(Number(cost)) && Number(cost) >= 0)

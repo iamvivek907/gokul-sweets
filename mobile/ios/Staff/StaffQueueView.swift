@@ -7,6 +7,8 @@ struct StaffQueueView: View {
     @Environment(\.scenePhase) private var scenePhase
     let push: StaffPush
     @State private var credential = DeviceAccess.read()
+    @State private var username = ""
+    @State private var password = ""
     @State private var attempts: [String: Attempt] = [:]
     @State private var declineOrder: String?
     @State private var declineReason = ""
@@ -15,7 +17,7 @@ struct StaffQueueView: View {
     @State private var orderSearch = ""
     @State private var activeSearch = ""
     @State private var queuePage = 0
-    @State private var queueRevision: String?
+    @State private var queueCursors: [Int: String] = [:]
 
     private struct Attempt {
         let id = UUID()
@@ -32,7 +34,7 @@ struct StaffQueueView: View {
     }
     @State private var pickupTrips:[PickupTrip]=[]
     @State private var queue: StaffQueue?
-    private static let credentialPrompt = "Enter a credential issued from the staff portal."
+    private static let credentialPrompt = "Enter the username and device password shown when this phone was approved."
     @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
     @State private var signOutConfirmation = false
@@ -43,11 +45,15 @@ struct StaffQueueView: View {
                 List {
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Staff") {
-                            SecureField("Staff device credential", text: Binding(
-                                get: { credential }, set: updateCredential))
+                            TextField("Username", text: $username)
+                                .textContentType(.username)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                            Button("Sign in", action: loadQueue)
+                            SecureField("Device password", text: $password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit(signIn)
+                            Button("Sign in", action: signIn)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(request != nil)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
@@ -107,17 +113,17 @@ struct StaffQueueView: View {
                             }
                         }
                     }
-                    if let queue, let total = queue.total, total > StaffQueue.pageSize {
+                    if let queue, let total = queue.total, (queue.page ?? 0) > 0 || queue.revision != nil {
                         let page = queue.page ?? 0
                         HStack {
                             Button("Previous") { openQueuePage(page - 1, search: activeSearch) }
                                 .buttonStyle(.bordered).disabled(request != nil || page == 0)
                             Spacer()
-                            Text("\(page * StaffQueue.pageSize + 1)–\(page * StaffQueue.pageSize + queue.orders.count) of \(total)")
+                            Text("Page \(page + 1) · \(total) orders")
                                 .font(.footnote.monospacedDigit())
                             Spacer()
                             Button("Next") { openQueuePage(page + 1, search: activeSearch) }
-                                .buttonStyle(.bordered).disabled(request != nil || (page + 1) * StaffQueue.pageSize >= total)
+                                .buttonStyle(.bordered).disabled(request != nil || queue.revision == nil)
                         }
                     }
                     if !DeviceAccess.read().isEmpty && !pickupTrips.isEmpty {
@@ -191,12 +197,34 @@ struct StaffQueueView: View {
         } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
     }
 
-    private func updateCredential(_ value: String) {
-        guard value != credential else { return }
-        resetQueue()
-        attempts = [:]
-        alertStatus = ""
-        credential = value
+    private func signIn() {
+        guard request == nil else { return }
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !password.isEmpty else {
+            status = "Enter your username and device password."
+            return
+        }
+        let name = username
+        let secret = password
+        status = "Signing in…"
+        request = Task {
+            do {
+                let token = try await DeviceAPI.signIn(role: "staff", username: name, password: secret)
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                credential = token
+                password = ""
+                request = nil
+                loadQueue()
+            } catch {
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                    status = "Check the username and device password, or ask your supervisor for a new approval."
+                } else {
+                    status = "Could not sign in. Check your connection and try again."
+                }
+                request = nil
+            }
+        }
     }
 
     private func resetQueue() {
@@ -211,7 +239,7 @@ struct StaffQueueView: View {
         guard request == nil else { return }
         activeSearch = String(search.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
         queuePage = max(0, page)
-        if queuePage == 0 { queueRevision = nil }
+        if queuePage == 0 { queueCursors = [:] }
         queue = nil
         loadQueue()
     }
@@ -225,7 +253,7 @@ struct StaffQueueView: View {
             return
         }
         let requestedPage = queuePage
-        let revision = queueRevision
+        let revision = queueCursors[requestedPage]
         let search = activeSearch
         if queue == nil { status = "Checking your assigned branch…" }
         request = Task {
@@ -238,11 +266,18 @@ struct StaffQueueView: View {
                 }
                 queue = result
                 queuePage = result.page ?? 0
-                queueRevision = result.revision
-                if let data = try? await DeviceAPI.request("staff/trips",token:token),
-                   let pickups=try? JSONDecoder().decode(PickupList.self,from:data),
-                   !Task.isCancelled,credential==enteredCredential {pickupTrips=pickups.trips}
-                else {pickupTrips=[]}
+                queueCursors[queuePage + 1] = result.revision
+                do {
+                    let data = try await DeviceAPI.request("staff/trips", token: token)
+                    let pickups = try JSONDecoder().decode(PickupList.self, from: data)
+                    guard !Task.isCancelled, credential == enteredCredential else { return }
+                    pickupTrips = pickups.trips
+                } catch let failure as DeviceAPI.Failure where failure.status == 401 {
+                    throw failure
+                } catch {
+                    guard !Task.isCancelled, credential == enteredCredential else { return }
+                    pickupTrips = []
+                }
                 guard !Task.isCancelled,credential==enteredCredential else{return}
                 for order in result.orders where order.state != "PENDING" { attempts.removeValue(forKey: order.id) }
                 status = result.orders.isEmpty
@@ -253,17 +288,7 @@ struct StaffQueueView: View {
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 queue = nil
                 if let failure = error as? DeviceAPI.Failure, [401, 403].contains(failure.status) {
-                    DeviceAccess.clear()
-                    credential = ""
-                    pickupTrips = []
-                    orderSearch = ""
-                    activeSearch = ""
-                    queuePage = 0
-                    queueRevision = nil
-                    alertStatus = ""
-                    updateAvailable = false
-                    attempts = [:]
-                    status = "Your device session expired or lost access. Get a new credential."
+                    expireSession()
                 } else {
                     status = "Could not refresh the queue. Check your connection and retry."
                 }
@@ -288,6 +313,8 @@ struct StaffQueueView: View {
                     let data = try await DeviceAPI.request(path + "/decision", method: "POST", token: token,
                         body: ["action": attempt.action, "reason": attempt.reason], key: attempt.id)
                     result = try JSONDecoder().decode(StaffQueue.Decision.self, from: data)
+                } catch let failure as DeviceAPI.Failure where failure.status == 401 {
+                    throw failure
                 } catch let failure as DeviceAPI.Failure
                     where failure.status < 500 && ![408, 429].contains(failure.status) {
                     guard !Task.isCancelled, token == DeviceAccess.read() else { return }
@@ -309,11 +336,31 @@ struct StaffQueueView: View {
                     status = "Decision still pending. Check or retry the same request."
                 }
             } catch {
-                if !Task.isCancelled, token == DeviceAccess.read() {
+                guard !Task.isCancelled, token == DeviceAccess.read() else { return }
+                if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                    expireSession()
+                } else {
                     status = "Response uncertain. Check or retry the same request."
                 }
             }
         }
+    }
+
+    private func expireSession() {
+        queue = nil
+        pickupTrips = []
+        DeviceAccess.clear()
+        credential = ""
+        orderSearch = ""
+        activeSearch = ""
+        queuePage = 0
+        queueCursors = [:]
+        alertStatus = ""
+        updateAvailable = false
+        declineOrder = nil
+        attempts = [:]
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        status = "Your device session expired or lost access. Ask your supervisor to approve it again."
     }
 
     private func signOut() {
@@ -324,7 +371,7 @@ struct StaffQueueView: View {
         orderSearch = ""
         activeSearch = ""
         queuePage = 0
-        queueRevision = nil
+        queueCursors = [:]
         attempts = [:]
         alertStatus = ""
         status = "Signed out on this device. If offline, ask your supervisor to revoke it."

@@ -53,6 +53,7 @@ public class DeliveryDispatchPilotService {
      * @param state the state
      * @param customerPhone the customer phone
      * @param address the address
+     * @param tripId grouped trip currently holding the assignment
      */
     public record BoardRow(
             long orderId,
@@ -65,7 +66,8 @@ public class DeliveryDispatchPilotService {
             Long riderId,
             String state,
             String customerPhone,
-            String address) {}
+            String address,
+            UUID tripId) {}
 
     /**
      * Immutable rider data contract.
@@ -105,14 +107,14 @@ public class DeliveryDispatchPilotService {
             return jdbc.query(
                     """
 SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
-       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line
+       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
   AND (w.service_date BETWEEN ? AND ?
       OR (o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY') AND EXISTS (
           SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id
-            AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))))
+            AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED','RETURNED'))))
   AND (o.order_status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY')
       OR (o.order_status = 'DELIVERED' AND a.actual_journey_cost IS NULL))
 ORDER BY w.service_date, w.starts_at, o.id
@@ -129,7 +131,8 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     (Long) rs.getObject(8),
                                     rs.getString(9),
                                     rs.getString(10),
-                                    rs.getString(11)),
+                                    rs.getString(11),
+                                    rs.getObject(12, UUID.class)),
                     branchId,
                     Date.valueOf(LocalDate.now(inventoryClock)),
                     Date.valueOf(LocalDate.now(inventoryClock).plusDays(2)));
@@ -429,11 +432,11 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class, "requireAssignment(long,UUID)");
         try {
-            if (!flags.isDeliveryDispatchPilot()) return;
             if (hasActivePartnerBooking(orderId)) {
                 throw new IllegalStateException(
                         "Use the partner fallback record to verify pickup.");
             }
+            if (!flags.isDeliveryDispatchPilot()) return;
             var rider =
                     jdbc.queryForList(
                             """
@@ -706,10 +709,36 @@ WHERE a.order_id=? FOR UPDATE OF t
     @Transactional
     public void exception(
             long branchId, long orderId, String reason, String detail, boolean contacted) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class,
                         "exception(long,long,String,String,boolean)");
+        try {
+            exception(branchId, orderId, reason, detail, contacted, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryDispatchPilotService.class,
+                    "exception(long,long,String,String,boolean)");
+        }
+    }
+
+    /**
+     * Records an exception and optionally verifies that the reviewed single rider still holds the
+     * order.
+     */
+    @Transactional
+    public void exception(
+            long branchId,
+            long orderId,
+            String reason,
+            String detail,
+            boolean contacted,
+            Long expectedRider) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class,
+                        "exception(long,long,String,String,boolean,Long)");
         try {
             requireBranch(branchId);
             if (!List.of(
@@ -725,7 +754,7 @@ WHERE a.order_id=? FOR UPDATE OF t
                     || detail.isBlank()
                     || detail.length() > 300)
                 throw new IllegalArgumentException("Choose a reason and explain the issue.");
-            if ("RIDER_NO_SHOW".equals(reason)) {
+            if ("RIDER_NO_SHOW".equals(reason) && expectedRider == null) {
                 var grouped =
                         jdbc.queryForList(
                                 """
@@ -751,6 +780,22 @@ AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
                             .contains(statuses.getFirst()))
                 throw new IllegalStateException(
                         "Delivery exception is unavailable for this order.");
+            if (expectedRider != null
+                    && (!"RIDER_NO_SHOW".equals(reason)
+                            || !"READY_FOR_DELIVERY".equals(statuses.getFirst())
+                            || !Boolean.TRUE.equals(
+                                    jdbc.queryForObject(
+                                            """
+SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments
+WHERE order_id=? AND rider_id=? AND state='ASSIGNED' AND trip_id IS NULL)
+""",
+                                            Boolean.class,
+                                            orderId,
+                                            expectedRider)))) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "The rider assignment changed. Refresh before releasing it.");
+            }
             jdbc.update(
                     "INSERT INTO delivery_dispatch_exceptions(order_id, reason, detail,"
                             + " customer_contacted) VALUES (?, ?, ?, ?)",
@@ -769,7 +814,7 @@ AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
-                    "exception(long,long,String,String,boolean)");
+                    "exception(long,long,String,String,boolean,Long)");
         }
     }
 

@@ -206,11 +206,14 @@ public class SecurityConfig {
                                             .permitAll()
                                             .requestMatchers(
                                                     HttpMethod.POST,
+                                                    "/api/mobile/v1/staff/login",
+                                                    "/api/mobile/v1/rider/login",
                                                     "/api/mobile/v1/staff/session/renew",
                                                     "/api/mobile/v1/staff/push/test",
                                                     "/api/mobile/v1/rider/shift",
                                                     "/api/mobile/v1/rider/location",
                                                     "/api/mobile/v1/rider/trips/{tripId}/decision",
+                                                    "/api/mobile/v1/rider/trips/{tripId}/pickup-code",
                                                     "/api/mobile/v1/rider/trips/{tripId}/stops/{orderId}/complete",
                                                     "/api/mobile/v1/staff/order-acceptance/{number}/decision")
                                             .permitAll()

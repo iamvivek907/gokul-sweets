@@ -55,7 +55,7 @@ public class DeliveryOperations {
     public Snapshot snapshot(long branch) {
         final long started = MethodTiming.start(DeliveryOperations.class, "snapshot(long)");
         try {
-            authorize(branch, PermissionName.ORDER_VIEW);
+            authorize(branch, PermissionName.ORDER_VIEW, false);
             var pauses =
                     jdbc.query(
                             "SELECT paused,reason FROM delivery_checkout_pauses WHERE branch_id=?",
@@ -164,7 +164,7 @@ SELECT action,reason,actor,occurred_at FROM (
         final long started =
                 MethodTiming.start(DeliveryOperations.class, "changePause(long,Pause)");
         try {
-            authorize(branch, PermissionName.BRANCH_MANAGE);
+            authorize(branch, PermissionName.BRANCH_MANAGE, input.paused());
             String reason = reason(input.reason());
             long actor = staff.getCurrentStaff().getId();
             // A hold takes a shared lock on this row before its final capacity quote.
@@ -212,20 +212,30 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
             String state = input.state();
             boolean collected = "COLLECTED".equals(state);
             boolean delivered = "DELIVERED".equals(state);
+            boolean returned = "RETURNED".equals(state);
             authorize(
                     branch,
-                    delivered
+                    (delivered || returned)
                             ? PermissionName.ORDER_CONFIRM_DELIVERY
-                            : PermissionName.ORDER_DISPATCH_DELIVERY);
-            if (delivered) staff.requirePermission(PermissionName.BRANCH_MANAGE);
+                            : PermissionName.ORDER_DISPATCH_DELIVERY,
+                    "UNCERTAIN".equals(state)
+                            || ("CONFIRMED".equals(state) && input.expectedBooking() == null));
+            if (delivered || returned) staff.requirePermission(PermissionName.BRANCH_MANAGE);
             String reason = reason(input.reason());
             String reference = input.reference() == null ? null : input.reference().trim();
             if (reference != null && reference.isEmpty()) reference = null;
             if (input.key() == null
                     || state == null
-                    || !List.of("UNCERTAIN", "CONFIRMED", "RELEASED", "COLLECTED", "DELIVERED")
+                    || !List.of(
+                                    "UNCERTAIN",
+                                    "CONFIRMED",
+                                    "RELEASED",
+                                    "COLLECTED",
+                                    "DELIVERED",
+                                    "RETURNED")
                             .contains(state)
-                    || (("CONFIRMED".equals(state) || collected || delivered) && reference == null)
+                    || (("CONFIRMED".equals(state) || collected || delivered || returned)
+                            && reference == null)
                     || (reference != null && reference.length() > 100)) {
                 throw new IllegalArgumentException(
                         "Enter a valid booking state and partner reference.");
@@ -254,7 +264,9 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
             if (!known.isEmpty() && known.getFirst().equals(next)) return next;
             var previous = known.isEmpty() ? null : known.getFirst();
             Booking active =
-                    previous != null && !"RELEASED".equals(previous.state()) ? previous : null;
+                    previous != null && !List.of("RELEASED", "RETURNED").contains(previous.state())
+                            ? previous
+                            : null;
             if (!Objects.equals(active, input.expectedBooking())) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "The booking changed. Review it before trying again.");
@@ -273,13 +285,14 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN
                         HttpStatus.CONFLICT,
                         "Resolve the rider assignment before recording a partner booking.");
             }
-            String expectedStatus = delivered ? "OUT_FOR_DELIVERY" : "READY_FOR_DELIVERY";
+            String expectedStatus =
+                    delivered || returned ? "OUT_FOR_DELIVERY" : "READY_FOR_DELIVERY";
             if (!expectedStatus.equals(orders.getFirst())) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Resolve custody before changing the partner booking.");
             }
-            if (collected || delivered) {
+            if (collected || delivered || returned) {
                 String expectedBooking = collected ? "CONFIRMED" : "COLLECTED";
                 if (previous == null
                         || !expectedBooking.equals(previous.state())
@@ -302,7 +315,7 @@ WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock
                             HttpStatus.CONFLICT, "Delivery window has not started.");
                 }
             } else if (previous != null) {
-                if (!"RELEASED".equals(previous.state())
+                if (active != null
                         && (!previous.key().equals(next.key())
                                 || ("CONFIRMED".equals(previous.state())
                                         && !"RELEASED".equals(state))
@@ -312,7 +325,7 @@ WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "Resolve the existing partner booking first.");
                 }
-                if ("RELEASED".equals(previous.state())
+                if (active == null
                         && (previous.key().equals(next.key()) || "RELEASED".equals(state))) {
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "This partner booking has already been released.");
@@ -353,14 +366,16 @@ ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=e
                         HttpStatus.CONFLICT, "That partner booking is already recorded.");
             }
             audit(branch, order, actor, "PARTNER_" + state, reason);
-            if (collected || delivered) {
+            if (collected || delivered || returned) {
                 jdbc.update(
                         "UPDATE orders SET order_status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                        collected ? "OUT_FOR_DELIVERY" : "DELIVERED",
+                        collected
+                                ? "OUT_FOR_DELIVERY"
+                                : returned ? "READY_FOR_DELIVERY" : "DELIVERED",
                         order);
                 if (collected) {
                     notifications.orderReady(order);
-                } else {
+                } else if (delivered) {
                     String orderNumber =
                             jdbc.queryForObject(
                                     "SELECT order_number FROM orders WHERE id=?",
@@ -376,18 +391,22 @@ ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=e
         }
     }
 
-    /** Applies the existing dispatch pilot switch, branch scope and operation permission. */
-    private void authorize(long branch, PermissionName permission) {
+    /**
+     * Checks branch and operation permissions. Rollback closes new bookings and pauses while
+     * allowing existing state to be reconciled.
+     */
+    private void authorize(long branch, PermissionName permission, boolean requirePilot) {
         final long started =
-                MethodTiming.start(DeliveryOperations.class, "authorize(long,PermissionName)");
+                MethodTiming.start(
+                        DeliveryOperations.class, "authorize(long,PermissionName,boolean)");
         try {
-            if (!flags.isDeliveryDispatchPilot())
+            if (requirePilot && !flags.isDeliveryDispatchPilot())
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             staff.requirePermission(permission);
             staff.requireBranchAccess(branch);
         } finally {
             MethodTiming.finish(
-                    started, DeliveryOperations.class, "authorize(long,PermissionName)");
+                    started, DeliveryOperations.class, "authorize(long,PermissionName,boolean)");
         }
     }
 
