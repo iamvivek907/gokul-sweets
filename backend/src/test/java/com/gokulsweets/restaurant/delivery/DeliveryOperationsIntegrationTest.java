@@ -76,7 +76,7 @@ class DeliveryOperationsIntegrationTest {
                         Long.class,
                         branch);
         jdbc.update(
-"""
+                """
 INSERT INTO delivery_pilot_assignments(order_id,rider_id,window_id,state)
 SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
 """,
@@ -150,7 +150,7 @@ SELECT id,?,delivery_window_id,'ASSIGNED' FROM orders WHERE id=?
                 .containsExactly("PARTNER_RETURNED", "PARTNER_COLLECTED", "PARTNER_CONFIRMED");
         assertThat(service.snapshot(branch).bookings()).isEmpty();
         jdbc.update(
-"""
+                """
 UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '45 minutes'
 WHERE id=?
 """,
@@ -204,7 +204,7 @@ WHERE id=?
                                 key, reference, "COLLECTED", "Verified pickup", confirmed));
         // Keep the response deterministic and simulate time spent with the original courier.
         jdbc.update(
-"""
+                """
 UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '45 minutes'
 WHERE id=?
 """,
@@ -226,7 +226,7 @@ WHERE id=?
         jdbc.update("UPDATE orders SET order_status='READY_FOR_DELIVERY' WHERE id=?", order);
         assertThat(
                         jdbc.queryForObject(
-"""
+                                """
 SELECT delivery_ready_at > (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '1 minute'
 FROM orders WHERE id=?
 """,
@@ -494,7 +494,7 @@ FROM orders WHERE id=?
 
     private long readyDelivery(long branch, String id) {
         return jdbc.queryForObject(
-"""
+                """
 WITH zone AS (
     INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
     VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
@@ -530,7 +530,7 @@ SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,
     private Fixture operations(String id) {
         long actorId =
                 jdbc.queryForObject(
-"""
+                        """
 INSERT INTO staff_users(username,password_hash,full_name,role_id)
 SELECT ?,'unused-test-hash','Pilot operator',id FROM roles ORDER BY id LIMIT 1 RETURNING id
 """,

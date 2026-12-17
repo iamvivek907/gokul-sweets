@@ -242,7 +242,7 @@ public class DeliveryTrips {
             long now = Instant.now().getEpochSecond();
             var origin =
                     jdbc.query(
-"""
+                            """
 SELECT latitude,longitude FROM branches WHERE id=? AND active AND latitude IS NOT NULL AND longitude IS NOT NULL
 """,
                             (rs, row) ->
@@ -263,7 +263,7 @@ SELECT latitude,longitude FROM branches WHERE id=? AND active AND latitude IS NO
             long holdSeconds = Math.max(2, Math.min(60, holdMinutes)) * 60L;
             var attention =
                     jdbc.queryForList(
-"""
+                            """
 SELECT o.id FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 LEFT JOIN delivery_order_points p ON p.order_id=o.id
 LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
@@ -280,7 +280,7 @@ ORDER BY w.service_date,w.ends_at,o.id LIMIT 100
                             (double) holdSeconds);
             var orders =
                     jdbc.query(
-"""
+                            """
 SELECT o.id,w.id,z.id,o.order_status,p.latitude,p.longitude,
   extract(epoch FROM (CASE WHEN o.order_status='READY_FOR_DELIVERY' THEN COALESCE(o.delivery_ready_at,o.updated_at)
     ELSE GREATEST(COALESCE(o.estimated_ready_at,w.service_date+w.starts_at),
@@ -324,7 +324,7 @@ ORDER BY EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.
             int fetched = orders.size();
             var riders =
                     jdbc.query(
-"""
+                            """
 SELECT r.id,d.latitude,d.longitude,
 (SELECT ceil(extract(epoch FROM max(t.return_at)))::bigint FROM delivery_trips t WHERE t.rider_id=r.id AND t.state='IN_PROGRESS'),
 COALESCE((SELECT sum(t.estimated_payout) FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('COMPLETED','RESCUED')
@@ -373,7 +373,7 @@ ORDER BY r.id LIMIT 20
                                     > forecastWait + 1800) {
                         Integer history =
                                 jdbc.queryForObject(
-"""
+                                        """
 SELECT count(*) FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 WHERE o.branch_id=? AND w.zone_id=? AND o.order_status='DELIVERED'
 AND o.created_at>(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '28 days'
@@ -416,7 +416,7 @@ AND abs(extract(hour from o.created_at)-extract(hour from clock_timestamp() AT T
                                 .map(r -> Long.toString(r.id()))
                                 .collect(java.util.stream.Collectors.joining(",", "{", "}"));
                 jdbc.query(
-"""
+                        """
 SELECT v.rider_id,o.id FROM orders o JOIN delivery_rider_availability v ON v.window_id=o.delivery_window_id AND v.available
 WHERE o.branch_id=? AND o.id=ANY(?::bigint[]) AND v.rider_id=ANY(?::bigint[])
 AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
@@ -511,7 +511,7 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
         try {
             return Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.branch_id=? AND t.state='ACCEPTED'
 AND t.depart_at>clock_timestamp()+interval '60 seconds' AND NOT EXISTS(SELECT 1 FROM delivery_trips rev WHERE rev.revision_of=t.id AND rev.pending_revision AND rev.state='OFFERED')
 AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)<3)
@@ -532,7 +532,7 @@ AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.activ
         try {
             var candidates =
                     jdbc.queryForList(
-"""
+                            """
 SELECT t.id FROM delivery_trips t WHERE t.branch_id=? AND t.state='ACCEPTED'
 AND t.depart_at>clock_timestamp()+interval '60 seconds' AND NOT EXISTS(SELECT 1 FROM delivery_trips rev WHERE rev.revision_of=t.id AND rev.pending_revision AND rev.state='OFFERED')
 AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)<3
@@ -623,7 +623,7 @@ ORDER BY t.depart_at LIMIT 5
                                             next.riderId());
                                     var oldState =
                                             jdbc.queryForList(
-"""
+                                                    """
 SELECT id FROM delivery_trips WHERE id=? AND branch_id=? AND rider_id=? AND state='ACCEPTED'
 AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
 """,
@@ -702,7 +702,7 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                     continue;
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
-"""
+                                """
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND shift='ACTIVE'
   AND expires_at>clock_timestamp() AND last_seen>clock_timestamp()-interval '2 minutes'
   AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL)
@@ -715,7 +715,7 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND s
                                 plan.departure()))) continue;
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
-"""
+                                """
 SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND state IN ('OFFERED','ACCEPTED') AND id IS DISTINCT FROM ?::uuid)
 OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE rider_id=? AND trip_id IS NULL AND state IN ('ASSIGNED','DISPATCHED'))
 """,
@@ -727,7 +727,7 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE rider_id=? AND trip_id 
                 for (var stop : plan.stops()) {
                     if (!Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
  JOIN delivery_zones z ON z.id=w.zone_id JOIN delivery_rider_availability v ON v.window_id=w.id AND v.rider_id=? AND v.available
  LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
@@ -760,7 +760,7 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
                 if (!valid || plan.departure() < Instant.now().getEpochSecond()) continue;
                 UUID id = UUID.randomUUID();
                 jdbc.update(
-"""
+                        """
 INSERT INTO delivery_trips(id,branch_id,rider_id,state,offer_expires_at,depart_at,return_at,distance_metres,estimated_cost,estimated_payout,revision_of,pending_revision)
 VALUES (?,?,?,'OFFERED',clock_timestamp()+interval '45 seconds',to_timestamp(?),to_timestamp(?),?,?,?,?,?)
 """,
@@ -777,7 +777,7 @@ VALUES (?,?,?,'OFFERED',clock_timestamp()+interval '45 seconds',to_timestamp(?),
                 int sequence = 0;
                 for (var stop : plan.stops())
                     jdbc.update(
-"""
+                            """
 INSERT INTO delivery_trip_stops(trip_id,order_id,sequence,eta,active)
 VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE trip_id=?::uuid AND order_id=? AND active))
 """,
@@ -837,7 +837,7 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
             authorize(branch, true);
             var ids =
                     jdbc.queryForList(
-"""
+                            """
 SELECT s.order_id FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
 """,
@@ -848,7 +848,7 @@ WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
             for (long id : ids)
                 jdbc.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE", Long.class, id);
             jdbc.queryForList(
-"""
+                    """
 SELECT r.id FROM delivery_pilot_riders r JOIN delivery_trips t ON t.rider_id=r.id
 WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
 """,
@@ -869,7 +869,7 @@ WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
             if ("COMPLETED".equals(states.getFirst()) || "IN_PROGRESS".equals(states.getFirst())) {
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
-"""
+                                """
 SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
 WHERE s.trip_id=? AND o.order_status NOT IN ('OUT_FOR_DELIVERY','DELIVERED'))
 """,
@@ -881,7 +881,7 @@ WHERE s.trip_id=? AND o.order_status NOT IN ('OUT_FOR_DELIVERY','DELIVERED'))
             }
             var stops =
                     jdbc.query(
-"""
+                            """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AND s.active AND o.branch_id=? ORDER BY o.id
 """,
@@ -949,7 +949,7 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long)");
         try {
             return jdbc.query(
-"""
+                    """
 SELECT t.id,t.rider_id,r.display_name,t.state,extract(epoch FROM t.depart_at)::bigint,extract(epoch FROM t.return_at)::bigint,
 t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of,
 coalesce(t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
@@ -975,7 +975,7 @@ ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
                                     rs.getDouble(9),
                                     rs.getLong(10),
                                     jdbc.query(
-"""
+                                            """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint,
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
@@ -1009,7 +1009,7 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
         try {
             return jdbc
                     .query(
-"""
+                            """
 SELECT b.latitude,b.longitude,d.latitude,d.longitude,
  EXISTS(SELECT 1 FROM delivery_trips t WHERE t.rider_id=r.id AND t.state='IN_PROGRESS')
 FROM delivery_pilot_riders r JOIN branches b ON b.id=r.branch_id JOIN rider_devices d ON d.rider_id=r.id
@@ -1092,7 +1092,7 @@ WHERE r.id=? AND r.branch_id=? AND r.active AND b.active AND NOT d.revoked AND d
             if (delay == 0) return true;
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
  JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
  WHERE t.id=? AND (s.active OR t.pending_revision) AND (
@@ -1158,7 +1158,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
             var rider = devices.workspace(bearer);
             var orders =
                     jdbc.queryForList(
-"""
+                            """
 SELECT s.order_id FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE t.id=? AND t.rider_id=? AND t.branch_id=? ORDER BY s.order_id
 """,
@@ -1198,7 +1198,7 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? ORDER BY s.order_id
             if (accept
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL)
 """,
                                     Boolean.class,
@@ -1212,7 +1212,7 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND l
             if (accept
                     && Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN delivery_trips prev ON prev.rider_id=t.rider_id
  WHERE t.id=? AND prev.state='IN_PROGRESS'
  AND prev.return_at+make_interval(secs=>?)>t.depart_at)
@@ -1246,7 +1246,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN delivery_trips prev ON prev.ri
                 UUID original = originals.getFirst();
                 if (!"OFFERED".equals(state.getFirst())
                         || jdbc.queryForList(
-"""
+                                        """
 SELECT id FROM delivery_trips WHERE id=? AND state='ACCEPTED' AND rider_id=? AND branch_id=? FOR UPDATE
 """,
                                         UUID.class,
@@ -1284,7 +1284,7 @@ SELECT id FROM delivery_trips WHERE id=? AND state='ACCEPTED' AND rider_id=? AND
                         original);
             }
             if (jdbc.update(
-"""
+                            """
 UPDATE delivery_trips SET state=?,pending_revision=false,updated_at=clock_timestamp()
 WHERE id=? AND state='OFFERED' AND offer_expires_at>clock_timestamp()
 """,
@@ -1305,7 +1305,7 @@ WHERE id=? AND state='OFFERED' AND offer_expires_at>clock_timestamp()
             for (long id : orders) {
                 int changed =
                         jdbc.update(
-"""
+                                """
 INSERT INTO delivery_pilot_assignments(order_id,rider_id,window_id,state,trip_id)
 SELECT o.id,?,o.delivery_window_id,'ASSIGNED',? FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 JOIN delivery_zones z ON z.id=w.zone_id JOIN delivery_rider_availability v ON v.window_id=w.id AND v.rider_id=? AND v.available
@@ -1351,7 +1351,7 @@ WHERE delivery_pilot_assignments.state='EXCEPTION'
         try {
             if (!available()) return;
             jdbc.update(
-"""
+                    """
 WITH expired AS (UPDATE delivery_trips SET state='EXPIRED',updated_at=clock_timestamp()
   WHERE state='OFFERED' AND offer_expires_at<=clock_timestamp() RETURNING id)
 UPDATE delivery_trip_stops SET active=false WHERE trip_id IN (SELECT id FROM expired)
@@ -1392,7 +1392,7 @@ UPDATE delivery_trip_stops SET active=false WHERE trip_id IN (SELECT id FROM exp
         try {
             var orderIds =
                     jdbc.queryForList(
-"""
+                            """
 SELECT s.order_id FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
 """,
@@ -1429,7 +1429,7 @@ WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
             boolean invalid =
                     Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
    JOIN delivery_pilot_riders r ON r.id=t.rider_id WHERE t.id=? AND
    ( (t.pending_revision AND NOT EXISTS(SELECT 1 FROM delivery_trips orig WHERE orig.id=t.revision_of AND orig.state='ACCEPTED')) OR NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.shift<>'ACTIVE' OR d.expires_at<=clock_timestamp()
@@ -1451,7 +1451,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.ride
                 invalid =
                         Boolean.TRUE.equals(
                                 jdbc.queryForObject(
-"""
+                                        """
 SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
   JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
   WHERE t.id=? AND s.active AND ((o.order_status<>'READY_FOR_DELIVERY' AND
@@ -1508,7 +1508,7 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
         final long started = MethodTiming.start(DeliveryTrips.class, "cancelPendingRevision(UUID)");
         try {
             jdbc.update(
-"""
+                    """
 WITH cancelled AS (UPDATE delivery_trips SET state='CANCELLED',updated_at=clock_timestamp()
 WHERE revision_of=? AND pending_revision AND state='OFFERED' RETURNING id)
 UPDATE delivery_trip_stops SET active=false WHERE trip_id IN(SELECT id FROM cancelled)
@@ -1554,7 +1554,7 @@ UPDATE delivery_trip_stops SET active=false WHERE trip_id IN(SELECT id FROM canc
                         "Confirm physical handover, reason, compensation and stop ETAs.");
             var ids =
                     jdbc.queryForList(
-"""
+                            """
 SELECT s.order_id FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
 """,
@@ -1594,7 +1594,7 @@ WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
                         HttpStatus.CONFLICT, "Only an in-transit trip can be rescued.");
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_pilot_riders r JOIN rider_devices d ON d.rider_id=r.id
 WHERE r.id=? AND r.branch_id=? AND r.active AND NOT d.revoked AND d.shift='ACTIVE' AND d.expires_at>clock_timestamp()
 AND d.last_seen>clock_timestamp()-interval '2 minutes')
@@ -1610,7 +1610,7 @@ AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE rider_id=? AND sta
                         HttpStatus.CONFLICT, "Replacement rider is unavailable.");
             var remaining =
                     jdbc.queryForList(
-"""
+                            """
 SELECT s.order_id FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
 JOIN delivery_pilot_assignments a ON a.order_id=o.id AND a.trip_id=s.trip_id
 WHERE s.trip_id=? AND s.active AND o.branch_id=? AND o.order_status='OUT_FOR_DELIVERY' AND a.state='DISPATCHED' ORDER BY s.sequence
@@ -1639,7 +1639,7 @@ WHERE s.trip_id=? AND s.active AND o.branch_id=? AND o.order_status='OUT_FOR_DEL
             // Capacity uses the same unit definition as ordinary dispatch.
             Integer units =
                     jdbc.queryForObject(
-"""
+                            """
 SELECT COALESCE(sum(GREATEST(i.quantity,COALESCE(ceil(i.weight_grams/500.0)::int,0))),0)::int
 FROM order_items i JOIN delivery_trip_stops s ON s.order_id=i.order_id WHERE s.trip_id=? AND s.active
 """,
@@ -1651,7 +1651,7 @@ FROM order_items i JOIN delivery_trip_stops s ON s.order_id=i.order_id WHERE s.t
             UUID replacement = UUID.randomUUID();
             long now = Instant.now().getEpochSecond();
             jdbc.update(
-"""
+                    """
 INSERT INTO delivery_trips(id,branch_id,rider_id,state,offer_expires_at,depart_at,return_at,distance_metres,estimated_cost,estimated_payout)
 VALUES (?,?,?,'IN_PROGRESS',clock_timestamp(),clock_timestamp(),to_timestamp(?),0,?,?)
 """,
@@ -1710,7 +1710,7 @@ VALUES (?,?,?,'IN_PROGRESS',clock_timestamp(),clock_timestamp(),to_timestamp(?),
                     request.originalCompensation(),
                     original);
             jdbc.update(
-"""
+                    """
 INSERT INTO delivery_trip_rescues(original_trip_id,replacement_trip_id,staff_id,original_compensation,replacement_compensation,reason)
 VALUES (?,?,?,?,?,?)
 """,
@@ -1881,7 +1881,7 @@ VALUES (?,?,?,?,?,?)
         final long started = MethodTiming.start(DeliveryTrips.class, "runningTrips(long,UUID)");
         try {
             return jdbc.query(
-"""
+                    """
 SELECT t.id,d.latitude,d.longitude,b.latitude,b.longitude,d.location_at,t.updated_at
 FROM delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
 JOIN branches b ON b.id=t.branch_id
@@ -1912,7 +1912,7 @@ AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND b.latitude IS NOT NUL
         final long started = MethodTiming.start(DeliveryTrips.class, "runningStops(long,UUID)");
         try {
             return jdbc.query(
-"""
+                    """
 SELECT s.order_id,p.latitude,p.longitude,
 extract(epoch FROM ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'))::bigint
 FROM delivery_trip_stops s JOIN delivery_order_points p ON p.order_id=s.order_id

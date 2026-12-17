@@ -47,7 +47,7 @@ public class DeliveryOperations {
 
     /** Order is still part of a live rider trip or a single rider handover. */
     private static final String RIDER_CUSTODY =
-"""
+            """
 EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
 WHERE s.order_id=? AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS') AND (s.active OR t.pending_revision))
 OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN ('ASSIGNED','DISPATCHED'))
@@ -95,7 +95,7 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN
                             branch);
             var cases =
                     jdbc.query(
-"""
+                            """
 WITH branch_orders AS (
     SELECT id,order_number,order_status,updated_at,delivery_ready_at
     FROM orders WHERE branch_id=? AND fulfillment_type='DELIVERY'
@@ -133,8 +133,7 @@ WITH branch_orders AS (
     FROM branch_orders o WHERE
 """
                                     + EXPIRED_RETURN
-                                    +
-"""
+                                    + """
 )
 SELECT a.id,a.order_number,a.kind,staff.full_name,a.since FROM attention a
 LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIMIT 100
@@ -153,7 +152,7 @@ LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIM
                             Math.max(2, Math.min(60, holdMinutes)));
             var bookings =
                     jdbc.query(
-"""
+                            """
 SELECT f.order_id,f.booking_key,f.reference,f.state,o.order_number
 FROM delivery_partner_fallback f JOIN orders o ON o.id=f.order_id
 WHERE o.branch_id=? AND o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
@@ -171,7 +170,7 @@ ORDER BY f.updated_at DESC,f.order_id
                             branch);
             var audit =
                     jdbc.query(
-"""
+                            """
 SELECT action,reason,actor,occurred_at FROM (
     (SELECT a.action,a.reason,s.full_name AS actor,a.occurred_at FROM delivery_operations_audit a
      JOIN staff_users s ON s.id=a.actor_id WHERE a.branch_id=? ORDER BY a.id DESC LIMIT 25)
@@ -221,7 +220,7 @@ SELECT action,reason,actor,occurred_at FROM (
                     "SELECT id FROM branches WHERE id=? FOR NO KEY UPDATE", Long.class, branch);
             int changed =
                     jdbc.update(
-"""
+                            """
 INSERT INTO delivery_checkout_pauses(branch_id,paused,reason,updated_by) VALUES (?,?,?,?)
 ON CONFLICT(branch_id) DO UPDATE SET paused=excluded.paused,reason=excluded.reason,
     updated_by=excluded.updated_by,updated_at=clock_timestamp()
@@ -292,7 +291,7 @@ WHERE delivery_checkout_pauses.paused IS DISTINCT FROM excluded.paused
             }
             var orders =
                     jdbc.queryForList(
-"""
+                            """
 SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type='DELIVERY' FOR UPDATE
 """,
                             String.class,
@@ -360,7 +359,7 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
                 if (delivered
                         && !Boolean.TRUE.equals(
                                 jdbc.queryForObject(
-"""
+                                        """
 SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
 """,
@@ -392,7 +391,7 @@ WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock
             if (previous == null || !previous.key().equals(next.key())) {
                 int claimed =
                         jdbc.update(
-"""
+                                """
 INSERT INTO delivery_partner_booking_keys(booking_key,order_id) VALUES (?,?)
 ON CONFLICT(booking_key) DO NOTHING
 """,
@@ -406,7 +405,7 @@ ON CONFLICT(booking_key) DO NOTHING
             long actor = staff.getCurrentStaff().getId();
             try {
                 jdbc.update(
-"""
+                        """
 INSERT INTO delivery_partner_fallback(order_id,booking_key,reference,state,updated_by) VALUES (?,?,?,?,?)
 ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=excluded.reference,
     state=excluded.state,updated_by=excluded.updated_by,updated_at=clock_timestamp()
@@ -424,7 +423,7 @@ ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=e
             if (collected || delivered || returned) {
                 if (returned) {
                     jdbc.update(
-"""
+                            """
 UPDATE orders
 SET order_status=CASE
     WHEN (COALESCE(delivery_ready_at,created_at) AT TIME ZONE 'Asia/Kolkata')
@@ -443,7 +442,7 @@ WHERE id=?
                             "The branch received your order and is arranging the next step.");
                 } else {
                     jdbc.update(
-"""
+                            """
 UPDATE orders SET order_status=?,updated_at=CURRENT_TIMESTAMP,
     delivery_ready_at=CASE WHEN ? THEN COALESCE(delivery_ready_at,updated_at) ELSE delivery_ready_at END
 WHERE id=?
@@ -491,9 +490,9 @@ WHERE id=?
                             "SELECT "
                                     + RIDER_CUSTODY
                                     + """
-                                    OR EXISTS (SELECT 1 FROM delivery_partner_fallback
-                                        WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
-                                    """,
+OR EXISTS (SELECT 1 FROM delivery_partner_fallback
+    WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
+""",
                             Boolean.class,
                             order,
                             order,
@@ -504,7 +503,7 @@ WHERE id=?
             }
             int changed =
                     jdbc.update(
-"""
+                            """
 UPDATE orders o SET order_status='PREPARING',updated_at=CURRENT_TIMESTAMP
 WHERE o.id=? AND o.branch_id=? AND o.fulfillment_type='DELIVERY' AND
 """
@@ -516,7 +515,7 @@ WHERE o.id=? AND o.branch_id=? AND o.fulfillment_type='DELIVERY' AND
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Only a returned parcel past its ready-hold limit can be sent back to the"
-                            + " kitchen.");
+                                + " kitchen.");
             }
             audit(branch, order, staff.getCurrentStaff().getId(), "PARTNER_REPREPARE", explanation);
         } finally {

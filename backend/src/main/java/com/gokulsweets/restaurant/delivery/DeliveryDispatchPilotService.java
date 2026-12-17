@@ -105,7 +105,7 @@ public class DeliveryDispatchPilotService {
         try {
             requireBranch(branchId);
             return jdbc.query(
-"""
+                    """
 SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
        o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
@@ -236,7 +236,7 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     branchId)
                             != 1
                     || jdbc.queryForObject(
-"""
+                                    """
 SELECT count(*) FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
 WHERE w.id = ? AND z.branch_id = ? AND w.service_date >= ? AND NOT w.paused
 """,
@@ -248,7 +248,7 @@ WHERE w.id = ? AND z.branch_id = ? AND w.service_date >= ? AND NOT w.paused
                 throw new IllegalArgumentException("Rider or branch window is unavailable.");
             if (!available
                     && jdbc.queryForObject(
-"""
+                                    """
 SELECT count(*) FROM delivery_pilot_assignments
 WHERE rider_id = ? AND window_id = ? AND state IN ('ASSIGNED', 'DISPATCHED')
 """,
@@ -259,7 +259,7 @@ WHERE rider_id = ? AND window_id = ? AND state IN ('ASSIGNED', 'DISPATCHED')
                 throw new IllegalStateException(
                         "Resolve this rider's active delivery before removing availability.");
             jdbc.update(
-"""
+                    """
 INSERT INTO delivery_rider_availability(rider_id, window_id, available) VALUES (?, ?, ?)
 ON CONFLICT (rider_id, window_id) DO UPDATE SET available = EXCLUDED.available
 """,
@@ -301,7 +301,7 @@ ON CONFLICT (rider_id, window_id) DO UPDATE SET available = EXCLUDED.available
             requireBranch(branchId);
             var orders =
                     jdbc.query(
-"""
+                            """
 SELECT o.delivery_window_id FROM orders o WHERE o.id = ? AND o.branch_id = ?
     AND o.fulfillment_type = 'DELIVERY' AND o.order_status = 'READY_FOR_DELIVERY'
 FOR UPDATE
@@ -334,7 +334,7 @@ FOR UPDATE
                 throw new IllegalStateException("Resolve the existing grouped trip first.");
             var riders =
                     jdbc.query(
-"""
+                            """
 SELECT r.id FROM delivery_pilot_riders r JOIN delivery_rider_availability a ON a.rider_id = r.id
 JOIN delivery_capacity_windows w ON w.id = a.window_id JOIN delivery_zones z ON z.id=w.zone_id
 WHERE z.branch_id=r.branch_id AND z.active AND NOT z.rider_paused AND r.id = ? AND r.branch_id = ? AND r.active AND a.window_id = ? AND a.available
@@ -371,7 +371,7 @@ WHERE z.branch_id=r.branch_id AND z.active AND NOT z.rider_paused AND r.id = ? A
                         "The approved rider device must be on an active shift.");
             }
             if (jdbc.queryForObject(
-"""
+                            """
 SELECT count(*) FROM delivery_pilot_assignments a JOIN orders o ON o.id = a.order_id
 WHERE o.branch_id = ? AND a.window_id = ? AND a.state IN ('ASSIGNED', 'DISPATCHED')
 """,
@@ -385,7 +385,7 @@ WHERE o.branch_id = ? AND a.window_id = ? AND a.state IN ('ASSIGNED', 'DISPATCHE
                 throw new IllegalStateException("Branch rider capacity is full.");
             int inserted =
                     jdbc.update(
-"""
+                            """
 INSERT INTO delivery_pilot_assignments(order_id, rider_id, window_id, state)
 VALUES (?, ?, ?, 'ASSIGNED') ON CONFLICT (order_id) DO UPDATE SET
     rider_id = EXCLUDED.rider_id, window_id=EXCLUDED.window_id, trip_id=NULL, state = 'ASSIGNED', outcome = NULL,
@@ -460,7 +460,7 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
             if (rider.isEmpty()
                     || Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND
     (revoked OR expires_at<=clock_timestamp() OR shift<>'ACTIVE'
     OR last_seen<=clock_timestamp()-interval '2 minutes'))
@@ -482,7 +482,7 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND
             if (expectedTrip != null
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(
-"""
+                                    """
 SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND shift='ACTIVE'
  AND expires_at>clock_timestamp() AND last_seen>clock_timestamp()-interval '2 minutes'
  AND location_at>clock_timestamp()-interval '2 minutes' AND location_accuracy IS NOT NULL
@@ -494,7 +494,7 @@ SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND NOT revoked AND s
                         "Refresh the rider's on-duty location before confirming pickups.");
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments a JOIN delivery_trips t ON t.id=a.trip_id
 WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
  EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
@@ -541,7 +541,7 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
             recordSupervisorHandover(orderId, true, reason);
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE o.id=?
 AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
 """,
@@ -550,7 +550,7 @@ AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
                 throw new IllegalStateException("Delivery window has not started.");
             lockTripForCompletion(orderId);
             jdbc.update(
-"""
+                    """
 INSERT INTO delivery_trip_events(trip_id,kind,detail)
 SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order_id=? AND trip_id IS NOT NULL
 """,
@@ -580,7 +580,7 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
                 throw new IllegalArgumentException(
                         "Enter a handover exception reason of up to 240 characters.");
             jdbc.update(
-"""
+                    """
 INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
 SELECT branch_id,id,?,?,? FROM orders WHERE id=?
 """,
@@ -624,7 +624,7 @@ SELECT branch_id,id,?,?,? FROM orders WHERE id=?
                     orderId);
             if ("DISPATCHED".equals(state) || "DELIVERED".equals(state)) {
                 jdbc.update(
-"""
+                        """
 INSERT INTO delivery_custody_events(order_id,state,rider_id,trip_id)
 SELECT order_id,state,rider_id,trip_id FROM delivery_pilot_assignments WHERE order_id=?
 ON CONFLICT(order_id,state) DO NOTHING
@@ -633,7 +633,7 @@ ON CONFLICT(order_id,state) DO NOTHING
             }
             if ("DISPATCHED".equals(state)) {
                 jdbc.update(
-"""
+                        """
 UPDATE delivery_trips t SET state='IN_PROGRESS',updated_at=clock_timestamp()
 FROM delivery_pilot_assignments a WHERE a.order_id=? AND a.trip_id=t.id AND t.state='ACCEPTED'
 """,
@@ -643,7 +643,7 @@ FROM delivery_pilot_assignments a WHERE a.order_id=? AND a.trip_id=t.id AND t.st
                         "UPDATE delivery_trip_stops SET active=false WHERE order_id=? AND active",
                         orderId);
                 jdbc.update(
-"""
+                        """
 UPDATE delivery_trips t SET state='COMPLETED',updated_at=clock_timestamp()
 FROM delivery_pilot_assignments a WHERE a.order_id=? AND a.trip_id=t.id AND t.state='IN_PROGRESS'
 AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.active)
@@ -666,7 +666,7 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
         try {
             return Boolean.TRUE.equals(
                     jdbc.queryForObject(
-"""
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback
 WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
 """,
@@ -688,7 +688,7 @@ WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
                         DeliveryDispatchPilotService.class, "lockTripForCompletion(long)");
         try {
             jdbc.queryForList(
-"""
+                    """
 SELECT t.id FROM delivery_trips t JOIN delivery_pilot_assignments a ON a.trip_id=t.id
 WHERE a.order_id=? FOR UPDATE OF t
 """,
@@ -768,7 +768,7 @@ WHERE a.order_id=? FOR UPDATE OF t
             if ("RIDER_NO_SHOW".equals(reason) && expectedRider == null) {
                 var grouped =
                         jdbc.queryForList(
-"""
+                                """
 SELECT t.id FROM delivery_trips t JOIN delivery_pilot_assignments a ON a.trip_id=t.id
 JOIN orders o ON o.id=a.order_id WHERE o.id=? AND o.branch_id=? AND o.order_status='READY_FOR_DELIVERY'
 AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
@@ -796,7 +796,7 @@ AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
                             || !"READY_FOR_DELIVERY".equals(statuses.getFirst())
                             || !Boolean.TRUE.equals(
                                     jdbc.queryForObject(
-"""
+                                            """
 SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments
 WHERE order_id=? AND rider_id=? AND state='ASSIGNED' AND trip_id IS NULL)
 """,
@@ -862,7 +862,7 @@ WHERE order_id=? AND rider_id=? AND state='ASSIGNED' AND trip_id IS NULL)
                 throw new IllegalArgumentException("Actual journey cost and outcome are required.");
             int updated =
                     jdbc.update(
-"""
+                            """
 UPDATE delivery_pilot_assignments a SET actual_journey_cost = ?, outcome = ?, updated_at = CURRENT_TIMESTAMP
 FROM orders o WHERE a.order_id = o.id AND o.id = ? AND o.branch_id = ?
   AND o.order_status = 'DELIVERED' AND a.state = 'DELIVERED'

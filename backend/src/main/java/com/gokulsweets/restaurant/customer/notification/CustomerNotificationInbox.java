@@ -155,7 +155,7 @@ public class CustomerNotificationInbox {
         try {
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind,
     target_type, target_id, title, message)
 SELECT own.environment, own.verified_subject_id, 'payment:' || p.id || ':' || p.payment_status,
@@ -205,7 +205,7 @@ ON CONFLICT (environment, subject_id, event_key) DO NOTHING
         try {
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment,subject_id,event_key,kind,target_type,target_id,title,message)
 SELECT own.environment,own.verified_subject_id,?,'ORDER_CORRECTION','ORDER',o.order_number,?,?
 FROM orders o JOIN verified_order_ownership own ON own.order_id=o.id
@@ -245,8 +245,7 @@ WHERE o.id=? AND own.environment=? ON CONFLICT(environment,subject_id,event_key)
                         """
                                 + com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts
                                         .ELIGIBLE
-                                +
-"""
+                                + """
 AND ((e.kind IN ('NEW_ORDER','PREPARATION_SOON','PREPARATION_DUE','PREPARATION_OVERDUE')
         AND o.order_status <> 'CONFIRMED')
      OR (e.kind = 'READY_OVERDUE' AND o.order_status NOT IN ('CONFIRMED','PREPARING')))
@@ -256,7 +255,7 @@ ON CONFLICT DO NOTHING
                         environment());
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind,
     target_type, target_id, title, message)
 SELECT own.environment, own.verified_subject_id, 'order:' || o.id || ':' || o.order_status ||
@@ -301,7 +300,7 @@ ON CONFLICT (environment, subject_id, event_key) DO NOTHING
             // The completion event's immutable ID is the boundary: replays must not acknowledge
             // later refund alerts.
             jdbc.update(
-"""
+                    """
 UPDATE customer_notification_events e SET read_at=COALESCE(e.read_at,CURRENT_TIMESTAMP),
     auto_acknowledged=CASE WHEN e.read_at IS NULL THEN TRUE ELSE e.auto_acknowledged END
 FROM orders o JOIN verified_order_ownership own ON own.order_id=o.id
@@ -334,7 +333,7 @@ WHERE o.id=? AND own.environment=? AND o.order_status IN ('PICKED_UP','DELIVERED
         try {
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind,
     target_type, target_id, title, message)
 SELECT own.environment, own.verified_subject_id,
@@ -369,7 +368,7 @@ ON CONFLICT (environment, subject_id, event_key) DO NOTHING
         try {
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment,subject_id,event_key,kind,target_type,target_id,title,message)
 SELECT e.environment,e.subject_id,'occasion-decision:'||v.id,
   CASE WHEN v.detail LIKE 'Packing finalized%' THEN 'OCCASION_PACKING_FINAL' ELSE 'OCCASION_'||v.to_status END,
@@ -405,7 +404,7 @@ ON CONFLICT(environment,subject_id,event_key) DO NOTHING
         try {
             if (!enabled()) return;
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind,
     target_type, target_id, title, message)
 SELECT e.environment, e.subject_id, 'occasion-payment:' || p.id || ':' || p.status,
@@ -479,7 +478,7 @@ ON CONFLICT (environment, subject_id, event_key) DO NOTHING
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             var messages =
                     jdbc.query(
-"""
+                            """
 SELECT * FROM customer_notification_events WHERE environment = ? AND subject_id = ?
   AND id < ? AND (NOT ? OR read_at IS NULL)
   AND (? = '' OR strpos(lower(target_id || ' ' || title || ' ' || message), lower(?)) > 0)
@@ -584,7 +583,7 @@ SELECT * FROM customer_notification_events WHERE environment = ? AND subject_id 
                 MethodTiming.start(CustomerNotificationInbox.class, "markRead(String,UUID,long)");
         try {
             if (jdbc.update(
-"""
+                            """
 UPDATE customer_notification_events SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP), auto_acknowledged=FALSE
 WHERE id = ? AND environment = ? AND subject_id = ?
 """,
@@ -615,7 +614,7 @@ WHERE id = ? AND environment = ? AND subject_id = ?
         try {
             if (throughId <= 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             jdbc.update(
-"""
+                    """
 UPDATE customer_notification_events SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP),auto_acknowledged=FALSE
 WHERE environment=? AND subject_id=? AND id<=?
 """,
@@ -669,7 +668,7 @@ WHERE environment=? AND subject_id=? AND id<=?
             if (!Boolean.TRUE.equals(allowed))
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             jdbc.update(
-"""
+                    """
 UPDATE customer_notification_events e SET read_at=COALESCE(e.read_at,CURRENT_TIMESTAMP),auto_acknowledged=FALSE
 WHERE e.environment=? AND e.subject_id=?
   AND e.id<=COALESCE(?::bigint,(SELECT COALESCE(MAX(id),0) FROM customer_notification_events WHERE environment=? AND subject_id=?))
@@ -757,7 +756,7 @@ WHERE e.environment=? AND e.subject_id=?
                         HttpStatus.CONFLICT,
                         "Choose marketing consent in Privacy and data choices first.");
             jdbc.update(
-"""
+                    """
 INSERT INTO customer_notification_preferences(environment, subject_id, offer_inbox_enabled)
 VALUES (?, ?, ?) ON CONFLICT (environment, subject_id) DO UPDATE
 SET offer_inbox_enabled = EXCLUDED.offer_inbox_enabled, updated_at = CURRENT_TIMESTAMP
