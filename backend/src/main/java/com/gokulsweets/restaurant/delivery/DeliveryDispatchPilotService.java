@@ -54,6 +54,7 @@ public class DeliveryDispatchPilotService {
      * @param customerPhone the customer phone
      * @param address the address
      * @param tripId grouped trip currently holding the assignment
+     * @param returnedNeedsPreparation whether the returned parcel has exceeded its ready hold
      */
     public record BoardRow(
             long orderId,
@@ -67,7 +68,8 @@ public class DeliveryDispatchPilotService {
             String state,
             String customerPhone,
             String address,
-            UUID tripId) {}
+            UUID tripId,
+            boolean returnedNeedsPreparation) {}
 
     /**
      * Immutable rider data contract.
@@ -107,7 +109,11 @@ public class DeliveryDispatchPilotService {
             return jdbc.query(
                     """
 SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
-       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id
+       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id,
+       ("""
+                            + DeliveryOperations.EXPIRED_RETURN
+                            + """
+       ) AS returned_needs_preparation
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
@@ -132,7 +138,9 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     rs.getString(9),
                                     rs.getString(10),
                                     rs.getString(11),
-                                    rs.getObject(12, UUID.class)),
+                                    rs.getObject(12, UUID.class),
+                                    rs.getBoolean(13)),
+                    Math.max(2, Math.min(60, maxReadyHoldMinutes)),
                     branchId,
                     Date.valueOf(LocalDate.now(inventoryClock)),
                     Date.valueOf(LocalDate.now(inventoryClock).plusDays(2)));

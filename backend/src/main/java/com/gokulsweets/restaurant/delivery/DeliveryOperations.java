@@ -2,7 +2,9 @@ package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
+import com.gokulsweets.restaurant.kot.service.KotService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.order.repository.OrderRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 
@@ -31,6 +33,8 @@ public class DeliveryOperations {
     private final EnhancementProperties flags;
     private final CustomerNotificationInbox notifications;
     private final DeliveryCompletionEffects deliveryCompletion;
+    private final OrderRepository ordersRepository;
+    private final KotService kotService;
 
     @Value("${gokul.delivery.trips.max-ready-hold-minutes:10}")
     private int holdMinutes = 10;
@@ -82,6 +86,51 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN
     public record BookingCommand(
             UUID key, String reference, String state, String reason, Booking expectedBooking) {}
 
+    /** Minimal order details needed to request a remake from the dispatch desk. */
+    public record ExpiredReturn(long orderId, String orderNumber) {}
+
+    /** A bounded branch list with an optional cursor for additional expired returns. */
+    public record ExpiredReturns(List<ExpiredReturn> orders, Long next) {}
+
+    /**
+     * Searches every expired returned parcel in the authorized branch independently of dashboard
+     * cases.
+     */
+    @Transactional(readOnly = true)
+    public ExpiredReturns expiredReturns(long branch, String query, long after) {
+        final long started =
+                MethodTiming.start(DeliveryOperations.class, "expiredReturns(long,String,long)");
+        try {
+            authorize(branch, PermissionName.ORDER_VIEW, false);
+            String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
+            if (search.length() > 50 || after < 0) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Check the order number or page.");
+            }
+            var matches =
+                    jdbc.query(
+                            """
+SELECT o.id,o.order_number FROM orders o
+WHERE o.branch_id=? AND o.fulfillment_type='DELIVERY' AND o.id>?
+    AND (strpos(lower(o.order_number),?)>0 OR strpos(o.customer_order_number::text,?)>0) AND
+"""
+                                    + EXPIRED_RETURN
+                                    + " ORDER BY o.id LIMIT 26",
+                            (rs, row) -> new ExpiredReturn(rs.getLong(1), rs.getString(2)),
+                            branch,
+                            after,
+                            search,
+                            search,
+                            Math.max(2, Math.min(60, holdMinutes)));
+            if (matches.size() <= 25) return new ExpiredReturns(matches, null);
+            var visible = matches.subList(0, 25);
+            return new ExpiredReturns(visible, visible.getLast().orderId());
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOperations.class, "expiredReturns(long,String,long)");
+        }
+    }
+
     /** Reads a branch's open exceptions, checkout control and recent audit without customer PII. */
     @Transactional(readOnly = true)
     public Snapshot snapshot(long branch) {
@@ -97,7 +146,7 @@ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE order_id=? AND state IN
                     jdbc.query(
                             """
 WITH branch_orders AS (
-    SELECT id,order_number,order_status,updated_at,delivery_ready_at
+    SELECT id,order_number,order_status,updated_at
     FROM orders WHERE branch_id=? AND fulfillment_type='DELIVERY'
 ), attention AS (
     SELECT o.id,o.order_number,'STAFF_RESPONSE' AS kind,pa.manager_id AS owner,pa.deadline AS since
@@ -127,13 +176,6 @@ WITH branch_orders AS (
     LEFT JOIN branch_order_acceptance_settings s ON s.branch_id=?
     WHERE p.payment_status IN ('REFUND_PENDING','REFUND_FAILED')
     GROUP BY o.id,o.order_number,s.manager_id
-    UNION ALL
-    SELECT o.id,o.order_number,'RETURN_READY_EXPIRED',NULL::bigint,
-           COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata'
-    FROM branch_orders o WHERE
-"""
-                                    + EXPIRED_RETURN
-                                    + """
 )
 SELECT a.id,a.order_number,a.kind,staff.full_name,a.since FROM attention a
 LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIMIT 100
@@ -148,8 +190,7 @@ LEFT JOIN staff_users staff ON staff.id=a.owner ORDER BY a.since,a.id,a.kind LIM
                             branch,
                             branch,
                             branch,
-                            branch,
-                            Math.max(2, Math.min(60, holdMinutes)));
+                            branch);
             var bookings =
                     jdbc.query(
                             """
@@ -419,11 +460,12 @@ ON CONFLICT(order_id) DO UPDATE SET booking_key=excluded.booking_key,reference=e
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "That partner booking is already recorded.");
             }
-            audit(branch, order, actor, "PARTNER_" + state, reason);
+            long attempt = audit(branch, order, actor, "PARTNER_" + state, reason);
             if (collected || delivered || returned) {
                 if (returned) {
-                    jdbc.update(
-                            """
+                    String returnStatus =
+                            jdbc.queryForObject(
+                                    """
 UPDATE orders
 SET order_status=CASE
     WHEN (COALESCE(delivery_ready_at,created_at) AT TIME ZONE 'Asia/Kolkata')
@@ -432,9 +474,12 @@ SET order_status=CASE
     delivery_ready_at=COALESCE(delivery_ready_at,created_at),
     updated_at=CURRENT_TIMESTAMP
 WHERE id=?
+RETURNING order_status
 """,
-                            Math.max(2, Math.min(60, holdMinutes)),
-                            order);
+                                    String.class,
+                                    Math.max(2, Math.min(60, holdMinutes)),
+                                    order);
+                    if ("PREPARING".equals(returnStatus)) queueFreshPreparation(order, attempt);
                     notifications.correction(
                             order,
                             next.key(),
@@ -517,9 +562,32 @@ WHERE o.id=? AND o.branch_id=? AND o.fulfillment_type='DELIVERY' AND
                         "Only a returned parcel past its ready-hold limit can be sent back to the"
                                 + " kitchen.");
             }
-            audit(branch, order, staff.getCurrentStaff().getId(), "PARTNER_REPREPARE", explanation);
+            long attempt =
+                    audit(
+                            branch,
+                            order,
+                            staff.getCurrentStaff().getId(),
+                            "PARTNER_REPREPARE",
+                            explanation);
+            queueFreshPreparation(order, attempt);
         } finally {
             MethodTiming.finish(started, DeliveryOperations.class, "reprepare(long,long,String)");
+        }
+    }
+
+    /** Loads the freshly changed order and queues its remake in the same locked transaction. */
+    private void queueFreshPreparation(long order, long attempt) {
+        final long started =
+                MethodTiming.start(DeliveryOperations.class, "queueFreshPreparation(long,long)");
+        try {
+            String number =
+                    jdbc.queryForObject(
+                            "SELECT order_number FROM orders WHERE id=?", String.class, order);
+            var preparing = ordersRepository.findDetailedByOrderNumber(number).orElseThrow();
+            kotService.queueFreshPreparation(preparing, attempt);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryOperations.class, "queueFreshPreparation(long,long)");
         }
     }
 
@@ -556,14 +624,15 @@ WHERE o.id=? AND o.branch_id=? AND o.fulfillment_type='DELIVERY' AND
     }
 
     /** Appends a branch audit row inside the caller's transaction. */
-    private void audit(long branch, Long order, long actor, String action, String reason) {
+    private long audit(long branch, Long order, long actor, String action, String reason) {
         final long started =
                 MethodTiming.start(DeliveryOperations.class, "audit(long,Long,long,String,String)");
         try {
-            jdbc.update(
+            return jdbc.queryForObject(
                     "INSERT INTO"
                         + " delivery_operations_audit(branch_id,order_id,actor_id,action,reason)"
-                        + " VALUES (?,?,?,?,?)",
+                        + " VALUES (?,?,?,?,?) RETURNING id",
+                    Long.class,
                     branch,
                     order,
                     actor,

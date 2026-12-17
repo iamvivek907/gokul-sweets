@@ -423,7 +423,10 @@ public class PrintAgentService {
                     claimExpiresAt,
                     printJob.getCopies(),
                     printerResponse,
-                    kotResponse);
+                    kotResponse,
+                    printJob.getPurpose()
+                            == com.gokulsweets.restaurant.printing.enums.PrintJobPurpose
+                                    .FRESH_PREPARATION);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

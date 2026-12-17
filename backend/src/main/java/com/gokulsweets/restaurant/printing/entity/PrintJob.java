@@ -38,6 +38,9 @@ public class PrintJob {
     @JoinColumn(name = "kot_id", nullable = false)
     private Kot kot;
 
+    @Column(name = "preparation_audit_id")
+    private Long preparationAuditId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "job_type", nullable = false, length = 40)
     private PrintJobType jobType;

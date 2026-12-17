@@ -74,6 +74,7 @@ public class KitchenPlanningService {
      * @param end the end
      * @param preparationAt the preparation at
      * @param earlyPreparation the early preparation
+     * @param freshPreparation whether the preparing order is a verified delivery remake
      * @param items the items
      */
     public record Row(
@@ -89,6 +90,7 @@ public class KitchenPlanningService {
             LocalTime end,
             LocalDateTime preparationAt,
             boolean earlyPreparation,
+            boolean freshPreparation,
             List<Item> items) {}
 
     /**
@@ -275,7 +277,10 @@ FROM planned
                                     + "SELECT"
                                     + " order_number,customer_name,fulfillment_type,order_status,bucket,service_date,starts_at,ends_at,preparation_at,customer_order_number,early_preparation,CASE"
                                     + " WHEN fulfillment_type='PICKUP' THEN customer_phone END"
-                                    + " customer_phone FROM planned"
+                                    + " customer_phone, (order_status='PREPARING' AND EXISTS(SELECT"
+                                    + " 1 FROM kot k JOIN print_jobs j ON j.kot_id=k.id WHERE"
+                                    + " k.order_id=planned.id AND j.purpose='FRESH_PREPARATION'))"
+                                    + " AS fresh_preparation FROM planned"
                                     + scope
                                     + " ORDER BY service_date,starts_at,id LIMIT ? OFFSET ?",
                             (rs, n) ->
@@ -292,6 +297,7 @@ FROM planned
                                             rs.getObject(8, LocalTime.class),
                                             rs.getObject(9, LocalDateTime.class),
                                             rs.getBoolean(11),
+                                            rs.getBoolean(13),
                                             List.of()),
                             params.toArray());
             if (!rows.isEmpty()) {
@@ -334,6 +340,7 @@ FROM planned
                                                         r.end(),
                                                         r.preparationAt(),
                                                         r.earlyPreparation(),
+                                                        r.freshPreparation(),
                                                         items.getOrDefault(
                                                                 r.orderNumber(), List.of())))
                                 .toList();

@@ -12,13 +12,13 @@ type Snapshot = {
     pilotEnabled?: boolean;
     audit: {action: string; reason: string; actor: string; at: string}[];
 };
-type Order = {orderId: number; orderNumber: string; orderStatus: string};
+type Order = {orderId: number; orderNumber: string; orderStatus: string; returnedNeedsPreparation?: boolean};
+type ExpiredReturns = {orders: Pick<Order, "orderId" | "orderNumber">[]; next: number | null};
 type BookingAttempt = {order: number; key: string};
 const labels: Record<string, string> = {
     STAFF_RESPONSE: "Staff response overdue", NO_RIDER: "Waiting for rider",
     CUSTODY: "Custody exception", PARTNER_UNCERTAIN: "Partner booking unconfirmed",
     REFUND: "Refund needs attention",
-    RETURN_READY_EXPIRED: "Returned parcel needs fresh preparation",
 };
 const inputClass = "min-h-11 rounded-lg border border-stone-300 bg-white px-3";
 const buttonClass = "min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50";
@@ -41,6 +41,12 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
     const [order, setOrder] = useState("");
+    const [returnSearch, setReturnSearch] = useState("");
+    const [returnPage, setReturnPage] = useState({query: "", cursors: [0]});
+    const [returnList, setReturnList] = useState<ExpiredReturns | null>(null);
+    const [returnError, setReturnError] = useState("");
+    const [returnRefresh, setReturnRefresh] = useState(0);
+
     const activeBooking = snapshot?.bookings.find(value => value.orderId === Number(order));
     const bookingScope = bookingVersion(order, activeBooking);
     const [selectedAction, setSelectedAction] = useState<{order: string; scope: string; value: string} | null>(null);
@@ -58,7 +64,7 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
             for (const row of rows) {
                 if (row.orderStatus === "READY_FOR_DELIVERY"
                     && !snapshot.bookings.some(booking => booking.orderId === row.orderId)
-                    && !snapshot.cases.some(value => value.orderId === row.orderId && value.kind === "RETURN_READY_EXPIRED")) {
+                    && !row.returnedNeedsPreparation) {
                     eligibleOrders.set(row.orderId, row.orderNumber);
                 }
             }
@@ -105,6 +111,37 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
         };
     }, [reload]);
 
+    useEffect(() => {
+        const controller = new AbortController();
+        async function loadReturns() {
+            try {
+                const params = new URLSearchParams({
+                    query: returnPage.query, after: String(returnPage.cursors.at(-1) ?? 0),
+                });
+                const response = await adminFetch(`${endpoint}/expired-returns?${params}`, authorization, {
+                    signal: controller.signal,
+                });
+                if (!response.ok) throw new Error("Could not load returned parcels.");
+                const result = await response.json() as ExpiredReturns;
+                if (!Array.isArray(result.orders)) throw new Error("Returned parcel list is unavailable.");
+                if (!controller.signal.aborted) {
+                    setReturnList(result);
+                    setReturnError("");
+                }
+            } catch {
+                if (!controller.signal.aborted) setReturnError("Could not load returned parcels. Try again.");
+            }
+        }
+        void loadReturns();
+        const poll = window.setInterval(() => {
+            if (document.visibilityState === "visible") void loadReturns();
+        }, 15000);
+        return () => {
+            controller.abort();
+            window.clearInterval(poll);
+        };
+    }, [endpoint, authorization, returnPage, returnRefresh]);
+
     async function update(url: string, body: object, attempt?: BookingAttempt) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted || command.current) return false;
@@ -123,13 +160,17 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     && !current.bookings.some(value => value.orderId === attempt.order)) {
                     bookingDraft.current = null;
                 }
-                if (!signal.aborted) setMessage("Update rejected. Review the current branch or booking state.");
+                if (!signal.aborted) {
+                    const error = await response.json().catch(() => null) as {message?: string} | null;
+                    setMessage(error?.message || "Update rejected. Review the current branch or booking state.");
+                }
                 return false;
             }
             await reload(signal);
             if (signal.aborted) return false;
             if (attempt || url.endsWith("/reprepare")) await refreshBoard(signal).catch(() => undefined);
             if (signal.aborted) return false;
+            if (url.endsWith("/reprepare") || attempt) setReturnRefresh(value => value + 1);
             setMessage("Dispatch record updated.");
             return true;
         } catch {
@@ -199,19 +240,47 @@ export default function DeliveryOperationsPanel({path, authorization, rows, canP
                     <strong>{labels[value.kind] ?? value.kind}</strong>
                     <p>{value.orderNumber} · {value.owner || "Branch owner needed"}</p>
                     <p className="text-stone-700">Since {time.format(new Date(value.since))} IST</p>
-                    {canPrepare && value.kind === "RETURN_READY_EXPIRED" && <form className="mt-2 flex flex-wrap gap-2" onSubmit={event => {
-                        event.preventDefault();
-                        const form = event.currentTarget;
-                        const reason = String(new FormData(form).get("reason") ?? "").trim();
-                        if (reason) void update(`${endpoint}/orders/${value.orderId}/reprepare`, {reason})
-                            .then(saved => { if (saved) form.reset(); });
-                    }}>
-                        <input required name="reason" aria-label="Fresh preparation reason" maxLength={240}
-                            placeholder="Reason for fresh preparation" className={inputClass} />
-                        <button disabled={busy} className={buttonClass}>Send back to kitchen</button>
-                    </form>}
-
                 </li>)}</ul> : <p className="text-sm text-stone-700">No unresolved delivery exceptions.</p>}
+            <section className="space-y-3 rounded-xl border bg-white p-3" aria-label="Expired returned parcels">
+                <h3 className="font-semibold">Expired returned parcels</h3>
+                <form className="flex flex-wrap gap-2" onSubmit={event => {
+                    event.preventDefault();
+                    setReturnList(null);
+                    setReturnPage({query: returnSearch.trim(), cursors: [0]});
+                }}>
+                    <input type="search" maxLength={50} aria-label="Find returned order" value={returnSearch}
+                        onChange={event => setReturnSearch(event.target.value)} placeholder="Order number" className={inputClass} />
+                    <button className={buttonClass}>Find returned order</button>
+                </form>
+                {returnError && <p role="status" className="text-sm">{returnError}</p>}
+                {returnList && (returnList.orders.length > 0 ? <ul className="space-y-2">{returnList.orders.map(row =>
+                    <li key={row.orderId} className="rounded-lg border p-3">
+                        <strong>{row.orderNumber}</strong>
+                        {canPrepare && <form className="mt-2 flex flex-wrap gap-2" onSubmit={event => {
+                            event.preventDefault();
+                            const form = event.currentTarget;
+                            const reason = String(new FormData(form).get("reason") ?? "").trim();
+                            if (reason) void update(`${endpoint}/orders/${row.orderId}/reprepare`, {reason})
+                                .then(saved => {if (saved) form.reset();});
+                        }}>
+                            <input required name="reason" aria-label={`Fresh preparation reason for ${row.orderNumber}`}
+                                maxLength={240} placeholder="Reason for fresh preparation" className={inputClass} />
+                            <button disabled={busy} className={buttonClass}>Send back to kitchen</button>
+                        </form>}
+                    </li>)}</ul> : <p className="text-sm">No expired returns match this search.</p>)}
+                {(returnPage.cursors.length > 1 || returnList?.next != null) && <div className="flex flex-wrap gap-2">
+                    <button className={buttonClass} disabled={returnPage.cursors.length === 1} onClick={() => {
+                        setReturnList(null);
+                        setReturnPage(current => ({...current, cursors: current.cursors.slice(0, -1)}));
+                    }}>Previous returned orders</button>
+                    <button className={buttonClass} disabled={returnList?.next == null} onClick={() => {
+                        const next = returnList?.next;
+                        if (next == null) return;
+                        setReturnList(null);
+                        setReturnPage(current => ({...current, cursors: [...current.cursors, next]}));
+                    }}>Next returned orders</button>
+                </div>}
+            </section>
             {eligibleOrders.size > 0 && <form onSubmit={submitBooking} className="space-y-3 rounded-xl border bg-white p-3">
                 <h3 className="font-semibold">Partner fallback</h3>
                 <p className="text-sm text-stone-700">Record the booking from the partner. If the outcome is unclear, verify it before arranging another pickup.</p>

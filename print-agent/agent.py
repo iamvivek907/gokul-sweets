@@ -83,9 +83,11 @@ def clean(value):
                    for c in str(value or ""))
 
 
-def ticket(cfg, kot=None):
+def ticket(cfg, kot=None, fresh_preparation=False):
     width = 32 if cfg["paper_width_mm"] == 58 else 48
     lines = ["GOKUL SWEETS", "PRINTER SETUP TEST" if kot is None else "KITCHEN ORDER TICKET"]
+    if kot is not None and fresh_preparation:
+        lines.append("FRESH PREPARATION - REMAKE")
     if kot is None:
         lines += [cfg["printer_code"], cfg["protocol"], f"Paper: {cfg['paper_width_mm']} mm",
                   "1 x Test sweet", "500 g Test weight", "Check readable text and paper feed."]
@@ -219,7 +221,7 @@ def match_printer(cfg, job):
     copies = job["copies"]
     if type(copies) is not int or not 1 <= copies <= 10:
         raise ValueError("Invalid copy count")
-    return ticket(cfg, job["kot"]) * copies
+    return ticket(cfg, job["kot"], fresh_preparation=job.get("freshPreparation") is True) * copies
 
 
 def save_pending(db, cfg, job, state):

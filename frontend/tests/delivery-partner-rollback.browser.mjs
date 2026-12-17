@@ -17,6 +17,7 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 900}});
     let returned = false;
+    let reprepare = false;
     await page.route("**/api/**", async route => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
@@ -25,7 +26,7 @@ try {
             return route.fulfill({headers: {...headers, "X-Staff-CSRF": "test-csrf"}, json: {
                 staffId: 1, username: "supervisor", fullName: "Branch supervisor",
                 roleName: "MANAGER", branchIds: [1],
-                permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY"],
+                permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
         }
         if (path === dispatch || path === dispatch + "/riders") {
@@ -37,6 +38,18 @@ try {
                 bookings: returned ? [] : [booking],
                 bookingOrderNumbers: returned ? {} : {17: "DEV-DELIVERY-17"}, pilotEnabled: false,
             }});
+        }
+        if (path === dispatch + "/operations/expired-returns") {
+            const query = new URL(request.url()).searchParams.get("query");
+            return route.fulfill({headers, json: {
+                orders: query === "DEV-RETURN-900" && !reprepare ? [{orderId: 900, orderNumber: query}] : [],
+                next: null,
+            }});
+        }
+        if (path === dispatch + "/operations/orders/900/reprepare" && request.method() === "PUT") {
+            assert.deepEqual(request.postDataJSON(), {reason: "Holding limit elapsed"});
+            reprepare = true;
+            return route.fulfill({headers, status: 204});
         }
         if (path === dispatch + "/operations/orders/17/partner" && request.method() === "PUT") {
             assert.deepEqual(request.postDataJSON(), {
@@ -55,6 +68,12 @@ try {
     await page.getByLabel("Partner update reason").fill("Branch received the parcel");
     await page.getByRole("button", {name: "Record partner update"}).click();
     await page.getByText("Dispatch record updated.", {exact: true}).waitFor();
+    await page.getByLabel("Find returned order").fill("DEV-RETURN-900");
+    await page.getByRole("button", {name: "Find returned order"}).click();
+    await page.getByLabel("Fresh preparation reason for DEV-RETURN-900").fill("Holding limit elapsed");
+    await page.getByRole("button", {name: "Send back to kitchen"}).click();
+    await page.getByLabel("Fresh preparation reason for DEV-RETURN-900").waitFor({state: "hidden"});
+    assert.equal(reprepare, true);
     assert.equal(returned, true);
     assert.equal(await page.getByRole("button", {name: "Pause new delivery checkout"}).count(), 0);
 } finally {

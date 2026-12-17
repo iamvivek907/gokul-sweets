@@ -6,6 +6,8 @@ import static org.mockito.Mockito.*;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
+import com.gokulsweets.restaurant.kot.service.KotService;
+import com.gokulsweets.restaurant.order.repository.OrderRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.StaffUser;
@@ -26,6 +28,8 @@ import java.util.UUID;
 @Transactional
 class DeliveryOperationsIntegrationTest {
     @Autowired JdbcTemplate jdbc;
+    @Autowired OrderRepository ordersRepository;
+    @Autowired KotService kotService;
 
     @Test
     void pauseIsBranchScopedAndAuditedOnceOnRetry() {
@@ -155,13 +159,14 @@ UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkat
 WHERE id=?
 """,
                 order);
-        assertThat(service.snapshot(branch).cases())
-                .extracting(DeliveryOperations.Case::kind)
-                .contains("RETURN_READY_EXPIRED");
+        assertThat(service.expiredReturns(branch, "", 0).orders())
+                .extracting(DeliveryOperations.ExpiredReturn::orderId)
+                .containsExactly(order);
         assertThatThrownBy(() -> dispatch.requireAssignment(order))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("fresh preparation");
         service.reprepare(branch, order, "Kitchen will prepare a fresh parcel");
+        assertFreshPreparationJob(order, "PARTNER_REPREPARE");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, order))
@@ -209,11 +214,12 @@ UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkat
 WHERE id=?
 """,
                 order);
-        service.recordBooking(
-                branch,
-                order,
+        var returned =
                 new DeliveryOperations.BookingCommand(
-                        key, reference, "RETURNED", "Verified return", collected));
+                        key, reference, "RETURNED", "Verified return", collected);
+        service.recordBooking(branch, order, returned);
+        service.recordBooking(branch, order, returned);
+        assertFreshPreparationJob(order, "PARTNER_RETURNED");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, order))
@@ -235,6 +241,67 @@ FROM orders WHERE id=?
                 .isTrue();
         assertThat(service.recordBooking(branch, order, replacement).state())
                 .isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    void expiredReturnSearchFindsOrderBeyondDashboardCaseLimit() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-L-" + id);
+        long other = branch("S5-Y-" + id);
+        long order = readyDelivery(branch, id);
+        var fixture = operations(id);
+        jdbc.update(
+                """
+UPDATE orders SET delivery_ready_at=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '20 minutes',
+    updated_at=clock_timestamp() AT TIME ZONE 'Asia/Kolkata'
+WHERE id=?
+""",
+                order);
+        jdbc.update(
+                """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+VALUES (?,?,?,'PARTNER_RETURNED','Returned to branch')
+""",
+                branch,
+                order,
+                fixture.staff().getCurrentStaff().getId());
+        jdbc.update(
+                """
+WITH target AS (SELECT branch_id,delivery_window_id FROM orders WHERE id=?),
+many AS (
+    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+    SELECT ? || n,delivery_window_id,repeat('0',64),now()+interval '10 minutes'
+    FROM target CROSS JOIN generate_series(1,100) n RETURNING hold_key,window_id
+)
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
+                   reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
+                   delivery_address_line,delivery_locality,delivery_postal_code,updated_at)
+SELECT hold_key,target.branch_id,'Test customer','9999999999',100,'READY_FOR_DELIVERY',
+       localtimestamp,'DELIVERY',window_id,hold_key,'Test address','Hazratganj','226001',
+       (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')-interval '2 hours'
+FROM many CROSS JOIN target
+""",
+                order,
+                "Older-" + id + "-");
+        assertThat(fixture.service().snapshot(branch).cases())
+                .hasSize(100)
+                .noneMatch(item -> item.orderId() == order);
+        assertThat(fixture.service().expiredReturns(branch, "s5-" + id, 0).orders())
+                .extracting(DeliveryOperations.ExpiredReturn::orderId)
+                .containsExactly(order);
+        assertThat(fixture.service().expiredReturns(other, "s5-" + id, 0).orders()).isEmpty();
+    }
+
+    private void assertFreshPreparationJob(long order, String action) {
+        assertThat(
+                        jdbc.queryForList(
+                                """
+SELECT a.action FROM print_jobs j JOIN delivery_operations_audit a ON a.id=j.preparation_audit_id
+JOIN kot k ON k.id=j.kot_id WHERE k.order_id=? AND j.purpose='FRESH_PREPARATION'
+""",
+                                String.class,
+                                order))
+                .containsExactly(action);
     }
 
     @Test
@@ -493,8 +560,9 @@ FROM orders WHERE id=?
     }
 
     private long readyDelivery(long branch, String id) {
-        return jdbc.queryForObject(
-                """
+        long order =
+                jdbc.queryForObject(
+                        """
 WITH zone AS (
     INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
     VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
@@ -512,11 +580,20 @@ SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,
        hold.window_id,hold.hold_key,'Test address','Hazratganj','226001',
        clock_timestamp() AT TIME ZONE 'Asia/Kolkata' FROM hold RETURNING id
 """,
-                Long.class,
-                branch,
-                "s5-" + id,
-                "S5-" + id,
+                        Long.class,
+                        branch,
+                        "s5-" + id,
+                        "S5-" + id,
+                        branch);
+        jdbc.update(
+                """
+INSERT INTO kot(kot_number,order_id,branch_id,started_by_staff_id,started_by_staff_name,created_at)
+VALUES (?,?,?,1,'Kitchen fixture',CURRENT_TIMESTAMP)
+""",
+                "TEST-KOT-" + id,
+                order,
                 branch);
+        return order;
     }
 
     private long branch(String code) {
@@ -546,7 +623,14 @@ SELECT ?,'unused-test-hash','Pilot operator',id FROM roles ORDER BY id LIMIT 1 R
         var notifications = mock(CustomerNotificationInbox.class);
         var completion = mock(DeliveryCompletionEffects.class);
         return new Fixture(
-                new DeliveryOperations(jdbc, staff, flags, notifications, completion),
+                new DeliveryOperations(
+                        jdbc,
+                        staff,
+                        flags,
+                        notifications,
+                        completion,
+                        ordersRepository,
+                        kotService),
                 staff,
                 notifications,
                 completion,

@@ -13,7 +13,7 @@ import {preferredAdminBranchId, rememberAdminBranchId} from "@/lib/adminBranchSe
 
 type Row = {orderId: number; orderNumber: string; windowId: number; date: string;
     start: string; end: string; orderStatus: string; riderId: number | null; state: string | null;
-    customerPhone: string; address: string; tripId?: string | null};
+    customerPhone: string; address: string; tripId?: string | null; returnedNeedsPreparation?: boolean};
 type Rider = {id: number; displayName: string; active: boolean};
 
 export default function DeliveryDispatchPage() {

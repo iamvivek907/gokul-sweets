@@ -7,7 +7,7 @@ try{for(const [width,role] of [[1280,'MANAGER'],[390,'KITCHEN_STAFF'],[320,'COUN
  const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage();await page.clock.install({time:new Date('2026-10-05T06:30:00Z')});let starts=0,exports=0,fail=false,failStart=false,handedover=false;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const rows=Array.from({length:24},(_,i)=>({orderNumber:`DESK-${i}`,customerOrderNumber:501+i,customerName:'Meera Sharma',customerPhone:'+919876543210',fulfillmentType:'PICKUP',orderStatus:i<starts?'PREPARING':'CONFIRMED',bucket:'ELIGIBLE',date,start:'12:30:00',end:'13:00:00',preparationAt:`${date}T11:30:00`,earlyPreparation:false,items:[{productId:1,productName:'Kaju Barfi',saleMode:'WEIGHT',quantity:1,weightGrams:500},{productId:2,productName:'Samosa',saleMode:'UNIT',quantity:4,weightGrams:null}]}));
  const ready={...rows[0],orderNumber:'DESK-READY',customerOrderNumber:600,orderStatus:'READY_FOR_PICKUP',bucket:'READY'};
- const preparing={...rows[0],orderNumber:'DESK-PREPARING',customerOrderNumber:601,orderStatus:'PREPARING',bucket:'PREPARING'};
+ const preparing={...rows[0],orderNumber:'DESK-PREPARING',customerOrderNumber:601,orderStatus:'PREPARING',bucket:'PREPARING',freshPreparation:true};
  await context.route('**/api/**',async route=>{const req=route.request(),u=new URL(req.url()),p=u.pathname,headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,OPTIONS','Access-Control-Allow-Headers':'content-type,x-staff-csrf','Access-Control-Expose-Headers':'X-Staff-CSRF'};if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});let json=[];
   if(p==='/api/admin/auth/me')return route.fulfill({json:{staffId:1,username:'test',fullName:'Test staff',roleName:role,branchIds:[1],permissions:['ORDER_VIEW',...(role==='COUNTER_STAFF'?['ORDER_MARK_PICKED_UP']:['ORDER_START_PREPARATION','ORDER_MARK_READY']),...(role==='MANAGER'?['ORDER_MARK_PICKED_UP','REPORT_VIEW','MENU_MANAGE','ORDER_CANCEL']:[])]},headers:{...headers,'X-Staff-CSRF':'test-csrf'}});
   if(p==='/api/storefront/features')json={adminPreparationBoard:true,bilingualStorefront:true,today:date};
@@ -30,6 +30,7 @@ try{for(const [width,role] of [[1280,'MANAGER'],[390,'KITCHEN_STAFF'],[320,'COUN
   await page.getByRole('searchbox',{name:'Find an order number'}).fill('601');await page.getByText('This order is being prepared.',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Confirm pickup',exact:true}).count(),0);
   await page.getByRole('button',{name:'Language / भाषा',exact:true}).click();await page.getByRole('button',{name:/हिन्दी/}).click();await page.getByText('यह ऑर्डर अभी तैयार हो रहा है।',{exact:true}).waitFor();
  }else{
+  if(role==='MANAGER') await page.getByText('Fresh preparation',{exact:true}).waitFor();
   if(role==='MANAGER'){
    // Another terminal starts the first 20 orders while this one is on page two.
    await page.getByRole('button',{name:'Next',exact:true}).first().click();await page.getByRole('checkbox',{name:'Select #521'}).waitFor();

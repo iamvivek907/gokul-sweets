@@ -261,7 +261,10 @@ keeps its original kitchen-ready time. If the holding limit has elapsed, the ord
 **Preparing** and kitchen staff must prepare it afresh and mark it ready before handover. A
 parcel still within its original holding limit returns to **Ready at branch**. If its limit
 expires while waiting, release any booking or assignment and choose **Send back to kitchen**
-in Delivery exceptions. The customer
+in the searchable **Expired returned parcels** list in Delivery Exceptions. Staff can find an
+order even if other exceptions fill the main dashboard. Each remake appears as **Fresh
+preparation** on the Order Desk and queues a separate kitchen print job. The updated print
+agent labels the ticket **FRESH PREPARATION - REMAKE**. The customer
 gets a return notification and a new dispatch notification when a replacement takes custody.
 Delivery Operations records each verified return in its audit.
 

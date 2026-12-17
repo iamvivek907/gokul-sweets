@@ -17,6 +17,7 @@ import java.util.List;
  * @param leaseExpiresAt the lease expires at
  * @param copies the copies
  * @param printer the printer
+ * @param freshPreparation whether this print requests a remake
  * @param kot the kot
  */
 public record PrintAgentClaimResponse(
@@ -25,7 +26,8 @@ public record PrintAgentClaimResponse(
         LocalDateTime leaseExpiresAt,
         Integer copies,
         Printer printer,
-        KotPayload kot) {
+        KotPayload kot,
+        boolean freshPreparation) {
 
     /**
      * Immutable printer data contract.

@@ -31,6 +31,11 @@ class AgentTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.api = Mock(cfg=self.cfg)
 
+    def test_fresh_preparation_is_labeled_on_the_printed_job(self):
+        job = {**self.job, "freshPreparation": True}
+        self.assertIn(b"FRESH PREPARATION - REMAKE", agent.match_printer(self.cfg, job))
+        self.assertNotIn(b"REMAKE", agent.match_printer(self.cfg, self.job))
+
     def test_delivery_uses_delivery_window_and_preserves_weight(self):
         self.kot.update(fulfillmentType="DELIVERY", pickupDate=None, pickupStartTime=None,
                         pickupEndTime=None, deliveryDate="2026-10-12",

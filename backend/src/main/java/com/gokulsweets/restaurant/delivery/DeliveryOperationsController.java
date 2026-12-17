@@ -29,6 +29,27 @@ public class DeliveryOperationsController {
         }
     }
 
+    /** Searches the full returned-parcel queue without exposing another branch. */
+    @GetMapping("/expired-returns")
+    public ResponseEntity<DeliveryOperations.ExpiredReturns> expiredReturns(
+            @PathVariable long branch,
+            @RequestParam(defaultValue = "") String query,
+            @RequestParam(defaultValue = "0") long after) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOperationsController.class, "expiredReturns(long,String,long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(operations.expiredReturns(branch, query, after));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOperationsController.class,
+                    "expiredReturns(long,String,long)");
+        }
+    }
+
     /** Changes new delivery checkout availability for one branch. */
     @PutMapping("/checkout")
     public ResponseEntity<Void> pause(
