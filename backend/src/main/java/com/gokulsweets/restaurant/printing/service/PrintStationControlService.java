@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.LocalDateTime;
 import java.util.*;
 
 /** Registers printers and coordinates durable, scoped operator controls for managed agents. */
@@ -100,6 +101,18 @@ public class PrintStationControlService {
                             "Pause printing and resolve pending work before changing the printer.");
                 }
             }
+            // We hold the paused station's lock. Retire expired claims on obsolete work
+            // without discarding the original receipt in case the agent reports it later.
+            jdbc.update(
+                    """
+UPDATE print_jobs j SET status='SUPERSEDED',next_attempt_at=NULL,updated_at=CURRENT_TIMESTAMP
+FROM obsolete_preparation_print_jobs obsolete
+WHERE obsolete.id=j.id AND j.branch_id=? AND j.station=? AND j.status='CLAIMED'
+  AND j.claim_expires_at<=?
+""",
+                    profile.branchId(),
+                    profile.station().name(),
+                    LocalDateTime.now());
             Long claimed =
                     jdbc.queryForObject(
                             "SELECT count(*) FROM print_jobs WHERE branch_id=? AND station=? AND"

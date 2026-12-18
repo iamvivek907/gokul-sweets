@@ -64,11 +64,7 @@ FROM print_jobs pj
 WHERE pj.branch_id = :branchId
   AND pj.station = :station
   AND pj.attempt_count < pj.max_attempts
-  AND (pj.purpose <> 'FRESH_PREPARATION' OR EXISTS (
-      SELECT 1 FROM kot k JOIN orders o ON o.id=k.order_id
-      WHERE k.id=pj.kot_id AND o.order_status='PREPARING'
-        AND o.delivery_preparation_audit_id=pj.preparation_audit_id
-  ))
+  AND NOT EXISTS (SELECT 1 FROM obsolete_preparation_print_jobs obsolete WHERE obsolete.id=pj.id)
   AND (
         (
             pj.status = 'QUEUED'

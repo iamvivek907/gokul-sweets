@@ -8,8 +8,14 @@ import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox;
 import com.gokulsweets.restaurant.kot.service.KotService;
 import com.gokulsweets.restaurant.order.repository.OrderRepository;
+import com.gokulsweets.restaurant.printing.dto.PrintAgentPrintedRequest;
+import com.gokulsweets.restaurant.printing.dto.PrintStationReport;
+import com.gokulsweets.restaurant.printing.dto.PrinterSetupRequest;
+import com.gokulsweets.restaurant.printing.enums.PrinterProtocol;
 import com.gokulsweets.restaurant.printing.enums.PrinterStation;
 import com.gokulsweets.restaurant.printing.repository.PrintJobClaimRepository;
+import com.gokulsweets.restaurant.printing.service.PrintAgentService;
+import com.gokulsweets.restaurant.printing.service.PrintStationControlService;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.StaffUser;
@@ -23,8 +29,11 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import tools.jackson.databind.ObjectMapper;
+
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 @SpringBootTest
@@ -34,6 +43,8 @@ class DeliveryOperationsIntegrationTest {
     @Autowired OrderRepository ordersRepository;
     @Autowired KotService kotService;
     @Autowired PrintJobClaimRepository printClaims;
+    @Autowired PrintAgentService printAgent;
+    @Autowired ObjectMapper mapper;
 
     @Test
     void pauseIsBranchScopedAndAuditedOnceOnRetry() {
@@ -196,6 +207,15 @@ WHERE id=?
         String id = UUID.randomUUID().toString().substring(0, 8);
         long branch = branch("S5-E-" + id);
         long order = readyDelivery(branch, id);
+        long originalTicket =
+                jdbc.queryForObject(
+                        """
+INSERT INTO print_jobs(branch_id,kot_id,job_type,purpose,station,status,queued_at)
+SELECT branch_id,id,'KOT','INITIAL_KOT','KITCHEN','QUEUED',CURRENT_TIMESTAMP-interval '1 hour'
+FROM kot WHERE order_id=? RETURNING id
+""",
+                        Long.class,
+                        order);
         var service = operations(id).service();
         UUID key = UUID.randomUUID();
         String reference = "Expired-return-" + id;
@@ -224,6 +244,12 @@ WHERE id=?
         service.recordBooking(branch, order, returned);
         service.recordBooking(branch, order, returned);
         assertFreshPreparationJob(order, "PARTNER_RETURNED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM print_jobs WHERE id=?",
+                                String.class,
+                                originalTicket))
+                .isEqualTo("SUPERSEDED");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT order_status FROM orders WHERE id=?", String.class, order))
@@ -268,6 +294,89 @@ FROM orders WHERE id=?
                 .isTrue();
         assertThat(service.recordBooking(branch, order, replacement).state())
                 .isEqualTo("CONFIRMED");
+    }
+
+    @Test
+    void printerSetupRetiresAnAbandonedRemakeAndStillAcceptsItsLateReceipt() {
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        long branch = branch("S5-P-" + id);
+        long order = readyDelivery(branch, id);
+        var fixture = operations(id);
+        var station = new PrintStationControlService(jdbc, mapper, fixture.staff());
+        var profile =
+                new PrinterSetupRequest(
+                        branch,
+                        PrinterStation.KITCHEN,
+                        "shop-test",
+                        "KITCHEN_FIXTURE",
+                        PrinterProtocol.ESC_POS_USB,
+                        "Test queue",
+                        9100,
+                        9600,
+                        80,
+                        false);
+        station.save(profile);
+        long audit =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+VALUES (?,?,?,'PARTNER_REPREPARE','Test remake') RETURNING id
+""",
+                        Long.class,
+                        branch,
+                        order,
+                        fixture.staff().getCurrentStaff().getId());
+        jdbc.update(
+                "UPDATE orders SET order_status='PREPARING',delivery_preparation_audit_id=? WHERE"
+                        + " id=?",
+                audit,
+                order);
+        long ticket =
+                jdbc.queryForObject(
+                        """
+INSERT INTO print_jobs(branch_id,kot_id,job_type,purpose,station,status,
+    preparation_audit_id,claimed_by_agent,claim_token,claim_expires_at)
+SELECT branch_id,id,'KOT','FRESH_PREPARATION','KITCHEN','CLAIMED',?,'shop-test','receipt',?
+FROM kot WHERE order_id=? RETURNING id
+""",
+                        Long.class,
+                        audit,
+                        LocalDateTime.now().plusMinutes(5),
+                        order);
+        jdbc.update("UPDATE orders SET order_status='READY_FOR_DELIVERY' WHERE id=?", order);
+        assertThatThrownBy(() -> station.save(profile))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("claimed ticket");
+
+        jdbc.update(
+                "UPDATE print_jobs SET claim_expires_at=? WHERE id=?",
+                LocalDateTime.now().minusMinutes(5),
+                ticket);
+        station.report(
+                new PrintStationReport(
+                        branch,
+                        PrinterStation.KITCHEN,
+                        "shop-test",
+                        Map.of("pendingJobId", ticket),
+                        null,
+                        null));
+        assertThatThrownBy(() -> station.save(profile))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("pending work");
+        station.report(
+                new PrintStationReport(
+                        branch, PrinterStation.KITCHEN, "shop-test", Map.of(), null, null));
+        station.save(profile);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM print_jobs WHERE id=?", String.class, ticket))
+                .isEqualTo("SUPERSEDED");
+
+        printAgent.markPrinted(ticket, new PrintAgentPrintedRequest("shop-test", "receipt"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM print_jobs WHERE id=?", String.class, ticket))
+                .isEqualTo("PRINTED");
     }
 
     @Test

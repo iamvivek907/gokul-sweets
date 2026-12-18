@@ -16,6 +16,12 @@ import java.util.Optional;
 /** Persistence operations for print job records. */
 public interface PrintJobRepository extends JpaRepository<PrintJob, Long> {
 
+    /** Checks whether an automatic ticket's kitchen preparation has been superseded. */
+    @Query(
+            value = "SELECT EXISTS(SELECT 1 FROM obsolete_preparation_print_jobs WHERE id=:id)",
+            nativeQuery = true)
+    boolean isObsoletePreparation(@Param("id") Long id);
+
     /** Locks a job so acknowledgements serialize with other acknowledgements and claims. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select job from PrintJob job where job.id = :id")

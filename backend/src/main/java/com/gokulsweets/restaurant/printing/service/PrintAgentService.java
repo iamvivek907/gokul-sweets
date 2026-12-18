@@ -6,7 +6,6 @@ import com.gokulsweets.restaurant.kot.entity.KotItem;
 import com.gokulsweets.restaurant.kot.repository.KotRepository;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.enums.FulfillmentType;
-import com.gokulsweets.restaurant.order.enums.OrderStatus;
 import com.gokulsweets.restaurant.pickup.PickupSlot;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimRequest;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimResponse;
@@ -34,7 +33,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -310,15 +308,7 @@ public class PrintAgentService {
             printJob.setFailedClaimToken(printJob.getClaimToken());
             printJob.setFailedClaimAgent(printJob.getClaimedByAgent());
             clearClaim(printJob);
-            var order =
-                    printJob.getPurpose() == PrintJobPurpose.FRESH_PREPARATION
-                            ? printJob.getKot().getOrder()
-                            : null;
-            if (order != null
-                    && (order.getOrderStatus() != OrderStatus.PREPARING
-                            || !Objects.equals(
-                                    printJob.getPreparationAuditId(),
-                                    order.getDeliveryPreparationAuditId()))) {
+            if (printJobRepository.isObsoletePreparation(printJobId)) {
                 printJob.setStatus(PrintJobStatus.SUPERSEDED);
                 printJob.setNextAttemptAt(null);
             } else if (attemptCount < maxAttempts) {
@@ -523,7 +513,10 @@ public class PrintAgentService {
                     && normalizedAgentId.equals(printJob.getFailedClaimAgent())) {
                 return printJob;
             }
-            if (printJob.getStatus() != PrintJobStatus.CLAIMED) {
+            // Setup can retire an expired claim on obsolete work. The original agent can
+            // still reconcile it using the same identity and token.
+            if (printJob.getStatus() != PrintJobStatus.CLAIMED
+                    && printJob.getStatus() != PrintJobStatus.SUPERSEDED) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "The print job is no longer claimed.");
             }
