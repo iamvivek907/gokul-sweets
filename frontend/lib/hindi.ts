@@ -4,6 +4,7 @@ export const hindi: Record<string,string> = {
  "Get help": "मदद लें",
  "Get help with this order": "इस ऑर्डर के लिए मदद लें",
  "Raise an issue": "समस्या बताएँ",
+ "Partial refund confirmed": "आंशिक रिफंड की पुष्टि हो गई",
  "Case reference": "शिकायत संदर्भ",
  "Loading support…": "सहायता लोड हो रही है…",
  "Online support is currently unavailable.": "ऑनलाइन सहायता अभी उपलब्ध नहीं है।",

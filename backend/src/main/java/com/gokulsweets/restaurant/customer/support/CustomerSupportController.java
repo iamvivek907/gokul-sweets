@@ -9,10 +9,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -195,6 +197,24 @@ public class CustomerSupportController {
                     started,
                     CustomerSupportController.class,
                     "staffChange(UUID,CustomerSupportService.Change)");
+        }
+    }
+
+    /**
+     * A concurrently opened or reopened case keeps the active slot for its order. The failed
+     * transaction contributes no history or notifications to either case.
+     *
+     * @return a conflict so the screen can refresh the current cases
+     */
+    @ExceptionHandler(DuplicateKeyException.class)
+    public ResponseEntity<Map<String, String>> activeCaseConflict() {
+        long started = MethodTiming.start(CustomerSupportController.class, "activeCaseConflict()");
+        try {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.of("message", "An open case already exists for this order."));
+        } finally {
+            MethodTiming.finish(started, CustomerSupportController.class, "activeCaseConflict()");
         }
     }
 
