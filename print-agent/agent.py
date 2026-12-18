@@ -294,6 +294,28 @@ def report_unwritten_job(api, db, pending):
         db.execute("DELETE FROM pending")
 
 
+def clear_staff_resolved_job(api, db, pending, command_id=None):
+    if any(api.cfg[key] != value for key, value in pending["identity"].items()):
+        return False
+    job = pending["job"]
+    try:
+        receipt = api.post(f"jobs/{int(job['printJobId'])}/staff-resolution",
+                           {"agentId": api.cfg["agent_id"], "claimToken": job["claimToken"]})
+    except error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    if not isinstance(receipt, dict) or receipt.get("resolved") is not True:
+        return False
+    with db:
+        if command_id is not None:
+            result = {"status": "DONE", "message": "Staff already resolved this ticket in Printer Queue."}
+            db.execute("INSERT OR REPLACE INTO commands VALUES (?,?)", (command_id, json.dumps(result)))
+        db.execute("DELETE FROM pending")
+    print(f"Job {job['printJobId']}: staff resolution confirmed", flush=True)
+    return True
+
+
 def acknowledge(api, job, outcome):
     body = {"agentId": api.cfg["agent_id"], "claimToken": job["claimToken"]}
     if outcome == "retry":
@@ -353,6 +375,9 @@ def consume(cfg, path, resolve=None):
         pending = json.loads(row[0]) if row else None
         if pending and pending["state"] == WRITE_NOT_STARTED and resolve:
             raise ValueError("Start the agent to report the unwritten ticket automatically")
+        if pending and not resolve and pending["state"] != WRITE_NOT_STARTED:
+            if clear_staff_resolved_job(api, db, pending):
+                pending = None
         if pending and pending["state"] != WRITE_NOT_STARTED:
             if any(cfg[key] != value for key, value in pending["identity"].items()):
                 raise ValueError("Restore original profile before resolving its pending job")
@@ -520,8 +545,18 @@ def managed(cfg, path):
                 cfg = updated
                 api.cfg = cfg
                 command = state.get("command")
+                recovery_id = None
+                if (paper_pending and command and command.get("action") in ("PRINTED", "RETRY")
+                        and command.get("jobId") == paper_pending["job"]["printJobId"]):
+                    recovery_id = command["id"]
                 if unwritten:
                     report_unwritten_job(api, db, pending)
+                elif paper_pending and (not command or recovery_id) and clear_staff_resolved_job(
+                        api, db, paper_pending, recovery_id):
+                    if recovery_id:
+                        completed_id = recovery_id
+                        completed_result = managed_command(api, db, cfg, command)
+                        set_error(None)
                 elif command:
                     if state.get("enabled"):
                         raise ValueError("Pause printing before a printer action")

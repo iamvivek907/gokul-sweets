@@ -14,6 +14,7 @@ import com.gokulsweets.restaurant.printing.dto.PrinterSetupRequest;
 import com.gokulsweets.restaurant.printing.enums.PrinterProtocol;
 import com.gokulsweets.restaurant.printing.enums.PrinterStation;
 import com.gokulsweets.restaurant.printing.repository.PrintJobClaimRepository;
+import com.gokulsweets.restaurant.printing.repository.PrintJobRepository;
 import com.gokulsweets.restaurant.printing.service.PrintAgentService;
 import com.gokulsweets.restaurant.printing.service.PrintStationControlService;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
@@ -44,6 +45,7 @@ class DeliveryOperationsIntegrationTest {
     @Autowired KotService kotService;
     @Autowired PrintJobClaimRepository printClaims;
     @Autowired PrintAgentService printAgent;
+    @Autowired PrintJobRepository printJobs;
     @Autowired ObjectMapper mapper;
 
     @Test
@@ -373,6 +375,19 @@ FROM kot WHERE order_id=? RETURNING id
                 .isEqualTo("SUPERSEDED");
 
         printAgent.markPrinted(ticket, new PrintAgentPrintedRequest("shop-test", "receipt"));
+        printJobs.recordStaffResolution(ticket, "receipt", "shop-test");
+        assertThat(
+                        printAgent.hasStaffResolution(
+                                ticket, new PrintAgentPrintedRequest("shop-test", "receipt")))
+                .isTrue();
+        assertThat(
+                        printAgent.hasStaffResolution(
+                                ticket, new PrintAgentPrintedRequest("shop-test", "newer-claim")))
+                .isFalse();
+        assertThat(
+                        printAgent.hasStaffResolution(
+                                ticket, new PrintAgentPrintedRequest("other-station", "receipt")))
+                .isFalse();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT status FROM print_jobs WHERE id=?", String.class, ticket))

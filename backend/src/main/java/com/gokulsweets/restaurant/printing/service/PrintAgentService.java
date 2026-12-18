@@ -231,6 +231,24 @@ public class PrintAgentService {
         }
     }
 
+    /** Checks whether staff already reconciled the exact claim held in the agent's journal. */
+    @Transactional(readOnly = true)
+    public boolean hasStaffResolution(Long printJobId, PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentService.class,
+                        "hasStaffResolution(Long,PrintAgentPrintedRequest)");
+        try {
+            return printJobRepository.hasStaffResolution(
+                    printJobId, request.claimToken().trim(), normalizeAgentId(request.agentId()));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentService.class,
+                    "hasStaffResolution(Long,PrintAgentPrintedRequest)");
+        }
+    }
+
     /**
      * Authorizes the first printer write using the server clock and extends the same claim for the
      * transport and its receipt. Expired or obsolete work cannot start a new write.

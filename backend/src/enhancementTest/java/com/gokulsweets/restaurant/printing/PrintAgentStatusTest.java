@@ -193,6 +193,7 @@ class PrintAgentStatusTest {
                 .isEqualTo(PrintJobStatus.QUEUED);
         verify(staff).requirePermission(PermissionName.ORDER_START_PREPARATION);
         verify(staff).requireBranchAccess(1L);
+        verify(jobs).recordStaffResolution(12L, "final-claim", "shop");
         assertThat(job.getClaimToken()).isNull();
         assertThat(job.getClaimExpiresAt()).isNull();
         assertThat(job.getAttemptCount()).isZero();

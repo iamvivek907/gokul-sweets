@@ -221,6 +221,11 @@ public class AdminPrintJobService {
                         "The print claim changed. Refresh the queue and check the ticket again.");
             }
 
+            if (job.getClaimToken() != null && job.getClaimedByAgent() != null) {
+                claimRepository.recordStaffResolution(
+                        printJobId, job.getClaimToken(), job.getClaimedByAgent());
+            }
+
             // A late no-write or operator retry receipt for this claim must not alter a newer
             // claim.
             job.setFailedClaimToken(job.getClaimToken());

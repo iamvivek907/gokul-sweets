@@ -18,6 +18,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+
 /** HTTP endpoints for print agent operations. */
 @RestController
 @RequestMapping("/api/print-agent")
@@ -126,6 +128,28 @@ public class PrintAgentController {
                     __gokulMethodStartedNanos,
                     PrintAgentController.class,
                     "claim(String,PrintAgentClaimRequest)");
+        }
+    }
+
+    /** Returns a resolution receipt only for the agent and claim supplied in the request. */
+    @PostMapping("/jobs/{printJobId}/staff-resolution")
+    public ResponseEntity<Map<String, Boolean>> staffResolution(
+            @RequestHeader(value = API_KEY_HEADER, required = false) String apiKey,
+            @PathVariable Long printJobId,
+            @Valid @RequestBody PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentController.class,
+                        "staffResolution(String,Long,PrintAgentPrintedRequest)");
+        try {
+            authenticationService.authenticate(apiKey);
+            return ResponseEntity.ok(
+                    Map.of("resolved", printAgentService.hasStaffResolution(printJobId, request)));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentController.class,
+                    "staffResolution(String,Long,PrintAgentPrintedRequest)");
         }
     }
 
