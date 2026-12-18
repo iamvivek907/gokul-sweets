@@ -132,6 +132,30 @@ class PrintAgentStatusTest {
     }
 
     @Test
+    void unwrittenLastAttemptBecomesFailedAndDuplicateReceiptIsHarmless() {
+        PrintJob job = job(PrintJobStatus.CLAIMED);
+        Kot kot = new Kot();
+        kot.setId(9L);
+        job.setKot(kot);
+        job.setClaimedByAgent("shop");
+        job.setClaimToken("claim-5");
+        job.setClaimExpiresAt(LocalDateTime.now().minusMinutes(5));
+        job.setAttemptCount(5);
+        job.setMaxAttempts(5);
+        when(jobs.findForAcknowledgement(12L)).thenReturn(Optional.of(job));
+        var request =
+                new PrintAgentFailedRequest(
+                        "shop", "claim-5", "WRITE_NOT_STARTED", "No ticket bytes were sent.");
+        service.markFailed(12L, request);
+        service.markFailed(12L, request);
+        assertThat(job.getStatus()).isEqualTo(PrintJobStatus.FAILED);
+        assertThat(job.getClaimToken()).isNull();
+        assertThat(job.getNextAttemptAt()).isNull();
+        assertThat(job.getLastErrorCode()).isEqualTo("WRITE_NOT_STARTED");
+        verify(jobs, times(1)).saveAndFlush(job);
+    }
+
+    @Test
     void oldFailureReceiptCannotAlterANewerClaim() {
         PrintJob job = job(PrintJobStatus.CLAIMED);
         job.setClaimedByAgent("shop");

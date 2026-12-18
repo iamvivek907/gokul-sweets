@@ -129,7 +129,7 @@ class AgentTest(unittest.TestCase):
                     agent.send(self.cfg, b"ticket", self.job)
         printer.sendall.assert_not_called()
 
-    def test_pre_write_rejection_clears_journal_without_acknowledgement(self):
+    def test_pre_write_rejection_durably_records_no_write_before_reporting(self):
         ctx = Mock()
         reader, writer, worker = Mock(), Mock(), Mock()
         ctx.Pipe.return_value = (reader, writer)
@@ -138,16 +138,73 @@ class AgentTest(unittest.TestCase):
         worker.exitcode = 0
         reader.poll.return_value = True
         with patch.object(agent.multiprocessing, "get_context", return_value=ctx):
-            reader.recv.return_value = "DENIED"
-            with contextlib.redirect_stdout(io.StringIO()):
-                agent.process_job(self.api, self.db, self.cfg, self.job)
-            self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
-
-            reader.recv.return_value = "UNAVAILABLE"
-            with self.assertRaises(agent.error.URLError):
-                agent.process_job(self.api, self.db, self.cfg, self.job)
-            self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+            for outcome in ("DENIED", "UNAVAILABLE"):
+                with self.subTest(outcome=outcome), contextlib.redirect_stdout(io.StringIO()):
+                    reader.recv.return_value = outcome
+                    agent.process_job(self.api, self.db, self.cfg, self.job)
+                    pending = json.loads(self.db.execute("SELECT payload FROM pending").fetchone()[0])
+                    self.assertEqual(pending["state"], agent.WRITE_NOT_STARTED)
+                    self.assertEqual(pending["job"]["claimToken"], self.job["claimToken"])
         self.api.post.assert_not_called()
+
+    def test_restarted_managed_agent_retries_unwritten_receipt_before_claiming(self):
+        self.api.identity.return_value = {"branchId": 1, "agentId": self.cfg["agent_id"], "station": "KITCHEN"}
+        calls = []
+        failures = 0
+
+        def post(path, body):
+            nonlocal failures
+            calls.append(path)
+            if path == "control":
+                runtime = body["runtime"]
+                self.assertIsNone(runtime["pendingJobId"])
+                return {"profile": self.remote_profile(), "enabled": True}
+            if path == "jobs/12/failed":
+                failures += 1
+                self.assertEqual(body["claimToken"], self.job["claimToken"])
+                self.assertEqual(body["errorCode"], "WRITE_NOT_STARTED")
+                if failures == 1:
+                    raise HTTPError("https://example.com", 503, "unavailable", {}, None)
+            return None
+
+        self.api.post.side_effect = post
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                agent.save_pending(db, self.cfg, self.job, agent.WRITE_NOT_STARTED)
+            with patch.object(agent, "Api", return_value=self.api), patch.object(agent, "devices_snapshot", return_value={}):
+                with patch.object(agent.time, "sleep", side_effect=[None, None, KeyboardInterrupt]):
+                    with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                        agent.managed(self.cfg, path)
+                    send.assert_not_called()
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+        self.assertEqual(calls.count("jobs/claim"), 1)
+        self.assertEqual(calls.count("jobs/12/failed"), 2)
+        self.assertEqual(calls[-3:], ["jobs/12/failed", "control", "jobs/claim"])
+
+    def test_unwritten_receipt_can_be_replayed_after_restart_without_manually_marking_printed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                agent.save_pending(db, self.cfg, self.job, agent.WRITE_NOT_STARTED)
+            with patch.object(agent, "Api", return_value=self.api):
+                with self.assertRaisesRegex(ValueError, "report the unwritten ticket automatically"):
+                    agent.consume(self.cfg, path, resolve="printed")
+                self.api.post.assert_not_called()
+                # A different claimant already took over. The expired local receipt must
+                # neither block fresh claims nor affect the newer owner's ticket.
+                self.api.post.side_effect = [HTTPError("https://example.com", 409, "changed", {}, None),
+                                             None, KeyboardInterrupt]
+                with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                    agent.consume(self.cfg, path)
+                send.assert_not_called()
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+        self.assertEqual([call.args[0] for call in self.api.post.call_args_list],
+                         ["jobs/12/failed", "heartbeat", "jobs/claim"])
 
     def test_profile_mismatch_stops_without_physical_write(self):
         self.job["printer"]["host"] = "Other shop queue"

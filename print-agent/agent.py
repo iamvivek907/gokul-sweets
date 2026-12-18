@@ -17,6 +17,7 @@ from urllib import error, parse, request
 PROTOCOLS = ("ESC_POS_USB", "ESC_POS_BLUETOOTH", "ESC_POS_TCP")
 STATIONS = ("KITCHEN", "SWEETS", "BEVERAGE", "FAST_FOOD", "BILLING")
 WRITE_AUTHORIZATION_TIMEOUT = 10
+WRITE_NOT_STARTED = "write_not_started"
 
 
 class PrintWriteDenied(Exception):
@@ -275,6 +276,24 @@ def save_pending(db, cfg, job, state):
         db.execute("INSERT OR REPLACE INTO pending VALUES (1, ?)", (json.dumps(entry),))
 
 
+def report_unwritten_job(api, db, pending):
+    if any(api.cfg[key] != value for key, value in pending["identity"].items()):
+        raise ValueError("Restore the original profile before reporting the unwritten ticket")
+    job = pending["job"]
+    try:
+        api.post(f"jobs/{int(job['printJobId'])}/failed", {
+            "agentId": api.cfg["agent_id"], "claimToken": job["claimToken"],
+            "errorCode": "WRITE_NOT_STARTED",
+            "errorMessage": "The agent could not authorize printing. No ticket bytes were sent."})
+    except error.HTTPError as exc:
+        # This exact claim was removed or superseded. It cannot be released by this receipt.
+        # A repeated receipt for a committed failure succeeds on the server.
+        if exc.code not in (404, 409):
+            raise
+    with db:
+        db.execute("DELETE FROM pending")
+
+
 def acknowledge(api, job, outcome):
     body = {"agentId": api.cfg["agent_id"], "claimToken": job["claimToken"]}
     if outcome == "retry":
@@ -313,13 +332,10 @@ def process_job(api, db, cfg, job):
     save_pending(db, cfg, job, "uncertain")
     try:
         deliver(cfg, data, {"printJobId": job["printJobId"], "claimToken": job["claimToken"]})
-    except (PrintWriteDenied, PrintWriteUnavailable) as exc:
-        # The worker confirmed that no bytes were sent to the printer.
-        with db:
-            db.execute("DELETE FROM pending")
-        if isinstance(exc, PrintWriteUnavailable):
-            raise error.URLError("Could not authorize the first printer write") from exc
-        print(f"Job {job['printJobId']}: backend declined printing", flush=True)
+    except (PrintWriteDenied, PrintWriteUnavailable):
+        # Record the confirmed no-write outcome before reconnecting or taking another claim.
+        save_pending(db, cfg, job, WRITE_NOT_STARTED)
+        print(f"Job {job['printJobId']}: no printer write started; failure receipt pending", flush=True)
         return
     save_pending(db, cfg, job, "sent")
     acknowledge(api, job, "printed")
@@ -334,8 +350,10 @@ def consume(cfg, path, resolve=None):
         db.execute("PRAGMA synchronous=FULL")
         db.execute("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
         row = db.execute("SELECT payload FROM pending").fetchone()
-        if row:
-            pending = json.loads(row[0])
+        pending = json.loads(row[0]) if row else None
+        if pending and pending["state"] == WRITE_NOT_STARTED and resolve:
+            raise ValueError("Start the agent to report the unwritten ticket automatically")
+        if pending and pending["state"] != WRITE_NOT_STARTED:
             if any(cfg[key] != value for key, value in pending["identity"].items()):
                 raise ValueError("Restore original profile before resolving its pending job")
             print(f"Pending job {pending['job']['printJobId']}: {pending['state']}", flush=True)
@@ -351,23 +369,28 @@ def consume(cfg, path, resolve=None):
         next_heartbeat = 0
         while True:
             try:
+                if pending:
+                    report_unwritten_job(api, db, pending)
+                    pending = None
                 if time.monotonic() >= next_heartbeat:
                     api.post("heartbeat", api.identity())
                     next_heartbeat = time.monotonic() + 20
                 job = api.post("jobs/claim", api.identity())
             except error.HTTPError as exc:
-                if exc.code not in (429, 502, 503, 504):
+                if exc.code not in (429, 502, 503, 504) and not (pending and 500 <= exc.code < 600):
                     raise
                 print(f"Backend HTTP {exc.code}; polling paused", flush=True)
                 time.sleep(5)
                 continue
             except (error.URLError, TimeoutError):
-                # Retry only read/claim stage. Never retry a physical write automatically.
+                # Retry the receipt or polling without repeating a physical write.
                 print("Backend unavailable; polling paused", flush=True)
                 time.sleep(5)
                 continue
             if job:
                 process_job(api, db, cfg, job)
+                row = db.execute("SELECT payload FROM pending").fetchone()
+                pending = json.loads(row[0]) if row else None
             time.sleep(2)
 
 
@@ -410,6 +433,8 @@ def managed_command(api, db, cfg, command):
     if action == "TEST" and pending:
         raise ValueError("Resolve pending KOT before a test")
     if action in ("PRINTED", "RETRY"):
+        if pending and pending["state"] == WRITE_NOT_STARTED:
+            raise ValueError("This ticket was not sent. The agent will report it automatically.")
         if not pending or pending["job"]["printJobId"] != command.get("jobId"):
             raise ValueError("Recovery ticket changed; inspect paper and refresh")
         if any(cfg[key] != value for key, value in pending["identity"].items()):
@@ -475,10 +500,13 @@ def managed(cfg, path):
                     except Exception:
                         set_error("Device discovery failed; check Windows drivers and pairing.")
                     next_devices = time.monotonic() + 60
-                runtime = {"status": "NEEDS_ATTENTION" if pending else "ERROR" if runtime_error or connection_error else "READY",
-                           "message": runtime_error or connection_error, "devices": hardware,
-                           "pendingJobId": pending["job"]["printJobId"] if pending else None,
-                           "pendingState": pending["state"] if pending else None}
+                unwritten = pending and pending["state"] == WRITE_NOT_STARTED
+                paper_pending = pending if not unwritten else None
+                runtime = {"status": "NEEDS_ATTENTION" if paper_pending else "ERROR" if unwritten or runtime_error or connection_error else "READY",
+                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else runtime_error or connection_error,
+                           "devices": hardware,
+                           "pendingJobId": paper_pending["job"]["printJobId"] if paper_pending else None,
+                           "pendingState": paper_pending["state"] if paper_pending else None}
                 state = api.post("control", dict(api.identity(), runtime=runtime,
                                  completedCommandId=completed_id, commandResult=completed_result))
                 completed_id, completed_result = None, None
@@ -492,7 +520,9 @@ def managed(cfg, path):
                 cfg = updated
                 api.cfg = cfg
                 command = state.get("command")
-                if command:
+                if unwritten:
+                    report_unwritten_job(api, db, pending)
+                elif command:
                     if state.get("enabled"):
                         raise ValueError("Pause printing before a printer action")
                     completed_id = command["id"]
