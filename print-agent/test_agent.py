@@ -561,6 +561,60 @@ class AgentTest(unittest.TestCase):
                 with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
                     self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
 
+    def test_staff_receipt_clears_only_the_failed_recovery_after_restart(self):
+        for hardware_error in (None, "Device discovery failed; check Windows drivers and pairing."):
+            with self.subTest(hardware_error=hardware_error), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "profile.json"
+                journal = str(path) + ".sqlite3"
+                with contextlib.closing(sqlite3.connect(journal)) as db:
+                    db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                    db.execute("CREATE TABLE holds (id INTEGER PRIMARY KEY, message TEXT NOT NULL, profile TEXT NOT NULL)")
+                    agent.save_pending(db, self.cfg, self.job, "uncertain")
+                    if hardware_error:
+                        with db:
+                            db.execute("INSERT INTO holds VALUES (1,?,?)",
+                                       (hardware_error, agent.profile_signature(self.cfg)))
+
+                api = Mock(cfg=dict(self.cfg))
+                api.identity.return_value = {"branchId": 1, "agentId": self.cfg["agent_id"], "station": "KITCHEN"}
+                reports = []
+                staff_resolved = False
+
+                def post(endpoint, body):
+                    if endpoint == "control":
+                        reports.append(body["runtime"])
+                        command = None if staff_resolved else {"id": "setup-retry", "action": "RETRY", "jobId": 12}
+                        return {"profile": self.remote_profile(), "enabled": staff_resolved, "command": command}
+                    if endpoint == "jobs/12/staff-resolution":
+                        return {"resolved": staff_resolved}
+                    if endpoint == "jobs/12/failed":
+                        raise TimeoutError("Printer Setup recovery lost its response")
+                    return None
+
+                api.post.side_effect = post
+                with patch.object(agent, "Api", return_value=api), patch.object(agent, "devices_snapshot", return_value={}):
+                    with patch.object(agent.time, "sleep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        agent.managed(self.cfg, path)
+                    with contextlib.closing(sqlite3.connect(journal)) as db:
+                        pending = json.loads(db.execute("SELECT payload FROM pending").fetchone()[0])
+                        self.assertIn("Action failed", pending["recoveryError"])
+
+                    staff_resolved = True
+                    with patch.object(agent.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+                        with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                            agent.managed(self.cfg, path)
+                        send.assert_not_called()
+
+                self.assertIsNone(reports[-1]["pendingJobId"])
+                self.assertEqual(reports[-1]["message"], hardware_error)
+                self.assertEqual(reports[-1]["status"], "ERROR" if hardware_error else "READY")
+                claims = [call for call in api.post.call_args_list if call.args[0] == "jobs/claim"]
+                self.assertEqual(len(claims), 0 if hardware_error else 1)
+                with contextlib.closing(sqlite3.connect(journal)) as db:
+                    self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+                    self.assertEqual(db.execute("SELECT message FROM holds").fetchone(),
+                                     (hardware_error,) if hardware_error else None)
+
     def test_invalid_job_holds_background_claims_until_operator_fixes_or_tests(self):
         self.api.identity.return_value = {"branchId": 1, "agentId": "shop", "station": "KITCHEN"}
         bad = dict(self.job, copies=0)

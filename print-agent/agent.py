@@ -527,8 +527,9 @@ def managed(cfg, path):
                     next_devices = time.monotonic() + 60
                 unwritten = pending and pending["state"] == WRITE_NOT_STARTED
                 paper_pending = pending if not unwritten else None
+                recovery_error = paper_pending.get("recoveryError") if paper_pending else None
                 runtime = {"status": "NEEDS_ATTENTION" if paper_pending else "ERROR" if unwritten or runtime_error or connection_error else "READY",
-                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else runtime_error or connection_error,
+                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else recovery_error or runtime_error or connection_error,
                            "devices": hardware,
                            "pendingJobId": paper_pending["job"]["printJobId"] if paper_pending else None,
                            "pendingState": paper_pending["state"] if paper_pending else None}
@@ -556,18 +557,24 @@ def managed(cfg, path):
                     if recovery_id:
                         completed_id = recovery_id
                         completed_result = managed_command(api, db, cfg, command)
-                        set_error(None)
                 elif command:
                     if state.get("enabled"):
                         raise ValueError("Pause printing before a printer action")
                     completed_id = command["id"]
                     try:
                         completed_result = managed_command(api, db, cfg, command)
-                        if completed_result.get("status") == "DONE":
+                        if completed_result.get("status") == "DONE" and not recovery_id:
                             set_error(None)
                     except Exception:
                         completed_result = {"status": "NEEDS_ATTENTION", "message": "Action failed. Inspect paper, connection and pending ticket before retrying."}
-                        set_error(completed_result["message"])
+                        if recovery_id:
+                            # Keep this error with the exact claim. Removing the journal after
+                            # a verified receipt also removes this error, even across restarts.
+                            paper_pending["recoveryError"] = completed_result["message"]
+                            with db:
+                                db.execute("UPDATE pending SET payload=? WHERE id=1", (json.dumps(paper_pending),))
+                        else:
+                            set_error(completed_result["message"])
                 elif state.get("enabled") and not pending and not runtime_error:
                     job = api.post("jobs/claim", api.identity())
                     if job:
