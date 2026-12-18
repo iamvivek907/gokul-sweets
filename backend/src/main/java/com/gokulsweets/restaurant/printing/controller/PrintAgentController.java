@@ -129,6 +129,28 @@ public class PrintAgentController {
         }
     }
 
+    /** Revalidates an agent's claim immediately before sending a ticket to the printer. */
+    @PostMapping("/jobs/{printJobId}/authorize-write")
+    public ResponseEntity<Void> authorizeWrite(
+            @RequestHeader(value = API_KEY_HEADER, required = false) String apiKey,
+            @PathVariable Long printJobId,
+            @Valid @RequestBody PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentController.class,
+                        "authorizeWrite(String,Long,PrintAgentPrintedRequest)");
+        try {
+            authenticationService.authenticate(apiKey);
+            printAgentService.authorizeWrite(printJobId, request);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentController.class,
+                    "authorizeWrite(String,Long,PrintAgentPrintedRequest)");
+        }
+    }
+
     /*
      * =========================================================
      * PRINTED

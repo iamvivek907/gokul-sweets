@@ -1,6 +1,5 @@
 import contextlib
 import copy
-from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -24,7 +23,6 @@ class AgentTest(unittest.TestCase):
                     "pickupType": "NORMAL", "items": [{"productName": "Sweet", "quantity": 1,
                     "quantityLabel": "500 g", "displayOrder": 1}]}
         self.job = {"printJobId": 12, "claimToken": "private-claim", "copies": 1,
-                    "leaseExpiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
                     "printer": {"code": self.cfg["printer_code"], "station": self.cfg["station"],
                     "protocol": self.cfg["protocol"], "host": self.cfg["target"], "port": 9100,
                     "paperWidthMm": 80, "autoCut": False}, "kot": self.kot}
@@ -66,35 +64,72 @@ class AgentTest(unittest.TestCase):
         self.cfg["auto_cut"] = True
         self.assertTrue(agent.ticket(self.cfg).endswith(b"\x1dV\x00"))
 
-    def test_expired_business_time_claim_never_starts_or_acknowledges_remake(self):
-        job = dict(self.job, freshPreparation=True, leaseExpiresAt="2026-10-12T12:30:00")
-        before_lease = datetime(2026, 10, 12, 6, 59, tzinfo=timezone.utc).timestamp()
-        after_lease = datetime(2026, 10, 12, 7, 1, tzinfo=timezone.utc).timestamp()
-        with patch.object(agent.time, "time", return_value=after_lease), patch.object(agent, "deliver") as send:
-            with contextlib.redirect_stdout(io.StringIO()):
-                agent.process_job(self.api, self.db, self.cfg, job)
-            send.assert_not_called()
-        self.api.post.assert_not_called()
-        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
-        self.assertGreater(agent.claim_deadline(job), before_lease)
+    def test_tcp_revalidates_the_claim_after_connecting_and_before_sending(self):
+        self.cfg.update(protocol="ESC_POS_TCP")
+        printer = Mock()
+        connected = False
 
-    def test_missing_claim_deadline_stops_without_a_physical_write(self):
-        del self.job["leaseExpiresAt"]
-        with patch.object(agent, "deliver") as send, self.assertRaises(ValueError):
-            agent.process_job(self.api, self.db, self.cfg, self.job)
-        send.assert_not_called()
-        self.assertEqual(self.api.post.call_args.args[0], "jobs/12/failed")
-        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+        @contextlib.contextmanager
+        def connect(*args, **kwargs):
+            nonlocal connected
+            connected = True
+            yield printer
 
-    def test_expired_claim_in_the_worker_never_sends_to_the_printer(self):
+        def expired(path, body):
+            self.assertTrue(connected)
+            self.assertEqual(path, "jobs/12/authorize-write")
+            self.assertEqual(body["claimToken"], self.job["claimToken"])
+            raise HTTPError("https://example.com", 409, "expired", {}, None)
+
+        self.api.post.side_effect = expired
         result = Mock()
-        with patch.object(agent.time, "time", return_value=101), patch.object(agent, "send") as send:
-            agent.transport_worker(self.cfg, b"ticket", result, 100)
-        send.assert_not_called()
-        result.send.assert_called_once_with("EXPIRED")
-        result.close.assert_called_once()
+        with patch.object(agent.socket, "create_connection", side_effect=connect), patch.object(agent, "Api", return_value=self.api):
+            agent.transport_worker(self.cfg, b"ticket", result, self.job)
+        printer.sendall.assert_not_called()
+        result.send.assert_called_once_with("DENIED")
 
-    def test_confirmed_pre_write_expiry_clears_journal_without_acknowledgement(self):
+    def test_usb_and_bluetooth_do_not_write_when_backend_declines(self):
+        usb = Mock()
+        with patch.object(agent.sys, "platform", "win32"), patch.dict("sys.modules", {"win32print": usb}):
+            with patch.object(agent, "authorize_write", side_effect=agent.PrintWriteDenied), self.assertRaises(agent.PrintWriteDenied):
+                agent.send(self.cfg, b"ticket", self.job)
+        usb.StartPagePrinter.assert_called_once()
+        usb.WritePrinter.assert_not_called()
+        usb.AbortPrinter.assert_called_once()
+
+        self.cfg.update(protocol="ESC_POS_BLUETOOTH", target="COM5")
+        serial = Mock()
+        port = Mock()
+        serial.Serial.return_value.__enter__ = Mock(return_value=port)
+        serial.Serial.return_value.__exit__ = Mock(return_value=False)
+        with patch.dict("sys.modules", {"serial": serial}):
+            with patch.object(agent, "authorize_write", side_effect=agent.PrintWriteDenied), self.assertRaises(agent.PrintWriteDenied):
+                agent.send(self.cfg, b"ticket", self.job)
+        serial.Serial.assert_called_once()
+        port.write.assert_not_called()
+
+    def test_workstation_clock_offset_does_not_override_server_authorization(self):
+        self.api.post.return_value = None
+        self.cfg.update(protocol="ESC_POS_TCP")
+        for wall_time in (100, 9_000_000_000):
+            with self.subTest(wall_time=wall_time):
+                printer = Mock()
+                with patch.object(agent.time, "time", return_value=wall_time), patch.object(agent, "Api", return_value=self.api):
+                    with patch.object(agent.socket, "create_connection", return_value=contextlib.nullcontext(printer)):
+                        agent.send(self.cfg, b"ticket", self.job)
+                printer.sendall.assert_called_once_with(b"ticket")
+
+    def test_slow_authorization_response_does_not_write(self):
+        self.api.post.return_value = None
+        self.cfg.update(protocol="ESC_POS_TCP")
+        printer = Mock()
+        with patch.object(agent.time, "time", side_effect=[5, 70]), patch.object(agent, "Api", return_value=self.api):
+            with patch.object(agent.socket, "create_connection", return_value=contextlib.nullcontext(printer)):
+                with self.assertRaises(agent.PrintWriteUnavailable):
+                    agent.send(self.cfg, b"ticket", self.job)
+        printer.sendall.assert_not_called()
+
+    def test_pre_write_rejection_clears_journal_without_acknowledgement(self):
         ctx = Mock()
         reader, writer, worker = Mock(), Mock(), Mock()
         ctx.Pipe.return_value = (reader, writer)
@@ -102,23 +137,17 @@ class AgentTest(unittest.TestCase):
         worker.is_alive.return_value = False
         worker.exitcode = 0
         reader.poll.return_value = True
-        reader.recv.return_value = "EXPIRED"
         with patch.object(agent.multiprocessing, "get_context", return_value=ctx):
+            reader.recv.return_value = "DENIED"
             with contextlib.redirect_stdout(io.StringIO()):
                 agent.process_job(self.api, self.db, self.cfg, self.job)
-        self.api.post.assert_not_called()
-        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+            self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
 
-    def test_print_started_within_lease_can_still_acknowledge_after_expiry(self):
-        deadline = datetime(2026, 10, 12, 7, tzinfo=timezone.utc)
-        self.job["leaseExpiresAt"] = deadline.isoformat()
-        with patch.object(agent.time, "time", return_value=deadline.timestamp()-1) as clock:
-            def complete(*args):
-                clock.return_value = deadline.timestamp()+1
-            with patch.object(agent, "deliver", side_effect=complete), contextlib.redirect_stdout(io.StringIO()):
+            reader.recv.return_value = "UNAVAILABLE"
+            with self.assertRaises(agent.error.URLError):
                 agent.process_job(self.api, self.db, self.cfg, self.job)
-        self.assertEqual(self.api.post.call_args.args[0], "jobs/12/printed")
-        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+            self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+        self.api.post.assert_not_called()
 
     def test_profile_mismatch_stops_without_physical_write(self):
         self.job["printer"]["host"] = "Other shop queue"

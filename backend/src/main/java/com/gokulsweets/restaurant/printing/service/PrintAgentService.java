@@ -231,6 +231,37 @@ public class PrintAgentService {
         }
     }
 
+    /**
+     * Authorizes the first printer write using the server clock and extends the same claim for the
+     * transport and its receipt. Expired or obsolete work cannot start a new write.
+     */
+    @Transactional
+    public void authorizeWrite(Long printJobId, PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentService.class, "authorizeWrite(Long,PrintAgentPrintedRequest)");
+        try {
+            PrintJob job =
+                    getClaimedJob(printJobId, request.agentId(), request.claimToken(), false);
+            if (job.getStatus() != PrintJobStatus.CLAIMED
+                    || printJobRepository.isObsoletePreparation(printJobId)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This ticket is no longer needed.");
+            }
+            LocalDateTime now = LocalDateTime.now();
+            if (job.getClaimExpiresAt() == null || !job.getClaimExpiresAt().isAfter(now)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This ticket's claim expired.");
+            }
+            job.setClaimExpiresAt(now.plusSeconds(CLAIM_LEASE_SECONDS));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentService.class,
+                    "authorizeWrite(Long,PrintAgentPrintedRequest)");
+        }
+    }
+
     /*
      * =========================================================
      * ACKNOWLEDGE PRINTED

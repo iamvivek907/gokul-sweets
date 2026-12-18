@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-from datetime import datetime, timedelta, timezone
 import json
 import multiprocessing
 import os
@@ -17,19 +16,15 @@ from urllib import error, parse, request
 
 PROTOCOLS = ("ESC_POS_USB", "ESC_POS_BLUETOOTH", "ESC_POS_TCP")
 STATIONS = ("KITCHEN", "SWEETS", "BEVERAGE", "FAST_FOOD", "BILLING")
-# The backend's offset-free claim deadline uses its Asia/Kolkata business clock.
-BUSINESS_TIME_ZONE = timezone(timedelta(hours=5, minutes=30))
+WRITE_AUTHORIZATION_TIMEOUT = 10
 
 
-class ExpiredPrintClaim(Exception):
-    """The printer transport confirmed no write started before the lease expired."""
+class PrintWriteDenied(Exception):
+    """The server declined to authorize the first printer write."""
 
 
-def claim_deadline(job):
-    expires_at = datetime.fromisoformat(job["leaseExpiresAt"])
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=BUSINESS_TIME_ZONE)
-    return expires_at.timestamp()
+class PrintWriteUnavailable(Exception):
+    """The agent could not verify authorization before writing to the printer."""
 
 
 def load_config(path):
@@ -141,7 +136,28 @@ def ticket(cfg, kot=None, fresh_preparation=False):
     return data
 
 
-def send(cfg, data):
+def authorize_write(cfg, claim):
+    if claim is None:
+        return  # Local printer setup test, without an order or claim.
+    began = time.monotonic()
+    wall_began = time.time()
+    try:
+        response = Api(cfg).post(f"jobs/{int(claim['printJobId'])}/authorize-write",
+                            {"agentId": cfg["agent_id"], "claimToken": claim["claimToken"]})
+    except error.HTTPError as exc:
+        if exc.code == 409:
+            raise PrintWriteDenied() from exc
+        raise PrintWriteUnavailable() from exc
+    except (OSError, ValueError) as exc:
+        raise PrintWriteUnavailable() from exc
+    # The server sets the deadline. The local clocks only bound the response age,
+    # using elapsed wall time as well because monotonic may omit host suspend.
+    elapsed = max(time.monotonic() - began, time.time() - wall_began)
+    if response is not None or elapsed >= WRITE_AUTHORIZATION_TIMEOUT:
+        raise PrintWriteUnavailable()
+
+
+def send(cfg, data, claim=None):
     if cfg["protocol"] == "ESC_POS_USB":
         if sys.platform != "win32":
             raise ValueError("USB RAW printing requires a Windows print station")
@@ -150,6 +166,7 @@ def send(cfg, data):
         try:
             win32print.StartDocPrinter(handle, 1, ("Gokul KOT", None, "RAW"))
             win32print.StartPagePrinter(handle)
+            authorize_write(cfg, claim)
             if win32print.WritePrinter(handle, data) != len(data):
                 raise IOError("Partial Windows spooler write")
             win32print.EndPagePrinter(handle)
@@ -163,47 +180,48 @@ def send(cfg, data):
         import serial
         # Use a paired OS serial device (e.g. COM5), not arbitrary pySerial URLs.
         with serial.Serial(cfg["target"], cfg["baud_rate"], timeout=5, write_timeout=10) as port:
+            authorize_write(cfg, claim)
             if port.write(data) != len(data):
                 raise IOError("Partial Bluetooth serial write")
             port.flush()
     else:
         with socket.create_connection((cfg["target"], cfg["port"]), timeout=10) as connection:
+            authorize_write(cfg, claim)
             connection.sendall(data)
 
 
-def transport_worker(cfg, data, result, deadline):
+def transport_worker(cfg, data, result, claim):
     try:
-        # The host may have suspended after receiving the claim or during spawn.
-        if deadline is not None and time.time() >= deadline:
-            result.send("EXPIRED")
-            return
-        send(cfg, data)
+        send(cfg, data, claim)
         result.send(True)
+    except PrintWriteDenied:
+        result.send("DENIED")
+    except PrintWriteUnavailable:
+        result.send("UNAVAILABLE")
     except BaseException:
         result.send(False)
     finally:
         result.close()
 
 
-def deliver(cfg, data, deadline=None):
-    # Driver/spooler flushes can block despite a serial write timeout. Isolate them
-    # so transport cannot outlive the server's 60-second claim lease indefinitely.
-    if deadline is not None and time.time() >= deadline:
-        raise ExpiredPrintClaim()
+def deliver(cfg, data, claim=None):
+    # Isolate blocking spooler operations so a stuck worker can be stopped.
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer, deadline))
+    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer, claim))
     try:
         worker.start()
         writer.close()
-        worker.join(30)
+        worker.join(30 + (WRITE_AUTHORIZATION_TIMEOUT if claim is not None else 0))
         if worker.is_alive():
             raise TimeoutError("Printer transport timed out; inspect paper/spooler")
         if worker.exitcode != 0 or not reader.poll():
             raise IOError("Printer transport failed; inspect paper/spooler")
         outcome = reader.recv()
-        if outcome == "EXPIRED":
-            raise ExpiredPrintClaim()
+        if outcome == "DENIED":
+            raise PrintWriteDenied()
+        if outcome == "UNAVAILABLE":
+            raise PrintWriteUnavailable()
         if outcome is not True:
             raise IOError("Printer transport failed; inspect paper/spooler")
     finally:
@@ -280,17 +298,13 @@ def acknowledge(api, job, outcome):
 
 def process_job(api, db, cfg, job):
     try:
-        deadline = claim_deadline(job)
-        if time.time() >= deadline:
-            print(f"Job {job['printJobId']}: claim expired before printing", flush=True)
-            return
         data = match_printer(cfg, job)
     except (ValueError, KeyError, UnicodeError, TypeError):
         try:
             api.post(f"jobs/{int(job['printJobId'])}/failed", {
                 "agentId": cfg["agent_id"], "claimToken": job["claimToken"],
                 "errorCode": "LOCAL_PROFILE_OR_TICKET_INVALID",
-                "errorMessage": "Check the print claim, local printer profile and ASCII KOT text"})
+                "errorMessage": "Check local printer profile and ASCII KOT text"})
         finally:
             # Validation must hold printing even when reporting the failure loses
             # its response. No printer data was sent; never turn this into a
@@ -298,12 +312,14 @@ def process_job(api, db, cfg, job):
             raise ValueError("Job validation failed; agent stopped before sending printer data")
     save_pending(db, cfg, job, "uncertain")
     try:
-        deliver(cfg, data, deadline)
-    except ExpiredPrintClaim:
-        # Only an explicit pre-write rejection proves that the journal can be cleared.
+        deliver(cfg, data, {"printJobId": job["printJobId"], "claimToken": job["claimToken"]})
+    except (PrintWriteDenied, PrintWriteUnavailable) as exc:
+        # The worker confirmed that no bytes were sent to the printer.
         with db:
             db.execute("DELETE FROM pending")
-        print(f"Job {job['printJobId']}: claim expired before printing", flush=True)
+        if isinstance(exc, PrintWriteUnavailable):
+            raise error.URLError("Could not authorize the first printer write") from exc
+        print(f"Job {job['printJobId']}: backend declined printing", flush=True)
         return
     save_pending(db, cfg, job, "sent")
     acknowledge(api, job, "printed")

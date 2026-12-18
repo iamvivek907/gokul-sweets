@@ -10,6 +10,7 @@ import com.gokulsweets.restaurant.kot.repository.KotRepository;
 import com.gokulsweets.restaurant.printing.controller.PrintAgentController;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimRequest;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentFailedRequest;
+import com.gokulsweets.restaurant.printing.dto.PrintAgentPrintedRequest;
 import com.gokulsweets.restaurant.printing.entity.PrintJob;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.enums.PrinterStation;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 class PrintAgentStatusTest {
@@ -165,6 +167,45 @@ class PrintAgentStatusTest {
                             error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
         }
         verify(jobs, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void onlyTheActiveClaimCanAuthorizeAWriteAndExtendTheLease() {
+        PrintJob job = job(PrintJobStatus.CLAIMED);
+        job.setClaimedByAgent("shop");
+        job.setClaimToken("claim-1");
+        var initialDeadline = LocalDateTime.now().plusSeconds(20);
+        job.setClaimExpiresAt(initialDeadline);
+        when(jobs.findForAcknowledgement(12L)).thenReturn(Optional.of(job));
+
+        assertThatThrownBy(
+                        () ->
+                                service.authorizeWrite(
+                                        12L, new PrintAgentPrintedRequest("shop", "wrong")))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(job.getClaimExpiresAt()).isEqualTo(initialDeadline);
+
+        var request = new PrintAgentPrintedRequest("shop", "claim-1");
+        service.authorizeWrite(12L, request);
+        assertThat(job.getClaimExpiresAt()).isAfter(initialDeadline);
+        assertThat(job.getClaimToken()).isEqualTo("claim-1");
+        assertThat(job.getStatus()).isEqualTo(PrintJobStatus.CLAIMED);
+
+        var expired = LocalDateTime.now().minusSeconds(1);
+        job.setClaimExpiresAt(expired);
+        assertThatThrownBy(() -> service.authorizeWrite(12L, request))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(job.getClaimExpiresAt()).isEqualTo(expired);
+
+        job.setClaimExpiresAt(initialDeadline);
+        when(jobs.isObsoletePreparation(12L)).thenReturn(true);
+        assertThatThrownBy(() -> service.authorizeWrite(12L, request))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(job.getClaimExpiresAt()).isEqualTo(initialDeadline);
     }
 
     @Test
