@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import multiprocessing
 import os
@@ -16,6 +17,19 @@ from urllib import error, parse, request
 
 PROTOCOLS = ("ESC_POS_USB", "ESC_POS_BLUETOOTH", "ESC_POS_TCP")
 STATIONS = ("KITCHEN", "SWEETS", "BEVERAGE", "FAST_FOOD", "BILLING")
+# The backend's offset-free claim deadline uses its Asia/Kolkata business clock.
+BUSINESS_TIME_ZONE = timezone(timedelta(hours=5, minutes=30))
+
+
+class ExpiredPrintClaim(Exception):
+    """The printer transport confirmed no write started before the lease expired."""
+
+
+def claim_deadline(job):
+    expires_at = datetime.fromisoformat(job["leaseExpiresAt"])
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=BUSINESS_TIME_ZONE)
+    return expires_at.timestamp()
 
 
 def load_config(path):
@@ -157,8 +171,12 @@ def send(cfg, data):
             connection.sendall(data)
 
 
-def transport_worker(cfg, data, result):
+def transport_worker(cfg, data, result, deadline):
     try:
+        # The host may have suspended after receiving the claim or during spawn.
+        if deadline is not None and time.time() >= deadline:
+            result.send("EXPIRED")
+            return
         send(cfg, data)
         result.send(True)
     except BaseException:
@@ -167,19 +185,26 @@ def transport_worker(cfg, data, result):
         result.close()
 
 
-def deliver(cfg, data):
+def deliver(cfg, data, deadline=None):
     # Driver/spooler flushes can block despite a serial write timeout. Isolate them
     # so transport cannot outlive the server's 60-second claim lease indefinitely.
+    if deadline is not None and time.time() >= deadline:
+        raise ExpiredPrintClaim()
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer))
+    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer, deadline))
     try:
         worker.start()
         writer.close()
         worker.join(30)
         if worker.is_alive():
             raise TimeoutError("Printer transport timed out; inspect paper/spooler")
-        if worker.exitcode != 0 or not reader.poll() or not reader.recv():
+        if worker.exitcode != 0 or not reader.poll():
+            raise IOError("Printer transport failed; inspect paper/spooler")
+        outcome = reader.recv()
+        if outcome == "EXPIRED":
+            raise ExpiredPrintClaim()
+        if outcome is not True:
             raise IOError("Printer transport failed; inspect paper/spooler")
     finally:
         # Ctrl+C and unexpected failures must stop the transport before the caller
@@ -255,20 +280,31 @@ def acknowledge(api, job, outcome):
 
 def process_job(api, db, cfg, job):
     try:
+        deadline = claim_deadline(job)
+        if time.time() >= deadline:
+            print(f"Job {job['printJobId']}: claim expired before printing", flush=True)
+            return
         data = match_printer(cfg, job)
     except (ValueError, KeyError, UnicodeError, TypeError):
         try:
             api.post(f"jobs/{int(job['printJobId'])}/failed", {
                 "agentId": cfg["agent_id"], "claimToken": job["claimToken"],
                 "errorCode": "LOCAL_PROFILE_OR_TICKET_INVALID",
-                "errorMessage": "Check local printer profile and ASCII KOT text"})
+                "errorMessage": "Check the print claim, local printer profile and ASCII KOT text"})
         finally:
             # Validation must hold printing even when reporting the failure loses
             # its response. No printer data was sent; never turn this into a
             # recoverable connection-only error in the managed loop.
             raise ValueError("Job validation failed; agent stopped before sending printer data")
     save_pending(db, cfg, job, "uncertain")
-    deliver(cfg, data)
+    try:
+        deliver(cfg, data, deadline)
+    except ExpiredPrintClaim:
+        # Only an explicit pre-write rejection proves that the journal can be cleared.
+        with db:
+            db.execute("DELETE FROM pending")
+        print(f"Job {job['printJobId']}: claim expired before printing", flush=True)
+        return
     save_pending(db, cfg, job, "sent")
     acknowledge(api, job, "printed")
     with db:

@@ -1,5 +1,6 @@
 import contextlib
 import copy
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -23,6 +24,7 @@ class AgentTest(unittest.TestCase):
                     "pickupType": "NORMAL", "items": [{"productName": "Sweet", "quantity": 1,
                     "quantityLabel": "500 g", "displayOrder": 1}]}
         self.job = {"printJobId": 12, "claimToken": "private-claim", "copies": 1,
+                    "leaseExpiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
                     "printer": {"code": self.cfg["printer_code"], "station": self.cfg["station"],
                     "protocol": self.cfg["protocol"], "host": self.cfg["target"], "port": 9100,
                     "paperWidthMm": 80, "autoCut": False}, "kot": self.kot}
@@ -63,6 +65,60 @@ class AgentTest(unittest.TestCase):
         self.assertNotIn(b"\x1dV", output)
         self.cfg["auto_cut"] = True
         self.assertTrue(agent.ticket(self.cfg).endswith(b"\x1dV\x00"))
+
+    def test_expired_business_time_claim_never_starts_or_acknowledges_remake(self):
+        job = dict(self.job, freshPreparation=True, leaseExpiresAt="2026-10-12T12:30:00")
+        before_lease = datetime(2026, 10, 12, 6, 59, tzinfo=timezone.utc).timestamp()
+        after_lease = datetime(2026, 10, 12, 7, 1, tzinfo=timezone.utc).timestamp()
+        with patch.object(agent.time, "time", return_value=after_lease), patch.object(agent, "deliver") as send:
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent.process_job(self.api, self.db, self.cfg, job)
+            send.assert_not_called()
+        self.api.post.assert_not_called()
+        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+        self.assertGreater(agent.claim_deadline(job), before_lease)
+
+    def test_missing_claim_deadline_stops_without_a_physical_write(self):
+        del self.job["leaseExpiresAt"]
+        with patch.object(agent, "deliver") as send, self.assertRaises(ValueError):
+            agent.process_job(self.api, self.db, self.cfg, self.job)
+        send.assert_not_called()
+        self.assertEqual(self.api.post.call_args.args[0], "jobs/12/failed")
+        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+
+    def test_expired_claim_in_the_worker_never_sends_to_the_printer(self):
+        result = Mock()
+        with patch.object(agent.time, "time", return_value=101), patch.object(agent, "send") as send:
+            agent.transport_worker(self.cfg, b"ticket", result, 100)
+        send.assert_not_called()
+        result.send.assert_called_once_with("EXPIRED")
+        result.close.assert_called_once()
+
+    def test_confirmed_pre_write_expiry_clears_journal_without_acknowledgement(self):
+        ctx = Mock()
+        reader, writer, worker = Mock(), Mock(), Mock()
+        ctx.Pipe.return_value = (reader, writer)
+        ctx.Process.return_value = worker
+        worker.is_alive.return_value = False
+        worker.exitcode = 0
+        reader.poll.return_value = True
+        reader.recv.return_value = "EXPIRED"
+        with patch.object(agent.multiprocessing, "get_context", return_value=ctx):
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent.process_job(self.api, self.db, self.cfg, self.job)
+        self.api.post.assert_not_called()
+        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
+
+    def test_print_started_within_lease_can_still_acknowledge_after_expiry(self):
+        deadline = datetime(2026, 10, 12, 7, tzinfo=timezone.utc)
+        self.job["leaseExpiresAt"] = deadline.isoformat()
+        with patch.object(agent.time, "time", return_value=deadline.timestamp()-1) as clock:
+            def complete(*args):
+                clock.return_value = deadline.timestamp()+1
+            with patch.object(agent, "deliver", side_effect=complete), contextlib.redirect_stdout(io.StringIO()):
+                agent.process_job(self.api, self.db, self.cfg, self.job)
+        self.assertEqual(self.api.post.call_args.args[0], "jobs/12/printed")
+        self.assertIsNone(self.db.execute("SELECT * FROM pending").fetchone())
 
     def test_profile_mismatch_stops_without_physical_write(self):
         self.job["printer"]["host"] = "Other shop queue"
