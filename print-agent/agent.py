@@ -18,6 +18,10 @@ PROTOCOLS = ("ESC_POS_USB", "ESC_POS_BLUETOOTH", "ESC_POS_TCP")
 STATIONS = ("KITCHEN", "SWEETS", "BEVERAGE", "FAST_FOOD", "BILLING")
 WRITE_AUTHORIZATION_TIMEOUT = 10
 WRITE_NOT_STARTED = "write_not_started"
+RECOVERY_ACTIONS = ("PRINTED", "RETRY")
+ACTION_FAILED = "Action failed. Inspect paper, connection and pending ticket before retrying."
+SAVED_ACTION_HOLD_GUIDANCE = ("Select Pause printing if the station is running. Check the paper and printer queue. "
+                              "Select Print test ticket. If the test prints correctly, select Start printing.")
 
 
 class PrintWriteDenied(Exception):
@@ -457,11 +461,15 @@ def managed_command(api, db, cfg, command):
     action = command["action"]
     if action == "TEST" and pending:
         raise ValueError("Resolve pending KOT before a test")
-    if action in ("PRINTED", "RETRY"):
-        if pending and pending["state"] == WRITE_NOT_STARTED:
-            raise ValueError("This ticket was not sent. The agent will report it automatically.")
+    if action in RECOVERY_ACTIONS:
         if not pending or pending["job"]["printJobId"] != command.get("jobId"):
-            raise ValueError("Recovery ticket changed; inspect paper and refresh")
+            # Printer Queue may resolve the ticket after Setup has requested recovery.
+            result = {"status": "EXPIRED", "message": "This ticket is no longer pending at the station. Refresh Printer Setup."}
+            with db:
+                db.execute("INSERT INTO commands VALUES (?,?)", (command_id, json.dumps(result)))
+            return result
+        if pending["state"] == WRITE_NOT_STARTED:
+            raise ValueError("This ticket was not sent. The agent will report it automatically.")
         if any(cfg[key] != value for key, value in pending["identity"].items()):
             raise ValueError("Restore original profile before recovery")
     if action not in ("TEST", "PRINTED", "RETRY"):
@@ -528,8 +536,11 @@ def managed(cfg, path):
                 unwritten = pending and pending["state"] == WRITE_NOT_STARTED
                 paper_pending = pending if not unwritten else None
                 recovery_error = paper_pending.get("recoveryError") if paper_pending else None
+                hold_message = runtime_error
+                if not paper_pending and runtime_error == ACTION_FAILED:
+                    hold_message = SAVED_ACTION_HOLD_GUIDANCE
                 runtime = {"status": "NEEDS_ATTENTION" if paper_pending else "ERROR" if unwritten or runtime_error or connection_error else "READY",
-                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else recovery_error or runtime_error or connection_error,
+                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else recovery_error or hold_message or connection_error,
                            "devices": hardware,
                            "pendingJobId": paper_pending["job"]["printJobId"] if paper_pending else None,
                            "pendingState": paper_pending["state"] if paper_pending else None}
@@ -546,8 +557,9 @@ def managed(cfg, path):
                 cfg = updated
                 api.cfg = cfg
                 command = state.get("command")
+                recovery_command = command and command.get("action") in RECOVERY_ACTIONS
                 recovery_id = None
-                if (paper_pending and command and command.get("action") in ("PRINTED", "RETRY")
+                if (paper_pending and recovery_command
                         and command.get("jobId") == paper_pending["job"]["printJobId"]):
                     recovery_id = command["id"]
                 if unwritten:
@@ -558,15 +570,16 @@ def managed(cfg, path):
                         completed_id = recovery_id
                         completed_result = managed_command(api, db, cfg, command)
                 elif command:
-                    if state.get("enabled"):
+                    stale_recovery = recovery_command and not recovery_id
+                    if state.get("enabled") and not stale_recovery:
                         raise ValueError("Pause printing before a printer action")
                     completed_id = command["id"]
                     try:
                         completed_result = managed_command(api, db, cfg, command)
-                        if completed_result.get("status") == "DONE" and not recovery_id:
+                        if completed_result.get("status") == "DONE" and command["action"] == "TEST":
                             set_error(None)
                     except Exception:
-                        completed_result = {"status": "NEEDS_ATTENTION", "message": "Action failed. Inspect paper, connection and pending ticket before retrying."}
+                        completed_result = {"status": "NEEDS_ATTENTION", "message": ACTION_FAILED}
                         if recovery_id:
                             # Keep this error with the exact claim. Removing the journal after
                             # a verified receipt also removes this error, even across restarts.
