@@ -190,20 +190,44 @@ SELECT EXISTS (SELECT 1 FROM verified_order_ownership own
             if (orderNumber == null || orderNumber.isBlank())
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             final String reference = orderNumber.trim().toUpperCase(java.util.Locale.ROOT);
+            VerifiedOrderOwnership.Subject subject;
+            try {
+                subject = requireCustomer(request);
+            } catch (ResponseStatusException denied) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            }
+            if (!ownership.owns(subject.environment(), subject.id(), reference))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    VerifiedOrderAccess.class,
+                    "requireOwner(String,HttpServletRequest)");
+        }
+    }
+
+    /**
+     * Resolves the verified customer on an allowed secure origin. Account operations never inherit
+     * legacy guest order access.
+     *
+     * @param request customer request carrying its host-only session cookie
+     * @return the current verified subject in the configured environment
+     */
+    public VerifiedOrderOwnership.Subject requireCustomer(HttpServletRequest request) {
+        final long started =
+                MethodTiming.start(
+                        VerifiedOrderAccess.class, "requireCustomer(HttpServletRequest)");
+        try {
             String configured = settings.getProperty("gokul.environment-isolation.environment", "");
             ConsentEnvironment environment;
             try {
                 environment = ConsentEnvironment.valueOf(configured);
-            } catch (IllegalArgumentException e) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            }
-            try {
                 if (!connection.resolve(request).secure()
                         || !cors.effectiveAllowedOrigins(settings)
                                 .contains(request.getHeader(HttpHeaders.ORIGIN)))
-                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            } catch (IllegalStateException e) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            } catch (IllegalArgumentException | IllegalStateException invalidBoundary) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
             }
             String token =
                     request.getCookies() == null
@@ -213,16 +237,14 @@ SELECT EXISTS (SELECT 1 FROM verified_order_ownership own
                                     .map(jakarta.servlet.http.Cookie::getValue)
                                     .findFirst()
                                     .orElse(null);
-            boolean owns =
+            var subject =
                     sessions.subject(environment, token, Instant.now())
-                            .map(subject -> ownership.owns(environment.name(), subject, reference))
-                            .orElse(false);
-            if (!owns) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                            .orElseThrow(
+                                    () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+            return new VerifiedOrderOwnership.Subject(environment.name(), subject);
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
-                    VerifiedOrderAccess.class,
-                    "requireOwner(String,HttpServletRequest)");
+                    started, VerifiedOrderAccess.class, "requireCustomer(HttpServletRequest)");
         }
     }
 

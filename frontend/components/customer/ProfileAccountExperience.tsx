@@ -9,6 +9,7 @@ import CustomerAccountHub, {type AccountSection} from "@/components/customer/Cus
 import MobileAccountNavigation, {MobileAccountBack} from "@/components/customer/MobileAccountNavigation";
 import InstallAppBanner from "@/components/pwa/InstallAppBanner";
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
+import Link from "next/link";
 
 export default function ProfileAccountExperience({initialSection}:{initialSection?:AccountSection}={}) {
     const [session, setSession] = useState<CustomerSession | null>(null);
@@ -22,6 +23,7 @@ export default function ProfileAccountExperience({initialSection}:{initialSectio
 
     if (!enabled) return <div className="customer-profile mx-auto max-w-xl"><MobileAccountBack /><p className="text-xs font-semibold uppercase tracking-wide text-[#c88a20]"><T text="Your account" /></p>
         <h1 className="mt-1 text-2xl font-bold"><T text="Profile" /></h1><InstallAppBanner /><CustomerIdentityPanel />
+        {features.customerSupport && <SupportLink />}
         <section className="mt-6 rounded-3xl border border-[#e8d7c9] bg-white p-5 shadow-sm sm:p-6" aria-label="Rewards">
             <h2 className="text-xl font-semibold text-[#241715]"><T text="Rewards" /></h2><p className="mt-2 text-sm leading-6 text-[#756763]"><T text="Earned points are not available yet. A balance will appear here when the rewards programme is launched." /></p></section><MobileAccountNavigation /></div>;
 
@@ -37,6 +39,13 @@ export default function ProfileAccountExperience({initialSection}:{initialSectio
             <CustomerIdentityPanel key={session?.authenticated ? "signed-in" : "guest"} onSessionChange={setSession} />
         </section>
         <MobileAccountNavigation />
+        {features.customerSupport && !initialSection && <SupportLink />}
         {!session?.authenticated && <div className="mt-8 max-w-3xl"><InstallAppBanner /></div>}
     </div>;
+}
+
+function SupportLink() {
+    return <Link href="/profile/support" className="mt-4 flex min-h-12 items-center justify-between rounded-xl border bg-white px-4 font-semibold text-[#7a1625]">
+        <T text="Support" /><span className="text-sm"><T text="My issues" /></span>
+    </Link>;
 }

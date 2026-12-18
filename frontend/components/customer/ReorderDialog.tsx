@@ -22,7 +22,7 @@ import type {Branch} from "@/types/branch";
 import type {StorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 
 const unfinished=()=>!!getPendingOrderSnapshot()||!!sessionStorage.getItem("gokul-mobile-order-attempt");
-export default function ReorderDialog({order,phone,features,compact,onClose}:{order:CustomerOrderSummaryResponse;phone?:string;features:StorefrontFeatures;compact:boolean;onClose:()=>void}){
+export default function ReorderDialog({order,phone,features,compact,onClose}:{order:Pick<CustomerOrderSummaryResponse,"orderNumber"|"branchId">;phone?:string;features:StorefrontFeatures;compact:boolean;onClose:()=>void}){
  const router=useRouter(),dialog=useRef<HTMLDialogElement>(null),lifetime=useRef(new AbortController());
  const [snapshot]=useState(()=>({cart:getCartSnapshot(),branch:getStoredBranchSnapshot(),pickup:getPickupSlotSnapshot()}));
  const [branch,setBranch]=useState<Branch|null>(null),[items,setItems]=useState<CartItem[]>([]),[missing,setMissing]=useState<string[]>([]);

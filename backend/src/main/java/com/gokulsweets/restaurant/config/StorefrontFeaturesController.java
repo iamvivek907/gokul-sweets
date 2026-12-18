@@ -97,7 +97,8 @@ public class StorefrontFeaturesController {
                     properties.isBilingualStorefront(),
                     properties.isAdminPreparationBoard(),
                     properties.getFutureOrderingDays(),
-                    LocalDate.now(inventoryClock));
+                    LocalDate.now(inventoryClock),
+                    properties.isCustomerSupport() && properties.isCustomerOtpIdentity());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, StorefrontFeaturesController.class, "features()");
@@ -145,6 +146,7 @@ public class StorefrontFeaturesController {
      * @param adminPreparationBoard the admin preparation board
      * @param futureOrderingDays the future ordering days
      * @param today the today
+     * @param customerSupport whether verified customer cases are available
      */
     public record Features(
             boolean smartAvailability,
@@ -184,5 +186,6 @@ public class StorefrontFeaturesController {
             boolean bilingualStorefront,
             boolean adminPreparationBoard,
             int futureOrderingDays,
-            LocalDate today) {}
+            LocalDate today,
+            boolean customerSupport) {}
 }

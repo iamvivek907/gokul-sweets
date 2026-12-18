@@ -11,9 +11,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Map;
 
 /** Immutable quote assumptions and current refund-adjusted contribution for finance review. */
@@ -26,6 +28,108 @@ public class AdminDeliveryEconomicsController {
     private final JdbcTemplate jdbc;
 
     private final com.gokulsweets.restaurant.security.StaffAuthorizationService authorization;
+
+    /**
+     * Measures an authorized branch's delivery promises and completed rider work for an IST day.
+     * Uses custody events as the evidence for elapsed time and keeps estimated payouts separate
+     * from confirmed journey costs. An absent observation yields a null rate.
+     *
+     * @param branchId the authorized branch to report
+     * @param date the business date in Asia/Kolkata
+     * @return branch totals and rider measures without customer data
+     */
+    @GetMapping("/api/admin/delivery-economics/daily")
+    @PreAuthorize("hasAuthority('REPORT_VIEW')")
+    public ResponseEntity<Map<String, Object>> daily(
+            @RequestParam long branchId, @RequestParam LocalDate date) {
+        long started =
+                MethodTiming.start(AdminDeliveryEconomicsController.class, "daily(long,LocalDate)");
+        try {
+            if (!flags.isDeliveryEconomics()) return ResponseEntity.notFound().build();
+            authorization.requireBranchAccess(branchId);
+            var branch =
+                    jdbc.queryForMap(
+                            """
+WITH promised AS (
+    SELECT o.id, o.order_status, s.contribution, s.journey_cost, a.actual_journey_cost,
+           d.recorded_at, p.state AS partner_state,
+           ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata') AS due_at,
+           COALESCE((SELECT SUM(COALESCE(refund_amount,amount)) FROM payments
+                     WHERE order_id=o.id AND payment_status='REFUNDED'),0) AS refunded
+    FROM orders o
+    JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+    LEFT JOIN delivery_economics_snapshots s ON s.order_id=o.id
+    LEFT JOIN delivery_pilot_assignments a ON a.order_id=o.id
+    LEFT JOIN delivery_custody_events d ON d.order_id=o.id AND d.state='DELIVERED'
+    LEFT JOIN delivery_partner_fallback p ON p.order_id=o.id
+    WHERE o.branch_id=? AND w.service_date=? AND o.fulfillment_type='DELIVERY'
+      AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY',
+                             'OUT_FOR_DELIVERY','DELIVERED')
+)
+SELECT count(*) AS "orders",
+       count(contribution) AS "ordersWithCostSnapshot",
+       count(*) FILTER (WHERE order_status<>'DELIVERED' AND due_at<clock_timestamp()
+                         OR recorded_at>due_at) AS "missedPromises",
+       count(*) FILTER (WHERE order_status='DELIVERED' AND recorded_at IS NULL)
+           AS "deliveredWithoutTimestamp",
+       count(*) FILTER (WHERE partner_state='DELIVERED') AS "partnerDeliveries",
+       round(avg(contribution + journey_cost - COALESCE(actual_journey_cost,journey_cost)
+                 - refunded),2) AS "contributionPerOrder"
+FROM promised
+""",
+                            branchId,
+                            date);
+            var riders =
+                    jdbc.queryForList(
+                            """
+WITH observed AS (
+    SELECT t.id, r.id AS rider_id, r.display_name,
+           count(*) AS jobs, t.estimated_payout, t.distance_metres,
+           extract(epoch FROM (max(dropoff.recorded_at)-min(pickup.recorded_at))) AS actual_seconds,
+           extract(epoch FROM (max(s.eta)-t.depart_at)) AS estimated_seconds
+    FROM delivery_trips t
+    JOIN delivery_pilot_riders r ON r.id=t.rider_id AND r.branch_id=t.branch_id
+    JOIN delivery_trip_stops s ON s.trip_id=t.id
+    JOIN delivery_custody_events pickup
+      ON pickup.order_id=s.order_id AND pickup.state='DISPATCHED' AND pickup.trip_id=t.id
+    JOIN delivery_custody_events dropoff
+      ON dropoff.order_id=s.order_id AND dropoff.state='DELIVERED' AND dropoff.trip_id=t.id
+    WHERE t.branch_id=? AND t.state='COMPLETED'
+    GROUP BY t.id,r.id,r.display_name
+    HAVING (max(dropoff.recorded_at) AT TIME ZONE 'Asia/Kolkata')::date=?
+)
+SELECT rider_id AS "riderId", display_name AS "riderName", sum(jobs) AS "jobs",
+       round(avg(actual_seconds)/60,1) AS "averageActualMinutes",
+       round(avg(estimated_seconds)/60,1) AS "averageEstimatedMinutes",
+       round(3600*sum(jobs)/nullif(sum(actual_seconds),0),2) AS "jobsPerActiveHour",
+       round(3600*sum(estimated_payout-distance_metres*?::numeric/1000)
+             /nullif(sum(actual_seconds),0),2) AS "estimatedNetPerActiveHour"
+FROM observed GROUP BY rider_id,display_name ORDER BY display_name,rider_id
+""",
+                            branchId,
+                            date,
+                            riderVehicleCostPerKm.max(BigDecimal.ZERO));
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(
+                            Map.of(
+                                    "date",
+                                    date,
+                                    "branch",
+                                    branch,
+                                    "riders",
+                                    riders,
+                                    "estimatedVehicleCostPerKm",
+                                    riderVehicleCostPerKm.max(BigDecimal.ZERO)));
+        } finally {
+            MethodTiming.finish(
+                    started, AdminDeliveryEconomicsController.class, "daily(long,LocalDate)");
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Value(
+            "${gokul.delivery.economics.rider-vehicle-cost-per-km:3}")
+    private BigDecimal riderVehicleCostPerKm = BigDecimal.valueOf(3);
 
     /**
      * Handles {@code GET /api/admin/orders/{orderId}/delivery-economics} for admin delivery

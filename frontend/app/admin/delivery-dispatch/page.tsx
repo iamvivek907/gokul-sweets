@@ -1,5 +1,6 @@
 "use client";
 import DeliveryOperationsPanel from "@/components/admin/DeliveryOperationsPanel";
+import DeliveryEconomicsPanel from "@/components/admin/DeliveryEconomicsPanel";
 import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
 import {T} from "@/lib/language";
@@ -80,6 +81,8 @@ export default function DeliveryDispatchPage() {
         {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
+        {activeBranch && authorization && hasPermission("REPORT_VIEW") && <DeliveryEconomicsPanel
+            key={`economics:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} />}
         <section className="space-y-3" aria-label="Delivery orders">
             <h2 className="text-xl font-bold">Delivery orders</h2>
             <div className="flex flex-wrap gap-3">
