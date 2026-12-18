@@ -17,7 +17,7 @@ def metadata(build=1000001, commit="a" * 40, signer="c" * 64):
 
 
 def release(m, draft=False):
-    return {"tag_name": f"gokul-android-dev-{m['build']}-{m['commit']}", "draft": draft, "prerelease": True,
+    return {"id": 17, "tag_name": f"gokul-android-dev-{m['build']}-{m['commit']}", "draft": draft, "prerelease": True,
             "body": json.dumps(m), "assets": [{"name": publisher.names(role), "size": m["apps"][role]["bytes"], "state": "uploaded", "digest": "sha256:" + m["apps"][role]["sha256"]} for role in publisher.ROLES]}
 
 
@@ -90,39 +90,75 @@ class PublisherTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher.read_release(r)
 
-    def test_publish_last_and_retry_no_mutation(self):
+    def publish(self, current=None, *, partial_upload=False):
         m = metadata()
-        current = []
         calls = []
-        def fake_gh(*args):
-            calls.append(args)
-            if args[:2] == ("release", "create"):
-                current.append(release(m, True)); current[0]["assets"] = []
-            if args[:2] == ("release", "upload"):
-                current[0]["assets"] = release(m, True)["assets"]
-            if args[:2] == ("release", "edit"):
-                current[0]["draft"] = False
-        with tempfile.TemporaryDirectory() as tmp, patch.object(publisher, "inspect_apks", return_value=m), patch.object(publisher, "releases", side_effect=lambda: current), patch.object(publisher, "gh", side_effect=fake_gh), patch.object(publisher.sys, "argv", ["publisher", tmp]), patch.dict(publisher.os.environ, {"GITHUB_REPOSITORY": publisher.REPO, "GITHUB_REF": "refs/heads/dev", "GITHUB_EVENT_NAME":"push", "GITHUB_SHA": m["commit"], "ANDROID_HOME": tmp}):
-            publisher.main()
-            self.assertEqual([c[1] for c in calls], ["create", "upload", "edit"])
-            publisher.main()
-            self.assertEqual(len(calls), 3)
+        endpoint = f"repos/{publisher.REPO}/releases"
+
+        def fake_run(*args):
+            nonlocal current
+            self.assertEqual(args[:2], ("gh", "api"))
+            path = args[2]
+            if path == endpoint and args[3:] and "--method" in args:
+                calls.append("create")
+                current = release(m, True)
+                current["assets"] = []
+            elif path.startswith(f"https://uploads.github.com/{endpoint}/17/assets?name="):
+                filename = path.split("=", 1)[1]
+                self.assertEqual(args[-1], f"{tmp}/{filename}")
+                calls.append(filename)
+                if not partial_upload or filename == publisher.names("staff"):
+                    current["assets"].extend(a for a in release(m)["assets"] if a["name"] == filename)
+            elif path == f"{endpoint}/17":
+                if "--method" in args:
+                    calls.append("publish")
+                    current["draft"] = False
+            else:
+                self.fail(f"Unexpected API call: {args}")
+            return json.dumps(current)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(publisher, "inspect_apks", return_value=m),
+            # Deliberately never rediscover the new draft from a list during publication.
+            patch.object(publisher, "releases", return_value=[current] if current else []) as history,
+            patch.object(publisher, "run", side_effect=fake_run),
+            patch.object(publisher.sys, "argv", ["publisher", tmp]),
+            patch.dict(publisher.os.environ, {"GITHUB_REPOSITORY": publisher.REPO,
+                "GITHUB_REF": "refs/heads/dev", "GITHUB_EVENT_NAME": "push",
+                "GITHUB_SHA": m["commit"], "ANDROID_HOME": tmp}),
+        ):
+            if partial_upload:
+                with self.assertRaises(ValueError):
+                    publisher.main()
+                self.assertTrue(current["draft"])
+            else:
+                publisher.main()
+            history.assert_called_once()
+        return current, calls
+
+    def test_publish_uses_create_response_id_even_when_listing_lags(self):
+        published, calls = self.publish()
+        self.assertEqual(calls, ["create", "app-staff-dev.apk", "app-rider-dev.apk", "publish"])
+        self.assertFalse(published["draft"])
+        _, retry_calls = self.publish(published)
+        self.assertEqual(retry_calls, [])
+
+    def test_resume_draft_uploads_only_missing_asset(self):
+        draft = release(metadata(), True)
+        draft["assets"] = draft["assets"][:1]
+        _, calls = self.publish(draft)
+        self.assertEqual(calls, ["app-rider-dev.apk", "publish"])
 
     def test_partial_upload_never_publishes(self):
-        m = metadata()
-        current = []
-        calls = []
-        def fake_gh(*args):
-            calls.append(args[1])
-            if args[1] == "create":
-                current.append(release(m, True)); current[0]["assets"] = []
-            elif args[1] == "upload":
-                current[0]["assets"] = release(m, True)["assets"][:1]
-        with tempfile.TemporaryDirectory() as tmp, patch.object(publisher, "inspect_apks", return_value=m), patch.object(publisher, "releases", side_effect=lambda: current), patch.object(publisher, "gh", side_effect=fake_gh), patch.object(publisher.sys, "argv", ["publisher", tmp]), patch.dict(publisher.os.environ, {"GITHUB_REPOSITORY": publisher.REPO, "GITHUB_REF": "refs/heads/dev", "GITHUB_EVENT_NAME":"push", "GITHUB_SHA": m["commit"], "ANDROID_HOME": tmp}):
-            with self.assertRaises(ValueError):
-                publisher.main()
-            self.assertEqual(calls, ["create", "upload"])
-            self.assertTrue(current[0]["draft"])
+        _, calls = self.publish(partial_upload=True)
+        self.assertEqual(calls, ["create", "app-staff-dev.apk", "app-rider-dev.apk"])
+
+    def test_unexpected_release_id_fails_with_a_diagnostic(self):
+        response = release(metadata(), True)
+        with patch.object(publisher, "run", return_value=json.dumps(response)):
+            with self.assertRaisesRegex(ValueError, "unexpected release"):
+                publisher.release_by_id(99, response["tag_name"])
 
 
 if __name__ == "__main__":
