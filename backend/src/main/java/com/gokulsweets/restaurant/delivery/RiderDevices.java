@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.ApprovedDeviceLogin;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 
@@ -50,7 +51,7 @@ public class RiderDevices {
             long riderId, String name, boolean active, String presence, List<String> zones) {}
 
     /** Approved token returned to the branch supervisor once. */
-    public record Enrollment(String token) {}
+    public record Enrollment(String token, String username) {}
 
     /** Validated identity used to scope all rider operations. */
     private record Identity(
@@ -83,16 +84,56 @@ CASE WHEN NOT r.active THEN 'SUSPENDED'
             String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
             jdbc.update(
                     """
-INSERT INTO rider_devices(rider_id,token_hash,expires_at) VALUES (?,?,clock_timestamp()+interval '14 days')
-ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,
+INSERT INTO rider_devices(rider_id,token_hash,approval_hash,expires_at) VALUES (?,?,?,clock_timestamp()+interval '14 days')
+ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash=excluded.approval_hash,
 expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
 """,
                     rider,
+                    hash(token),
                     hash(token));
             jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
-            return new Enrollment(token);
+            return new Enrollment(token, "rider-" + rider);
         } finally {
             MethodTiming.finish(started, RiderDevices.class, "enroll(long,long)");
+        }
+    }
+
+    /**
+     * Authenticates one roster member using the username and password of a live branch approval.
+     */
+    @Transactional
+    public ApprovedDeviceLogin.Session login(ApprovedDeviceLogin input) {
+        final long started = MethodTiming.start(RiderDevices.class, "login(ApprovedDeviceLogin)");
+        try {
+            requireEnabled();
+            String token = input.sessionToken("rider");
+            // Match the roster-before-device lock order used by enrollment and revocation.
+            var riders =
+                    jdbc.queryForList(
+                            """
+SELECT r.id FROM delivery_pilot_riders r JOIN branches b ON b.id=r.branch_id
+JOIN rider_devices d ON d.rider_id=r.id
+WHERE d.approval_hash=? AND ('rider-' || r.id)=? AND r.active AND b.active FOR UPDATE OF r
+""",
+                            Long.class,
+                            hash(input.password()),
+                            input.username().trim());
+            if (riders.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            int changed =
+                    jdbc.update(
+                            """
+UPDATE rider_devices SET token_hash=? WHERE rider_id=? AND approval_hash=?
+  AND (token_hash=approval_hash OR token_hash=?)
+  AND NOT revoked AND expires_at>clock_timestamp()
+""",
+                            hash(token),
+                            riders.getFirst(),
+                            hash(input.password()),
+                            hash(token));
+            if (changed != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return new ApprovedDeviceLogin.Session(token);
+        } finally {
+            MethodTiming.finish(started, RiderDevices.class, "login(ApprovedDeviceLogin)");
         }
     }
 

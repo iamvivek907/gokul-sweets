@@ -8,9 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -50,14 +48,33 @@ public final class MainActivity extends Activity {
     private static final DateTimeFormatter BUSINESS_TIME =
             DateTimeFormatter.ofPattern("d MMM, h:mm a 'IST'", Locale.ENGLISH)
                     .withZone(ZoneId.of("Asia/Kolkata"));
+    private static final String SESSION_EXPIRED =
+            "Your device session expired or lost access. Ask your supervisor to approve it again.";
     private static final String CREDENTIAL_PROMPT =
-            "Enter a credential issued from the staff portal.";
+            "Enter the username and device password shown when this phone was approved.";
     // A new read must be able to start while a cancelled connection unwinds.
     private final ExecutorService worker = Executors.newCachedThreadPool();
-    private EditText credential;
+    private EditText username;
+    private EditText password;
+    private boolean signingIn;
     private Button refresh;
     private TextView status;
     private LinearLayout rows;
+    private LinearLayout queueControls;
+    private Button queueViewToggle;
+    private boolean showHandled;
+    private LinearLayout pageControls;
+    private EditText orderSearch;
+    private Button previousPage;
+    private Button nextPage;
+    private TextView pageSummary;
+    private int queuePage;
+    private final java.util.Map<Integer, String> queueCursors = new java.util.HashMap<>();
+    private String activeSearch = "";
+        private LinearLayout settings;
+    private Button settingsButton;
+    private Button installLink;
+    private boolean settingsOpen;
     private QueueRequest activeRequest;
     private DeviceCredential vault;
     private final Handler timer = new Handler(Looper.getMainLooper());
@@ -71,10 +88,7 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (!foreground) return;
-                    if (!deciding
-                            && activeRequest == null
-                            && !vault.read().isEmpty()
-                            && credential.getText().toString().trim().equals(vault.read()))
+                    if (!deciding && activeRequest == null && !vault.read().isEmpty())
                         loadQueue();
                     timer.postDelayed(this, 12_000);
                 }
@@ -112,20 +126,95 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         content.addView(title);
 
-        credential = new EditText(this);
-        credential.setHint("Staff device credential");
-        credential.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        credential.setSingleLine(true);
-        credential.setSaveEnabled(false);
-        credential.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        content.addView(credential);
+        username = new EditText(this);
+        username.setHint("Username");
+        username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSingleLine(true);
+        content.addView(username);
+        password = new EditText(this);
+        password.setHint("Device password");
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        content.addView(password);
+
 
         refresh = new Button(this);
-        refresh.setText("Load branch queue");
-        refresh.setOnClickListener(view -> loadQueue());
+        refresh.setOnClickListener(view -> {
+            if (vault.read().isEmpty()) signIn();
+            else openQueuePage(0, activeSearch);
+        });
         content.addView(refresh);
+        status = new TextView(this);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setText(CREDENTIAL_PROMPT);
+        content.addView(status);
+        queueControls = new LinearLayout(this);
+        queueControls.setOrientation(LinearLayout.VERTICAL);
+        content.addView(queueControls);
+        orderSearch = new EditText(this);
+        orderSearch.setHint("Find order number");
+        orderSearch.setSingleLine(true);
+        orderSearch.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(40)});
+        orderSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        orderSearch.setOnEditorActionListener(
+                (view, action, event) -> {
+                    if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+                        return false;
+                    openQueuePage(0, orderSearch.getText().toString());
+                    return true;
+                });
+        queueViewToggle = action(queueControls, "View handled orders", () -> {
+            if (deciding || vault.read().isEmpty()) return;
+            showHandled = !showHandled;
+            queueViewToggle.setText(showHandled ? "View orders needing a reply" : "View handled orders");
+            openQueuePage(0, activeSearch);
+        });
+        queueControls.addView(orderSearch);
         action(
-                content,
+                queueControls,
+                "Search orders",
+                () -> openQueuePage(0, orderSearch.getText().toString()));
+        action(
+                queueControls,
+                "Clear search",
+                () -> {
+                    orderSearch.setText("");
+                    openQueuePage(0, "");
+                });
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        content.addView(rows);
+        pageControls = new LinearLayout(this);
+        pageControls.setOrientation(LinearLayout.VERTICAL);
+        pageControls.setVisibility(View.GONE);
+        content.addView(pageControls);
+        pageSummary = new TextView(this);
+        pageControls.addView(pageSummary);
+        previousPage =
+                action(
+                        pageControls,
+                        "Previous orders",
+                        () -> openQueuePage(queuePage - 1, activeSearch));
+        nextPage =
+                action(
+                        pageControls,
+                        "Next orders",
+                        () -> openQueuePage(queuePage + 1, activeSearch));
+        settingsButton = new Button(this);
+        settingsButton.setOnClickListener(
+                view -> {
+                    settingsOpen = !settingsOpen;
+                    renderAccess();
+                });
+        content.addView(settingsButton);
+        settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        content.addView(settings);
+        action(
+                settings,
                 "Enable staff alerts",
                 () -> {
                     if (android.os.Build.VERSION.SDK_INT >= 33
@@ -137,73 +226,125 @@ public final class MainActivity extends Activity {
                         registerPush(true);
                     }
                 });
-        action(content, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
+        action(settings, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
         action(
-                content,
+                settings,
                 "Check alert health",
                 () -> pushAction("push", "GET", "Alert registration"));
-        action(content, "App installation & updates", () -> startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://dev.gokulsweets.in/downloads/apps"))));
-        action(content, "Sign out", this::signOut);
-        status = new TextView(this);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText(CREDENTIAL_PROMPT);
-        content.addView(status);
-        rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        content.addView(rows);
+        installLink = action(content, "App installation & updates", this::openCatalogue);
+        action(settings, "App installation & updates", this::openCatalogue);
+        action(
+                settings,
+                "Sign out",
+                () ->
+                        new AlertDialog.Builder(this)
+                                .setTitle("Sign out of this device?")
+                                .setMessage("A supervisor must approve this device again.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Sign out", (dialog, which) -> signOut())
+                                .show());
 
-        credential.addTextChangedListener(
-                new TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
 
-                    @Override
-                    public void onTextChanged(
-                            CharSequence text, int start, int before, int count) {}
-
-                    @Override
-                    public void afterTextChanged(Editable text) {
-                        resetQueue();
-                        attempts.clear();
-                        if (!text.toString().trim().equals(vault.read())) {
-                            String previous = vault.read();
-                            vault.clear();
-                            getSystemService(NotificationManager.class).cancelAll();
-                            if (!previous.isEmpty())
-                                worker.execute(
-                                        () -> {
-                                            try {
-                                                PrivateApi.request(
-                                                        "staff/session",
-                                                        "DELETE",
-                                                        previous,
-                                                        null,
-                                                        null);
-                                            } catch (Exception ignored) {
-                                                /* Portal revocation remains available. */
-                                            }
-                                        });
-                        }
-                    }
-                });
 
         scroll.addView(content);
         setContentView(scroll);
-        credential.setText(vault.read());
+        renderAccess();
+    }
+
+    private void openCatalogue() {
+        startActivity(
+                new android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        Uri.parse(in.gokulsweets.mobile.core.BuildConfig.APP_CATALOGUE)));
+    }
+
+    private void signIn() {
+        if (signingIn || !foreground) return;
+        String name = username.getText().toString().trim();
+        String secret = password.getText().toString().trim();
+        if (name.isEmpty() || secret.isEmpty()) {
+            status.setText("Enter your username and device password.");
+            return;
+        }
+        signingIn = true;
+        refresh.setEnabled(false);
+        status.setText("Signing in…");
+        worker.execute(() -> {
+            String session = "";
+            String feedback = "Could not sign in. Check your connection and retry.";
+            try {
+                session = PrivateApi.signIn("staff", name, secret, vault.installationId());
+            } catch (PrivateApi.Rejected rejected) {
+                if (rejected.status == 401) {
+                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
+                }
+            } catch (Exception ignored) {
+                // Credentials and session responses stay out of logs.
+            }
+            String token = session;
+            String message = feedback;
+            runOnUiThread(() -> {
+                signingIn = false;
+                refresh.setEnabled(true);
+                if (isDestroyed() || !foreground) return;
+                if (token.isEmpty()) {
+                    status.setText(message);
+                    return;
+                }
+                vault.save(token);
+                password.setText("");
+                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                renderAccess();
+                registerPush(false);
+                loadQueue();
+            });
+        });
+    }
+
+    private void renderAccess() {
+        boolean signedIn = !vault.read().isEmpty();
+        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
+        if (!signedIn) pageControls.setVisibility(View.GONE);
+        installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        refresh.setText(signedIn ? "Refresh queue" : "Sign in");
+        settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
+        settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
+    }
+
+    private void openQueuePage(int page, String search) {
+        if (deciding || vault.read().isEmpty()) return;
+        cancelRequest();
+        queuePage = Math.max(0, page);
+        if (queuePage == 0) queueCursors.clear();
+        activeSearch = search.trim();
+        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
+        rows.removeAllViews();
+        pageControls.setVisibility(View.GONE);
+        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(orderSearch.getWindowToken(), 0);
+        loadQueue();
     }
 
     private void loadQueue() {
         if (deciding || activeRequest != null) return;
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (!token.matches("[A-Za-z0-9_-]{43}")) {
             status.setText("Enter a valid staff device credential.");
             return;
         }
+        int requestedPage = queuePage;
+        String revision = queueCursors.getOrDefault(requestedPage, "");
+        String search = activeSearch;
+        String scope = search.isEmpty() ? (showHandled ? "handled" : "pending") : "all";
         QueueRequest request = new QueueRequest();
         activeRequest = request;
         refresh.setEnabled(false);
-        status.setText("Checking your assigned branch…");
+        if (rows.getChildCount() == 0) status.setText("Checking your assigned branch…");
         request.setTask(
                 worker.submit(
                         () -> {
@@ -211,7 +352,8 @@ public final class MainActivity extends Activity {
                             String failure =
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
-                                result = fetchQueue(token, request);
+                                result =
+                                        fetchQueue(token, requestedPage, search, revision, scope, request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -222,23 +364,30 @@ public final class MainActivity extends Activity {
                                             > 300_000) {
                                 lastCompatibilityCheck = System.currentTimeMillis();
                                 try {
-                                    updateAvailable = in.gokulsweets.mobile.core.AndroidUpdates.updateAvailable(BuildConfig.VERSION_CODE);
+                                    updateAvailable =
+                                            in.gokulsweets.mobile.core.AndroidUpdates
+                                                    .updateAvailable(BuildConfig.VERSION_CODE);
                                 } catch (Exception ignored) {
                                     /* The queue remains available during an update check. */
                                 }
                             }
-                            JSONObject queue = result;
                             org.json.JSONArray tripRows = null;
-                            if (queue != null) {
+                            if (result != null) {
                                 try {
                                     tripRows =
                                             PrivateApi.request(
                                                             "staff/trips", "GET", token, null, null)
                                                     .optJSONArray("trips");
+                                } catch (PrivateApi.Rejected rejected) {
+                                    if (rejected.status == 401) {
+                                        result = null;
+                                        failure = SESSION_EXPIRED;
+                                    }
                                 } catch (Exception ignored) {
                                     /* Compatibility with older API. */
                                 }
                             }
+                            JSONObject queue = result;
                             final org.json.JSONArray pickupTrips = tripRows;
                             String message = failure;
                             runOnUiThread(
@@ -248,18 +397,14 @@ public final class MainActivity extends Activity {
                                         refresh.setEnabled(true);
                                         if (queue == null) {
                                             rows.removeAllViews();
-                                            if (message.contains("expired or lost")) {
-                                                vault.clear();
-                                                credential.setText("");
-                                                getSystemService(NotificationManager.class)
-                                                        .cancelAll();
-                                            }
+                                            if (SESSION_EXPIRED.equals(message)) expireSession();
                                             status.setText(message);
                                             return;
                                         }
                                         boolean signedIn = token.equals(vault.read());
                                         if (!signedIn) {
                                             vault.save(token);
+                                            renderAccess();
                                             registerPush(false);
                                         }
                                         showQueue(queue);
@@ -271,12 +416,18 @@ public final class MainActivity extends Activity {
                         }));
     }
 
-    private JSONObject fetchQueue(String token, QueueRequest request)
+    private JSONObject fetchQueue(
+            String token, int page, String search, String revision, String scope, QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
                         in.gokulsweets.mobile.core.BuildConfig.API_ORIGIN
-                                + "/api/mobile/v1/staff/order-acceptance");
+                                + "/api/mobile/v1/staff/order-acceptance?page="
+                                + page
+                                + "&query="
+                                + Uri.encode(search)
+                                + "&revision="
+                                + Uri.encode(revision) + "&scope=" + scope);
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -289,8 +440,7 @@ public final class MainActivity extends Activity {
             request.checkActive();
             int code = connection.getResponseCode();
             if (code == 401 || code == 403) {
-                throw new QueueUnavailable(
-                        "Your device session has expired or lost access. Get a new credential.");
+                throw new QueueUnavailable(SESSION_EXPIRED);
             }
             if (code == 404) throw new QueueUnavailable("The native queue is unavailable in DEV.");
             if (code != 200) throw new IOException("Queue unavailable");
@@ -314,10 +464,24 @@ public final class MainActivity extends Activity {
         try {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
+            queuePage = queue.optInt("page", 0);
+            String nextCursor = queue.isNull("revision") ? "" : queue.optString("revision", "");
+            if (nextCursor.isEmpty()) queueCursors.remove(queuePage + 1);
+            else queueCursors.put(queuePage + 1, nextCursor);
+            long total = queue.optLong("total", items.length());
             status.setText(
                     items.length() == 0
-                            ? "No paid orders in the queue for branch " + branch + "."
-                            : "Branch " + branch + " · " + items.length() + " orders");
+                            ? (activeSearch.isEmpty()
+                                    ? (showHandled ? "No handled orders." : "No orders need a reply.")
+                                    : "No orders match that number.")
+                            : "Branch " + branch + " · " + total + " orders");
+            if (queue.optBoolean("restarted"))
+                status.append("\nOrders changed. Back to the first page.");
+            pageSummary.setText("Page " + (queuePage + 1) + " · " + total + " orders");
+            pageControls.setVisibility(
+                    queuePage > 0 || !nextCursor.isEmpty() ? View.VISIBLE : View.GONE);
+            previousPage.setEnabled(queuePage > 0);
+            nextPage.setEnabled(!nextCursor.isEmpty());
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
                 String order = item.getString("orderNumber");
@@ -326,21 +490,47 @@ public final class MainActivity extends Activity {
                         OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
                 String handler =
                         item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
+                var card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                int padding = Math.round(14 * getResources().getDisplayMetrics().density);
+                card.setPadding(padding, padding, padding, padding);
+                LinearLayout.LayoutParams position =
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                position.setMargins(0, padding, 0, 0);
+                var background = new android.graphics.drawable.GradientDrawable();
+                background.setColor(0xfffff8ef);
+                background.setCornerRadius(padding);
+                card.setBackground(background);
+                rows.addView(card, position);
+                TextView heading = new TextView(this);
+                heading.setText(order);
+                heading.setTextColor(0xff2a191f);
+                heading.setTextSize(22);
+                heading.setTypeface(null, android.graphics.Typeface.BOLD);
+                if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+                card.addView(heading);
                 TextView row = new TextView(this);
                 row.setTextSize(16);
-                row.setPadding(0, 20, 0, 12);
-                row.setText(order + " · " + state + "\nResponse deadline " + deadline + handler);
-                rows.addView(row);
+                row.setTextColor(0xff4c3940);
+                row.setText(
+                        ("PENDING".equals(state) ? "Needs a reply\nReply by " + deadline : state)
+                                + handler);
+                card.addView(row);
                 if ("PENDING".equals(state)) {
                     var previous = attempts.get(order);
                     if (previous != null) {
                         action(
-                                rows,
+                                card,
                                 "Check or retry " + order,
                                 () -> submit(order, previous.action(), previous.reason()));
                     } else {
-                        action(rows, "Accept " + order, () -> submit(order, "ACCEPT", ""));
-                        action(rows, "Decline " + order, () -> confirmDecline(order));
+                        Button accept =
+                                action(card, "Accept order", () -> submit(order, "ACCEPT", ""));
+                        accept.setContentDescription("Accept order " + order);
+                        Button decline = action(card, "Decline order", () -> confirmDecline(order));
+                        decline.setContentDescription("Decline order " + order);
                     }
                 } else {
                     attempts.remove(order);
@@ -392,6 +582,7 @@ public final class MainActivity extends Activity {
         cancelRequest();
         refresh.setEnabled(true);
         rows.removeAllViews();
+        pageControls.setVisibility(View.GONE);
         status.setText(CREDENTIAL_PROMPT);
     }
 
@@ -404,7 +595,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (credential == null) return;
+        if (password == null) return;
         resetQueue();
         foreground = false;
         timer.removeCallbacks(poll);
@@ -418,11 +609,13 @@ public final class MainActivity extends Activity {
         if (!vault.read().isEmpty()) registerPush(false);
     }
 
-    private void action(LinearLayout parent, String label, Runnable callback) {
+    private Button action(LinearLayout parent, String label, Runnable callback) {
         Button button = new Button(this);
         button.setText(label);
+        button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
         parent.addView(button);
+        return button;
     }
 
     private void confirmDecline(String order) {
@@ -445,7 +638,7 @@ public final class MainActivity extends Activity {
     }
 
     private void submit(String order, String action, String reason) {
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (deciding || !token.matches("[A-Za-z0-9_-]{43}")) return;
         DecisionAttempt attempt =
                 attempts.computeIfAbsent(
@@ -461,6 +654,7 @@ public final class MainActivity extends Activity {
                     String result = null;
                     String error = "Response uncertain. Refresh and retry the same decision.";
                     boolean definitiveFailure = false;
+                    boolean expired = false;
                     try {
                         JSONObject body =
                                 new JSONObject()
@@ -476,11 +670,19 @@ public final class MainActivity extends Activity {
                                                     attempt.id())
                                             .getString("state");
                         } catch (PrivateApi.Rejected rejected) {
-                            if (rejected.status < 500) {
+                            if (rejected.status == 401) {
+                                expired = true;
+                            } else if (rejected.status < 500
+                                    && rejected.status != 408
+                                    && rejected.status != 429) {
                                 definitiveFailure = true;
                                 error =
                                         "Your decision was rejected. Check branch access and the"
                                                 + " current order state.";
+                            } else {
+                                result =
+                                        PrivateApi.request(path, "GET", token, null, null)
+                                                .getString("state");
                             }
                         } catch (Exception uncertain) {
                             var current =
@@ -488,9 +690,12 @@ public final class MainActivity extends Activity {
                                             .getString("state");
                             if (!"PENDING".equals(current)) result = current;
                         }
+                    } catch (PrivateApi.Rejected rejected) {
+                        expired = rejected.status == 401;
                     } catch (Exception ignored) {
                         /* Retain the attempt and its key for reconciliation. */
                     }
+                    boolean sessionExpired = expired;
                     String state = result;
                     String feedback = error;
                     boolean rejected = definitiveFailure;
@@ -499,8 +704,12 @@ public final class MainActivity extends Activity {
                                 deciding = false;
                                 if (isDestroyed()
                                         || !foreground
-                                        || !token.equals(credential.getText().toString().trim()))
+                                        || !token.equals(vault.read()))
                                     return;
+                                if (sessionExpired) {
+                                    expireSession();
+                                    return;
+                                }
                                 if (state != null && !"PENDING".equals(state) || rejected)
                                     attempts.remove(order);
                                 refresh.setEnabled(true);
@@ -519,8 +728,26 @@ public final class MainActivity extends Activity {
                 });
     }
 
+    private void expireSession() {
+        vault.clear();
+        resetQueue();
+        attempts.clear();
+        queueCursors.clear();
+        showHandled = false;
+        queueViewToggle.setText("View handled orders");
+        queuePage = 0;
+        activeSearch = "";
+        orderSearch.setText("");
+        settingsOpen = false;
+        updateAvailable = false;
+        renderAccess();
+        password.setText("");
+        getSystemService(NotificationManager.class).cancelAll();
+        status.setText(SESSION_EXPIRED);
+    }
+
     private void signOut() {
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (token.matches("[A-Za-z0-9_-]{43}"))
             worker.execute(
                     () -> {
@@ -531,7 +758,18 @@ public final class MainActivity extends Activity {
                         }
                     });
         vault.clear();
-        credential.setText("");
+        resetQueue();
+        attempts.clear();
+        settingsOpen = false;
+        orderSearch.setText("");
+        activeSearch = "";
+        showHandled = false;
+        queueViewToggle.setText("View handled orders");
+        queuePage = 0;
+        queueCursors.clear();
+        renderAccess();
+        password.setText("");
+        status.setText("Signed out on this device. If offline, ask your supervisor to revoke it.");
         getSystemService(NotificationManager.class).cancelAll();
     }
 

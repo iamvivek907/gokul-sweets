@@ -1,4 +1,5 @@
 "use client";
+import DeliveryOperationsPanel from "@/components/admin/DeliveryOperationsPanel";
 import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
 import {T} from "@/lib/language";
@@ -12,7 +13,7 @@ import {preferredAdminBranchId, rememberAdminBranchId} from "@/lib/adminBranchSe
 
 type Row = {orderId: number; orderNumber: string; windowId: number; date: string;
     start: string; end: string; orderStatus: string; riderId: number | null; state: string | null;
-    customerPhone: string; address: string};
+    customerPhone: string; address: string; tripId?: string | null; returnedNeedsPreparation?: boolean};
 type Rider = {id: number; displayName: string; active: boolean};
 
 export default function DeliveryDispatchPage() {
@@ -24,6 +25,9 @@ export default function DeliveryDispatchPage() {
     const [message, setMessage] = useState("");
     const [newRider, setNewRider] = useState("");
     const [busy, setBusy] = useState(false);
+    const [orderSearch, setOrderSearch] = useState("");
+    const [deliveryStage, setDeliveryStage] = useState("");
+    const [orderPage, setOrderPage] = useState(0);
     const activeBranch = branchId ?? (profile ? preferredAdminBranchId(profile.staffId, profile.branchIds.map(id => ({id}))) : null);
     const path = activeBranch ? `/api/admin/branches/${activeBranch}/delivery-dispatch` : "";
     const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -53,11 +57,16 @@ export default function DeliveryDispatchPage() {
         finally {setBusy(false);}
     }
     if (!hasPermission("ORDER_VIEW")) return <p>Delivery dispatch access is unavailable.</p>;
+    const term = orderSearch.trim().toLowerCase();
+    const matchingOrders = rows.filter(row => row.orderNumber.toLowerCase().includes(term)
+        && (!deliveryStage || row.orderStatus === deliveryStage));
+    const pageSize = 15;
+    const shownPage = Math.min(orderPage, Math.max(0, Math.ceil(matchingOrders.length / pageSize) - 1));
     return <main className="mx-auto max-w-6xl space-y-5 p-5">
         <h1 className="text-2xl font-bold"><T text="Delivery dispatch" /></h1>
         <p className="text-sm">Pilot rider assignments are limited to one order per rider and window. Window times are IST.</p>
         <label className="block"><T text="Branch" />{" "}<select className="ml-2 rounded border p-2" value={activeBranch ?? ""}
-            onChange={event => {const next = Number(event.target.value); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
+            onChange={event => {const next = Number(event.target.value); setRows([]); setRiders([]); setChosen({}); setOrderPage(0); setOrderSearch(""); setDeliveryStage(""); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
             {profile?.branchIds.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label>
         <button type="button" className="rounded border px-3 py-2" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button>
@@ -68,10 +77,27 @@ export default function DeliveryDispatchPage() {
         }}><input className="rounded border p-2" aria-label="New rider name" placeholder="New pilot rider"
             value={newRider} onChange={event => setNewRider(event.target.value)} />
             <button disabled={busy || !activeBranch} className="rounded border px-3 py-2">Add rider</button></form>}
+        {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
-        {!rows.length && <p>No active deliveries for this branch and the next two days.</p>}
-        <div className="grid gap-4">{rows.map(row => <section key={row.orderId} className="rounded-xl border bg-white p-4">
+        <section className="space-y-3" aria-label="Delivery orders">
+            <h2 className="text-xl font-bold">Delivery orders</h2>
+            <div className="flex flex-wrap gap-3">
+                <label className="block text-sm font-semibold">Find order number
+                    <input type="search" value={orderSearch} onChange={event=>{setOrderSearch(event.target.value);setOrderPage(0);}}
+                        className="mt-1 block min-h-11 rounded-lg border px-3" />
+                </label>
+                <label className="block text-sm font-semibold">Status
+                    <select className="mt-1 block min-h-11 rounded-lg border px-3" value={deliveryStage}
+                        onChange={event=>{setDeliveryStage(event.target.value);setOrderPage(0);}}>
+                        <option value="">All orders</option><option value="READY_FOR_DELIVERY">Ready at branch</option>
+                        <option value="OUT_FOR_DELIVERY">With rider</option><option value="DELIVERED">Delivered</option>
+                    </select>
+                </label>
+            </div>
+        </section>
+        {!matchingOrders.length && <p role="status">{rows.length ? "No orders match your search." : "No active deliveries for this branch."}</p>}
+        <div className="grid gap-4">{matchingOrders.slice(shownPage*pageSize,(shownPage+1)*pageSize).map(row => <section key={row.orderId} className="rounded-xl border bg-white p-4">
             <div className="flex flex-wrap justify-between gap-2"><strong>{row.orderNumber}</strong>
                 <span>{row.date} · {row.start.slice(0, 5)}–{row.end.slice(0, 5)} IST</span></div>
             <p>{row.orderStatus} · Rider {row.riderId ?? "unassigned"} · {row.address}</p>
@@ -102,6 +128,13 @@ export default function DeliveryDispatchPage() {
                     onClick={() => {const detail = window.prompt("Describe the delay or handoff issue");
                         if (detail?.trim()) void send(`${path}/orders/${row.orderId}/exception`,
                             {reason: "OTHER", detail: detail.trim(), customerContacted: false});}}>Record exception</button>}
+                {row.orderStatus === "READY_FOR_DELIVERY" && row.state === "ASSIGNED" && row.riderId && !row.tripId
+                    && hasPermission("ORDER_DISPATCH_DELIVERY") && <button type="button" disabled={busy}
+                        className="rounded border px-3 py-2" onClick={() => {
+                            const detail = window.prompt("Confirm this rider did not collect the order. Why are you releasing the assignment?");
+                            if (detail?.trim()) void send(`${path}/orders/${row.orderId}/exception`,
+                                {reason: "RIDER_NO_SHOW", detail: detail.trim(), customerContacted: false, expectedRider: row.riderId});
+                        }}>Rider did not collect</button>}
                 {row.orderStatus === "DELIVERED" && hasPermission("ORDER_CONFIRM_DELIVERY") && <button type="button" disabled={busy}
                     onClick={() => {const cost = window.prompt("Actual journey cost (INR)");
                         if (cost !== null && Number.isFinite(Number(cost)) && Number(cost) >= 0)
@@ -110,5 +143,10 @@ export default function DeliveryDispatchPage() {
                 <Link className="rounded border px-3 py-2" href="/admin/orders">Open orders</Link>
             </div>
         </section>)}</div>
+        {matchingOrders.length>pageSize&&<nav className="flex flex-wrap items-center gap-3" aria-label="Delivery order pages">
+            <button type="button" disabled={shownPage===0} onClick={()=>setOrderPage(shownPage-1)} className="min-h-11 rounded-lg border px-4 disabled:opacity-50">Previous</button>
+            <span className="text-sm">{shownPage*pageSize+1}–{Math.min((shownPage+1)*pageSize,matchingOrders.length)} of {matchingOrders.length}</span>
+            <button type="button" disabled={(shownPage+1)*pageSize>=matchingOrders.length} onClick={()=>setOrderPage(shownPage+1)} className="min-h-11 rounded-lg border px-4 disabled:opacity-50">Next</button>
+        </nav>}
     </main>;
 }

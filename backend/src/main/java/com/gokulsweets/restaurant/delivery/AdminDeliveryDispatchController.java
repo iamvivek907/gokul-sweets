@@ -174,7 +174,12 @@ public class AdminDeliveryDispatchController {
                         "exception(long,long,ExceptionRequest)");
         try {
             pilot.exception(
-                    branchId, orderId, input.reason(), input.detail(), input.customerContacted());
+                    branchId,
+                    orderId,
+                    input.reason(),
+                    input.detail(),
+                    input.customerContacted(),
+                    input.expectedRider());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -239,8 +244,10 @@ public class AdminDeliveryDispatchController {
      * @param reason the reason
      * @param detail the detail
      * @param customerContacted the customer contacted
+     * @param expectedRider rider reviewed for a manual no-show release
      */
-    public record ExceptionRequest(String reason, String detail, boolean customerContacted) {}
+    public record ExceptionRequest(
+            String reason, String detail, boolean customerContacted, Long expectedRider) {}
 
     /**
      * Immutable outcome request data contract.

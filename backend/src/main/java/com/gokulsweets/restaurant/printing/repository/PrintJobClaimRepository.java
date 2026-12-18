@@ -59,38 +59,39 @@ public class PrintJobClaimRepository {
                     entityManager
                             .createNativeQuery(
                                     """
-                                    SELECT pj.id
-                                    FROM print_jobs pj
-                                    WHERE pj.branch_id = :branchId
-                                      AND pj.station = :station
-                                      AND pj.attempt_count < pj.max_attempts
-                                      AND (
-                                            (
-                                                pj.status = 'QUEUED'
-                                                AND (
-                                                    pj.next_attempt_at IS NULL
-                                                    OR pj.next_attempt_at <= :now
-                                                )
-                                            )
-                                            OR
-                                            (
-                                                pj.status = 'FAILED'
-                                                AND pj.next_attempt_at IS NOT NULL
-                                                AND pj.next_attempt_at <= :now
-                                            )
-                                            OR
-                                            (
-                                                pj.status = 'CLAIMED'
-                                                AND pj.claim_expires_at IS NOT NULL
-                                                AND pj.claim_expires_at <= :now
-                                            )
-                                          )
-                                    ORDER BY
-                                        pj.queued_at ASC,
-                                        pj.id ASC
-                                    FOR UPDATE SKIP LOCKED
-                                    LIMIT 1
-                                    """)
+SELECT pj.id
+FROM print_jobs pj
+WHERE pj.branch_id = :branchId
+  AND pj.station = :station
+  AND pj.attempt_count < pj.max_attempts
+  AND NOT EXISTS (SELECT 1 FROM obsolete_preparation_print_jobs obsolete WHERE obsolete.id=pj.id)
+  AND (
+        (
+            pj.status = 'QUEUED'
+            AND (
+                pj.next_attempt_at IS NULL
+                OR pj.next_attempt_at <= :now
+            )
+        )
+        OR
+        (
+            pj.status = 'FAILED'
+            AND pj.next_attempt_at IS NOT NULL
+            AND pj.next_attempt_at <= :now
+        )
+        OR
+        (
+            pj.status = 'CLAIMED'
+            AND pj.claim_expires_at IS NOT NULL
+            AND pj.claim_expires_at <= :now
+        )
+      )
+ORDER BY
+    pj.queued_at ASC,
+    pj.id ASC
+FOR UPDATE SKIP LOCKED
+LIMIT 1
+""")
                             .setParameter("branchId", branchId)
                             .setParameter("station", station.name())
                             .setParameter("now", now)

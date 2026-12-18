@@ -2,6 +2,7 @@ package com.gokulsweets.restaurant.order.service;
 
 import com.gokulsweets.restaurant.config.ApplicationClock;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.DeliveryOrderWindowLookup;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.dto.admin.AdminOrderDetailResponse;
 import com.gokulsweets.restaurant.order.dto.admin.UpdateOrderDelayRequest;
@@ -37,6 +38,7 @@ public class OrderDelayService {
     private final StaffAuthorizationService authorization;
 
     private final AdminOrderQueryService queries;
+    private final DeliveryOrderWindowLookup deliveryWindows;
 
     private final com.gokulsweets.restaurant.customer.notification.CustomerNotificationInbox
             notifications;
@@ -51,10 +53,10 @@ public class OrderDelayService {
      * @return the value of {@code queries.getOrder(orderNumber)}
      * @throws IllegalArgumentException when the method rejects the request with {@code Provide a
      *     revised ready time and a reason of 10 to 300 characters.}; {@code The revised ready time
-     *     must be after the booked pickup start and within 24 hours from now (IST).}
+     *     must be after the booked window start and within 24 hours from now (IST).}
      * @throws IllegalStateException when the method rejects the request with {@code Delay reporting
-     *     is not enabled.}; {@code Delivery readiness updates require a revised rider window.};
-     *     {@code Only confirmed or preparing orders can report a revised ready time.}
+     *     is not enabled.}; {@code Only confirmed or preparing orders can report a revised ready
+     *     time.}
      */
     @Transactional
     public AdminOrderDetailResponse report(String orderNumber, UpdateOrderDelayRequest request) {
@@ -71,9 +73,6 @@ public class OrderDelayService {
                                     () -> new IllegalArgumentException("Order does not exist."));
             authorization.requireBranchAccess(order.getBranch().getId());
             authorization.requirePermission(PermissionName.ORDER_MARK_READY);
-            if (order.getFulfillmentType() == FulfillmentType.DELIVERY)
-                throw new IllegalStateException(
-                        "Delivery readiness updates require a revised rider window.");
             if (!REPORTABLE.contains(order.getOrderStatus())) {
                 throw new IllegalStateException(
                         "Only confirmed or preparing orders can report a revised ready time.");
@@ -86,10 +85,15 @@ public class OrderDelayService {
                         "Provide a revised ready time and a reason of 10 to 300 characters.");
             }
             LocalDateTime now = clock.now();
-            LocalDateTime originalStart =
-                    order.getPickupSlot()
-                            .getSlotDate()
-                            .atTime(order.getPickupSlot().getStartTime());
+            LocalDateTime originalStart;
+            if (order.getFulfillmentType() == FulfillmentType.DELIVERY) {
+                // Publish kitchen readiness without changing the customer's booked rider window.
+                var window = deliveryWindows.require(order);
+                originalStart = window.date().atTime(window.start());
+            } else {
+                var slot = order.getPickupSlot();
+                originalStart = slot.getSlotDate().atTime(slot.getStartTime());
+            }
             if (!request.estimatedReadyAt().isAfter(now)
                     || !request.estimatedReadyAt().isAfter(originalStart)
                     || request.estimatedReadyAt().isAfter(now.plusHours(24))) {

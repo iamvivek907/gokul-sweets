@@ -152,9 +152,24 @@ ORDER BY u.full_name,u.id
      * A version-one mobile queue with its server-assigned branch.
      *
      * @param branchId branch bound to the device credential
-     * @param orders up to 50 acceptance decisions without customer contact details
+     * @param orders one page of decisions without customer contact details
+     * @param page current zero-based page
+     * @param total orders matching the current search
+     * @param revision cursor for the next page, or null on the last page
+     * @param restarted whether an invalid or missing cursor required restarting
      */
-    public record DeviceQueue(long branchId, List<Decision> orders) {}
+    public record DeviceQueue(
+            long branchId,
+            List<Decision> orders,
+            int page,
+            long total,
+            String revision,
+            boolean restarted) {}
+
+    /** Queue entry with its immutable tie-breaker for pagination. */
+    private record QueueRow(Decision decision, long orderId) {}
+
+    private static final int DEVICE_QUEUE_PAGE_SIZE = 25;
 
     /**
      * Staff decision within the current response window.
@@ -314,16 +329,104 @@ ON CONFLICT(order_id) DO NOTHING
      * cannot supply or override the branch.
      *
      * @param bearer staff device Authorization header
+     * @param page zero-based page of matching orders, or null for the older queue format
+     * @param query optional order-number search
+     * @param revision cursor returned for the requested page
+     * @param scope orders awaiting a reply, handled orders, or the full search
      * @return assigned branch and its current queue
      */
-    @Transactional(readOnly = true)
-    public DeviceQueue deviceQueue(String bearer) {
-        final long started = MethodTiming.start(OrderAcceptance.class, "deviceQueue(String)");
+    @Transactional(
+            readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public DeviceQueue deviceQueue(
+            String bearer, Integer page, String query, String revision, String scope) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class, "deviceQueue(String,Integer,String,String,String)");
         try {
             var device = devices.verify(bearer);
-            return new DeviceQueue(device.branchId(), readBranchQueue(device.branchId()));
+            if (page == null) {
+                var orders = readBranchQueue(device.branchId());
+                return new DeviceQueue(device.branchId(), orders, 0, orders.size(), null, false);
+            }
+            String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
+            if (page < 0 || search.length() > 40)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Check the order search or page.");
+            String stateFilter =
+                    switch (scope) {
+                        case "pending" -> " AND a.state='PENDING'";
+                        case "handled" -> " AND a.state<>'PENDING'";
+                        case "all" -> "";
+                        default ->
+                                throw new ResponseStatusException(
+                                        HttpStatus.BAD_REQUEST, "Choose a queue view.");
+                    };
+            String filter =
+                    """
+FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+LEFT JOIN staff_users u ON u.id=a.handler_id
+WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
+  AND strpos(lower(o.order_number),?)>0
+"""
+                            + stateFilter;
+            long total =
+                    jdbc.queryForObject(
+                            "SELECT count(*) " + filter, Long.class, device.branchId(), search);
+            OffsetDateTime deadline = null;
+            long anchorId = 0;
+            if (page > 0 && revision != null && revision.length() <= 65) {
+                String[] cursor = revision.split(",", -1);
+                if (cursor.length == 2) {
+                    try {
+                        var parsedDeadline = OffsetDateTime.parse(cursor[0]);
+                        long parsedId = Long.parseLong(cursor[1]);
+                        if (parsedId > 0) {
+                            deadline = parsedDeadline;
+                            anchorId = parsedId;
+                        }
+                    } catch (java.time.DateTimeException | NumberFormatException invalid) {
+                        // Restart for outdated clients or an invalid boundary.
+                    }
+                }
+            }
+            boolean restarted = page > 0 && deadline == null;
+            // A decision can change state or leave the queue. The immutable deadline and
+            // order ID keep later pages reachable without shifting rows across the cursor.
+            var rows =
+                    jdbc.query(
+                            "SELECT"
+                                + " o.order_number,a.state,a.deadline,a.stage,u.full_name,a.order_id"
+                                + " "
+                                    + filter
+                                    + " AND (CAST(? AS timestamptz) IS NULL OR"
+                                    + " (a.deadline,a.order_id)>(?,?)) ORDER BY"
+                                    + " a.deadline,a.order_id LIMIT ?",
+                            (rs, row) -> new QueueRow(decision(rs), rs.getLong("order_id")),
+                            device.branchId(),
+                            search,
+                            deadline,
+                            deadline,
+                            anchorId,
+                            DEVICE_QUEUE_PAGE_SIZE + 1);
+            var visible = rows.subList(0, Math.min(rows.size(), DEVICE_QUEUE_PAGE_SIZE));
+            String next = null;
+            if (rows.size() > visible.size()) {
+                var last = visible.getLast();
+                next = last.decision().deadline() + "," + last.orderId();
+            }
+            return new DeviceQueue(
+                    device.branchId(),
+                    visible.stream().map(QueueRow::decision).toList(),
+                    restarted ? 0 : page,
+                    total,
+                    next,
+                    restarted);
         } finally {
-            MethodTiming.finish(started, OrderAcceptance.class, "deviceQueue(String)");
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "deviceQueue(String,Integer,String,String,String)");
         }
     }
 

@@ -16,6 +16,20 @@ from urllib import error, parse, request
 
 PROTOCOLS = ("ESC_POS_USB", "ESC_POS_BLUETOOTH", "ESC_POS_TCP")
 STATIONS = ("KITCHEN", "SWEETS", "BEVERAGE", "FAST_FOOD", "BILLING")
+WRITE_AUTHORIZATION_TIMEOUT = 10
+WRITE_NOT_STARTED = "write_not_started"
+RECOVERY_ACTIONS = ("PRINTED", "RETRY")
+ACTION_FAILED = "Action failed. Inspect paper, connection and pending ticket before retrying."
+SAVED_ACTION_HOLD_GUIDANCE = ("Select Pause printing if the station is running. Check the paper and printer queue. "
+                              "Select Print test ticket. If the test prints correctly, select Start printing.")
+
+
+class PrintWriteDenied(Exception):
+    """The server declined to authorize the first printer write."""
+
+
+class PrintWriteUnavailable(Exception):
+    """The agent could not verify authorization before writing to the printer."""
 
 
 def load_config(path):
@@ -83,9 +97,11 @@ def clean(value):
                    for c in str(value or ""))
 
 
-def ticket(cfg, kot=None):
+def ticket(cfg, kot=None, fresh_preparation=False):
     width = 32 if cfg["paper_width_mm"] == 58 else 48
     lines = ["GOKUL SWEETS", "PRINTER SETUP TEST" if kot is None else "KITCHEN ORDER TICKET"]
+    if kot is not None and fresh_preparation:
+        lines.append("FRESH PREPARATION - REMAKE")
     if kot is None:
         lines += [cfg["printer_code"], cfg["protocol"], f"Paper: {cfg['paper_width_mm']} mm",
                   "1 x Test sweet", "500 g Test weight", "Check readable text and paper feed."]
@@ -125,7 +141,28 @@ def ticket(cfg, kot=None):
     return data
 
 
-def send(cfg, data):
+def authorize_write(cfg, claim):
+    if claim is None:
+        return  # Local printer setup test, without an order or claim.
+    began = time.monotonic()
+    wall_began = time.time()
+    try:
+        response = Api(cfg).post(f"jobs/{int(claim['printJobId'])}/authorize-write",
+                            {"agentId": cfg["agent_id"], "claimToken": claim["claimToken"]})
+    except error.HTTPError as exc:
+        if exc.code == 409:
+            raise PrintWriteDenied() from exc
+        raise PrintWriteUnavailable() from exc
+    except (OSError, ValueError) as exc:
+        raise PrintWriteUnavailable() from exc
+    # The server sets the deadline. The local clocks only bound the response age,
+    # using elapsed wall time as well because monotonic may omit host suspend.
+    elapsed = max(time.monotonic() - began, time.time() - wall_began)
+    if response is not None or elapsed >= WRITE_AUTHORIZATION_TIMEOUT:
+        raise PrintWriteUnavailable()
+
+
+def send(cfg, data, claim=None):
     if cfg["protocol"] == "ESC_POS_USB":
         if sys.platform != "win32":
             raise ValueError("USB RAW printing requires a Windows print station")
@@ -134,6 +171,7 @@ def send(cfg, data):
         try:
             win32print.StartDocPrinter(handle, 1, ("Gokul KOT", None, "RAW"))
             win32print.StartPagePrinter(handle)
+            authorize_write(cfg, claim)
             if win32print.WritePrinter(handle, data) != len(data):
                 raise IOError("Partial Windows spooler write")
             win32print.EndPagePrinter(handle)
@@ -147,37 +185,49 @@ def send(cfg, data):
         import serial
         # Use a paired OS serial device (e.g. COM5), not arbitrary pySerial URLs.
         with serial.Serial(cfg["target"], cfg["baud_rate"], timeout=5, write_timeout=10) as port:
+            authorize_write(cfg, claim)
             if port.write(data) != len(data):
                 raise IOError("Partial Bluetooth serial write")
             port.flush()
     else:
         with socket.create_connection((cfg["target"], cfg["port"]), timeout=10) as connection:
+            authorize_write(cfg, claim)
             connection.sendall(data)
 
 
-def transport_worker(cfg, data, result):
+def transport_worker(cfg, data, result, claim):
     try:
-        send(cfg, data)
+        send(cfg, data, claim)
         result.send(True)
+    except PrintWriteDenied:
+        result.send("DENIED")
+    except PrintWriteUnavailable:
+        result.send("UNAVAILABLE")
     except BaseException:
         result.send(False)
     finally:
         result.close()
 
 
-def deliver(cfg, data):
-    # Driver/spooler flushes can block despite a serial write timeout. Isolate them
-    # so transport cannot outlive the server's 60-second claim lease indefinitely.
+def deliver(cfg, data, claim=None):
+    # Isolate blocking spooler operations so a stuck worker can be stopped.
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer))
+    worker = ctx.Process(target=transport_worker, args=(cfg, data, writer, claim))
     try:
         worker.start()
         writer.close()
-        worker.join(30)
+        worker.join(30 + (WRITE_AUTHORIZATION_TIMEOUT if claim is not None else 0))
         if worker.is_alive():
             raise TimeoutError("Printer transport timed out; inspect paper/spooler")
-        if worker.exitcode != 0 or not reader.poll() or not reader.recv():
+        if worker.exitcode != 0 or not reader.poll():
+            raise IOError("Printer transport failed; inspect paper/spooler")
+        outcome = reader.recv()
+        if outcome == "DENIED":
+            raise PrintWriteDenied()
+        if outcome == "UNAVAILABLE":
+            raise PrintWriteUnavailable()
+        if outcome is not True:
             raise IOError("Printer transport failed; inspect paper/spooler")
     finally:
         # Ctrl+C and unexpected failures must stop the transport before the caller
@@ -219,7 +269,7 @@ def match_printer(cfg, job):
     copies = job["copies"]
     if type(copies) is not int or not 1 <= copies <= 10:
         raise ValueError("Invalid copy count")
-    return ticket(cfg, job["kot"]) * copies
+    return ticket(cfg, job["kot"], fresh_preparation=job.get("freshPreparation") is True) * copies
 
 
 def save_pending(db, cfg, job, state):
@@ -228,6 +278,46 @@ def save_pending(db, cfg, job, state):
              "claimToken": job["claimToken"]}, "state": state}
     with db:
         db.execute("INSERT OR REPLACE INTO pending VALUES (1, ?)", (json.dumps(entry),))
+
+
+def report_unwritten_job(api, db, pending):
+    if any(api.cfg[key] != value for key, value in pending["identity"].items()):
+        raise ValueError("Restore the original profile before reporting the unwritten ticket")
+    job = pending["job"]
+    try:
+        api.post(f"jobs/{int(job['printJobId'])}/failed", {
+            "agentId": api.cfg["agent_id"], "claimToken": job["claimToken"],
+            "errorCode": "WRITE_NOT_STARTED",
+            "errorMessage": "The agent could not authorize printing. No ticket bytes were sent."})
+    except error.HTTPError as exc:
+        # This exact claim was removed or superseded. It cannot be released by this receipt.
+        # A repeated receipt for a committed failure succeeds on the server.
+        if exc.code not in (404, 409):
+            raise
+    with db:
+        db.execute("DELETE FROM pending")
+
+
+def clear_staff_resolved_job(api, db, pending, command_id=None):
+    if any(api.cfg[key] != value for key, value in pending["identity"].items()):
+        return False
+    job = pending["job"]
+    try:
+        receipt = api.post(f"jobs/{int(job['printJobId'])}/staff-resolution",
+                           {"agentId": api.cfg["agent_id"], "claimToken": job["claimToken"]})
+    except error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    if not isinstance(receipt, dict) or receipt.get("resolved") is not True:
+        return False
+    with db:
+        if command_id is not None:
+            result = {"status": "DONE", "message": "Staff already resolved this ticket in Printer Queue."}
+            db.execute("INSERT OR REPLACE INTO commands VALUES (?,?)", (command_id, json.dumps(result)))
+        db.execute("DELETE FROM pending")
+    print(f"Job {job['printJobId']}: staff resolution confirmed", flush=True)
+    return True
 
 
 def acknowledge(api, job, outcome):
@@ -266,7 +356,13 @@ def process_job(api, db, cfg, job):
             # recoverable connection-only error in the managed loop.
             raise ValueError("Job validation failed; agent stopped before sending printer data")
     save_pending(db, cfg, job, "uncertain")
-    deliver(cfg, data)
+    try:
+        deliver(cfg, data, {"printJobId": job["printJobId"], "claimToken": job["claimToken"]})
+    except (PrintWriteDenied, PrintWriteUnavailable):
+        # Record the confirmed no-write outcome before reconnecting or taking another claim.
+        save_pending(db, cfg, job, WRITE_NOT_STARTED)
+        print(f"Job {job['printJobId']}: no printer write started; failure receipt pending", flush=True)
+        return
     save_pending(db, cfg, job, "sent")
     acknowledge(api, job, "printed")
     with db:
@@ -280,8 +376,13 @@ def consume(cfg, path, resolve=None):
         db.execute("PRAGMA synchronous=FULL")
         db.execute("CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
         row = db.execute("SELECT payload FROM pending").fetchone()
-        if row:
-            pending = json.loads(row[0])
+        pending = json.loads(row[0]) if row else None
+        if pending and pending["state"] == WRITE_NOT_STARTED and resolve:
+            raise ValueError("Start the agent to report the unwritten ticket automatically")
+        if pending and not resolve and pending["state"] != WRITE_NOT_STARTED:
+            if clear_staff_resolved_job(api, db, pending):
+                pending = None
+        if pending and pending["state"] != WRITE_NOT_STARTED:
             if any(cfg[key] != value for key, value in pending["identity"].items()):
                 raise ValueError("Restore original profile before resolving its pending job")
             print(f"Pending job {pending['job']['printJobId']}: {pending['state']}", flush=True)
@@ -297,23 +398,28 @@ def consume(cfg, path, resolve=None):
         next_heartbeat = 0
         while True:
             try:
+                if pending:
+                    report_unwritten_job(api, db, pending)
+                    pending = None
                 if time.monotonic() >= next_heartbeat:
                     api.post("heartbeat", api.identity())
                     next_heartbeat = time.monotonic() + 20
                 job = api.post("jobs/claim", api.identity())
             except error.HTTPError as exc:
-                if exc.code not in (429, 502, 503, 504):
+                if exc.code not in (429, 502, 503, 504) and not (pending and 500 <= exc.code < 600):
                     raise
                 print(f"Backend HTTP {exc.code}; polling paused", flush=True)
                 time.sleep(5)
                 continue
             except (error.URLError, TimeoutError):
-                # Retry only read/claim stage. Never retry a physical write automatically.
+                # Retry the receipt or polling without repeating a physical write.
                 print("Backend unavailable; polling paused", flush=True)
                 time.sleep(5)
                 continue
             if job:
                 process_job(api, db, cfg, job)
+                row = db.execute("SELECT payload FROM pending").fetchone()
+                pending = json.loads(row[0]) if row else None
             time.sleep(2)
 
 
@@ -355,9 +461,15 @@ def managed_command(api, db, cfg, command):
     action = command["action"]
     if action == "TEST" and pending:
         raise ValueError("Resolve pending KOT before a test")
-    if action in ("PRINTED", "RETRY"):
+    if action in RECOVERY_ACTIONS:
         if not pending or pending["job"]["printJobId"] != command.get("jobId"):
-            raise ValueError("Recovery ticket changed; inspect paper and refresh")
+            # Printer Queue may resolve the ticket after Setup has requested recovery.
+            result = {"status": "EXPIRED", "message": "This ticket is no longer pending at the station. Refresh Printer Setup."}
+            with db:
+                db.execute("INSERT INTO commands VALUES (?,?)", (command_id, json.dumps(result)))
+            return result
+        if pending["state"] == WRITE_NOT_STARTED:
+            raise ValueError("This ticket was not sent. The agent will report it automatically.")
         if any(cfg[key] != value for key, value in pending["identity"].items()):
             raise ValueError("Restore original profile before recovery")
     if action not in ("TEST", "PRINTED", "RETRY"):
@@ -421,10 +533,17 @@ def managed(cfg, path):
                     except Exception:
                         set_error("Device discovery failed; check Windows drivers and pairing.")
                     next_devices = time.monotonic() + 60
-                runtime = {"status": "NEEDS_ATTENTION" if pending else "ERROR" if runtime_error or connection_error else "READY",
-                           "message": runtime_error or connection_error, "devices": hardware,
-                           "pendingJobId": pending["job"]["printJobId"] if pending else None,
-                           "pendingState": pending["state"] if pending else None}
+                unwritten = pending and pending["state"] == WRITE_NOT_STARTED
+                paper_pending = pending if not unwritten else None
+                recovery_error = paper_pending.get("recoveryError") if paper_pending else None
+                hold_message = runtime_error
+                if not paper_pending and runtime_error == ACTION_FAILED:
+                    hold_message = SAVED_ACTION_HOLD_GUIDANCE
+                runtime = {"status": "NEEDS_ATTENTION" if paper_pending else "ERROR" if unwritten or runtime_error or connection_error else "READY",
+                           "message": "Reporting a ticket that was not sent to the printer." if unwritten else recovery_error or hold_message or connection_error,
+                           "devices": hardware,
+                           "pendingJobId": paper_pending["job"]["printJobId"] if paper_pending else None,
+                           "pendingState": paper_pending["state"] if paper_pending else None}
                 state = api.post("control", dict(api.identity(), runtime=runtime,
                                  completedCommandId=completed_id, commandResult=completed_result))
                 completed_id, completed_result = None, None
@@ -438,17 +557,37 @@ def managed(cfg, path):
                 cfg = updated
                 api.cfg = cfg
                 command = state.get("command")
-                if command:
-                    if state.get("enabled"):
+                recovery_command = command and command.get("action") in RECOVERY_ACTIONS
+                recovery_id = None
+                if (paper_pending and recovery_command
+                        and command.get("jobId") == paper_pending["job"]["printJobId"]):
+                    recovery_id = command["id"]
+                if unwritten:
+                    report_unwritten_job(api, db, pending)
+                elif paper_pending and (not command or recovery_id) and clear_staff_resolved_job(
+                        api, db, paper_pending, recovery_id):
+                    if recovery_id:
+                        completed_id = recovery_id
+                        completed_result = managed_command(api, db, cfg, command)
+                elif command:
+                    stale_recovery = recovery_command and not recovery_id
+                    if state.get("enabled") and not stale_recovery:
                         raise ValueError("Pause printing before a printer action")
                     completed_id = command["id"]
                     try:
                         completed_result = managed_command(api, db, cfg, command)
-                        if completed_result.get("status") == "DONE":
+                        if completed_result.get("status") == "DONE" and command["action"] == "TEST":
                             set_error(None)
                     except Exception:
-                        completed_result = {"status": "NEEDS_ATTENTION", "message": "Action failed. Inspect paper, connection and pending ticket before retrying."}
-                        set_error(completed_result["message"])
+                        completed_result = {"status": "NEEDS_ATTENTION", "message": ACTION_FAILED}
+                        if recovery_id:
+                            # Keep this error with the exact claim. Removing the journal after
+                            # a verified receipt also removes this error, even across restarts.
+                            paper_pending["recoveryError"] = completed_result["message"]
+                            with db:
+                                db.execute("UPDATE pending SET payload=? WHERE id=1", (json.dumps(paper_pending),))
+                        else:
+                            set_error(completed_result["message"])
                 elif state.get("enabled") and not pending and not runtime_error:
                     job = api.post("jobs/claim", api.identity())
                     if job:

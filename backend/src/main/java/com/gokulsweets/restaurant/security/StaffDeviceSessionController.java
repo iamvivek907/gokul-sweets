@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,6 +26,23 @@ import java.util.UUID;
 public class StaffDeviceSessionController {
 
     private final StaffDeviceSessions sessions;
+
+    /** Exchanges an approved username and device password without sending web cookies. */
+    @PostMapping("/api/mobile/v1/staff/login")
+    public ResponseEntity<ApprovedDeviceLogin.Session> login(
+            @RequestBody ApprovedDeviceLogin input) {
+        final long started =
+                MethodTiming.start(
+                        StaffDeviceSessionController.class, "login(ApprovedDeviceLogin)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(sessions.login(input));
+        } finally {
+            MethodTiming.finish(
+                    started, StaffDeviceSessionController.class, "login(ApprovedDeviceLogin)");
+        }
+    }
 
     /** Returns the current account’s active devices in its selected authorized branch. */
     @GetMapping("/api/admin/auth/device-sessions")

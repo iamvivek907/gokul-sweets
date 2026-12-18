@@ -16,6 +16,7 @@ import com.gokulsweets.restaurant.printing.dto.PrintAgentJobStatusResponse;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentPrintedRequest;
 import com.gokulsweets.restaurant.printing.entity.PrintJob;
 import com.gokulsweets.restaurant.printing.entity.PrinterDevice;
+import com.gokulsweets.restaurant.printing.enums.PrintJobPurpose;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.repository.PrintAgentHeartbeatRepository;
 import com.gokulsweets.restaurant.printing.repository.PrintJobClaimRepository;
@@ -230,6 +231,55 @@ public class PrintAgentService {
         }
     }
 
+    /** Checks whether staff already reconciled the exact claim held in the agent's journal. */
+    @Transactional(readOnly = true)
+    public boolean hasStaffResolution(Long printJobId, PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentService.class,
+                        "hasStaffResolution(Long,PrintAgentPrintedRequest)");
+        try {
+            return printJobRepository.hasStaffResolution(
+                    printJobId, request.claimToken().trim(), normalizeAgentId(request.agentId()));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentService.class,
+                    "hasStaffResolution(Long,PrintAgentPrintedRequest)");
+        }
+    }
+
+    /**
+     * Authorizes the first printer write using the server clock and extends the same claim for the
+     * transport and its receipt. Expired or obsolete work cannot start a new write.
+     */
+    @Transactional
+    public void authorizeWrite(Long printJobId, PrintAgentPrintedRequest request) {
+        final long started =
+                MethodTiming.start(
+                        PrintAgentService.class, "authorizeWrite(Long,PrintAgentPrintedRequest)");
+        try {
+            PrintJob job =
+                    getClaimedJob(printJobId, request.agentId(), request.claimToken(), false);
+            if (job.getStatus() != PrintJobStatus.CLAIMED
+                    || printJobRepository.isObsoletePreparation(printJobId)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This ticket is no longer needed.");
+            }
+            LocalDateTime now = LocalDateTime.now();
+            if (job.getClaimExpiresAt() == null || !job.getClaimExpiresAt().isAfter(now)) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This ticket's claim expired.");
+            }
+            job.setClaimExpiresAt(now.plusSeconds(CLAIM_LEASE_SECONDS));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PrintAgentService.class,
+                    "authorizeWrite(Long,PrintAgentPrintedRequest)");
+        }
+    }
+
     /*
      * =========================================================
      * ACKNOWLEDGE PRINTED
@@ -307,7 +357,10 @@ public class PrintAgentService {
             printJob.setFailedClaimToken(printJob.getClaimToken());
             printJob.setFailedClaimAgent(printJob.getClaimedByAgent());
             clearClaim(printJob);
-            if (attemptCount < maxAttempts) {
+            if (printJobRepository.isObsoletePreparation(printJobId)) {
+                printJob.setStatus(PrintJobStatus.SUPERSEDED);
+                printJob.setNextAttemptAt(null);
+            } else if (attemptCount < maxAttempts) {
                 long retrySeconds = calculateRetryDelaySeconds(attemptCount);
                 printJob.setNextAttemptAt(now.plusSeconds(retrySeconds));
                 log.warn(
@@ -423,7 +476,8 @@ public class PrintAgentService {
                     claimExpiresAt,
                     printJob.getCopies(),
                     printerResponse,
-                    kotResponse);
+                    kotResponse,
+                    printJob.getPurpose() == PrintJobPurpose.FRESH_PREPARATION);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -508,7 +562,10 @@ public class PrintAgentService {
                     && normalizedAgentId.equals(printJob.getFailedClaimAgent())) {
                 return printJob;
             }
-            if (printJob.getStatus() != PrintJobStatus.CLAIMED) {
+            // Setup can retire an expired claim on obsolete work. The original agent can
+            // still reconcile it using the same identity and token.
+            if (printJob.getStatus() != PrintJobStatus.CLAIMED
+                    && printJob.getStatus() != PrintJobStatus.SUPERSEDED) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "The print job is no longer claimed.");
             }

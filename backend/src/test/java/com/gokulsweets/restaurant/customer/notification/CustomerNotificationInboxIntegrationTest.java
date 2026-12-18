@@ -114,6 +114,68 @@ class CustomerNotificationInboxIntegrationTest {
     }
 
     @Test
+    void redispatchAfterVerifiedReturnCreatesOneNewNotification() {
+        var fixture = fixture("CONFIRMED");
+        long branch =
+                jdbc.queryForObject(
+                        "SELECT branch_id FROM orders WHERE id=?", Long.class, fixture.id());
+        long window =
+                jdbc.queryForObject(
+                        """
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'inbox','226001','10:00','20:00',true,false) RETURNING id
+)
+INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+SELECT id,current_date,'11:00','12:00',1,false FROM zone RETURNING id
+""",
+                        Long.class,
+                        branch);
+        String key = "inbox-" + UUID.randomUUID();
+        jdbc.update(
+                """
+INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+VALUES (?,?,repeat('0',64),now()+interval '10 minutes')
+""",
+                key,
+                window);
+        jdbc.update(
+                """
+UPDATE orders SET fulfillment_type='DELIVERY',pickup_slot_id=NULL,pickup_type=NULL,
+    delivery_window_id=?,delivery_hold_key=?,delivery_address_line='Test address',
+    delivery_locality='Inbox',delivery_postal_code='226001',order_status='OUT_FOR_DELIVERY'
+WHERE id=?
+""",
+                window,
+                key,
+                fixture.id());
+        inbox.orderReady(fixture.id());
+        inbox.orderReady(fixture.id());
+        assertThat(inbox.page("DEV", subject, null).messages()).hasSize(1);
+        long actor =
+                jdbc.queryForObject(
+                        """
+INSERT INTO staff_users(username,password_hash,full_name,role_id)
+SELECT ?,'unused','Inbox supervisor',id FROM roles ORDER BY id LIMIT 1 RETURNING id
+""",
+                        Long.class,
+                        UUID.randomUUID().toString());
+        jdbc.update(
+                """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+VALUES (?,?,?,'PARTNER_RETURNED','Parcel returned')
+""",
+                branch,
+                fixture.id(),
+                actor);
+        inbox.orderReady(fixture.id());
+        inbox.orderReady(fixture.id());
+        assertThat(inbox.page("DEV", subject, null).messages())
+                .extracting(CustomerNotificationInbox.Message::kind)
+                .containsExactly("OUT_FOR_DELIVERY", "OUT_FOR_DELIVERY");
+    }
+
+    @Test
     void revisedEstimatesAreDistinctButExactStaffRetryDoesNotDuplicate() {
         var fixture = fixture("CONFIRMED");
         var revised = LocalDateTime.of(2026, 9, 30, 12, 0);

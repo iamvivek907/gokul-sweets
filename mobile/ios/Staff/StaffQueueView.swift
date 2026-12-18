@@ -7,11 +7,18 @@ struct StaffQueueView: View {
     @Environment(\.scenePhase) private var scenePhase
     let push: StaffPush
     @State private var credential = DeviceAccess.read()
+    @State private var username = ""
+    @State private var password = ""
     @State private var attempts: [String: Attempt] = [:]
     @State private var declineOrder: String?
     @State private var declineReason = ""
     @State private var alertStatus = ""
     @State private var updateAvailable = false
+    @State private var orderSearch = ""
+    @State private var activeSearch = ""
+    @State private var showHandled = false
+    @State private var queuePage = 0
+    @State private var queueCursors: [Int: String] = [:]
 
     private struct Attempt {
         let id = UUID()
@@ -28,61 +35,89 @@ struct StaffQueueView: View {
     }
     @State private var pickupTrips:[PickupTrip]=[]
     @State private var queue: StaffQueue?
-    private static let credentialPrompt = "Enter a credential issued from the staff portal."
+    private static let credentialPrompt = "Enter the username and device password shown when this phone was approved."
     @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
+    @State private var signOutConfirmation = false
 
     var body: some View {
         NavigationStack {
             if scenePhase == .active {
                 List {
-                    Section("Device access") {
-                        SecureField(
-                            "Staff device credential",
-                            text: Binding(get: { credential }, set: updateCredential)
-                        )
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Load branch queue", action: loadQueue)
-                            .disabled(request != nil)
-                        if !DeviceAccess.read().isEmpty || queue != nil {
-                            Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
-                            Button("Send test alert") { Task { await pushAction(test: true) } }
-                            Button("Check alert health") { Task { await pushAction(test: false) } }
-                            Button("Sign out", role: .destructive, action: signOut)
+                    if DeviceAccess.read().isEmpty {
+                        Section("Sign in to Gokul Staff") {
+                            TextField("Username", text: $username)
+                                .textContentType(.username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("Device password", text: $password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit(signIn)
+                            Button("Sign in", action: signIn)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(request != nil)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                        if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
-                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
-                        if updateAvailable { Text("A newer Gokul Staff build is available.") }
-                        Text(status)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("staff.queue.status")
+                    } else {
+                        Section("Find an order") {
+                            TextField("Order number", text: $orderSearch)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .submitLabel(.search)
+                                .onSubmit { openQueuePage(0, search: orderSearch) }
+                            Button("Search orders") { openQueuePage(0, search: orderSearch) }
+                                .buttonStyle(.borderedProminent).disabled(request != nil)
+                            if !activeSearch.isEmpty {
+                                Button("Clear search") {
+                                    orderSearch = ""
+                                    openQueuePage(0, search: "")
+                                }.disabled(request != nil)
+                            }
+                        }
+                        if activeSearch.isEmpty {
+                            Picker("Queue view", selection: $showHandled) {
+                                Text("Needs a reply").tag(false)
+                                Text("Handled").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .disabled(request != nil)
+                            .onChange(of: showHandled) { _ in
+                                if !DeviceAccess.read().isEmpty { openQueuePage(0, search: "") }
+                            }
+                        }
+                        Button("Refresh queue") { openQueuePage(0, search: activeSearch) }.disabled(request != nil)
                     }
+                    Text(status)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("staff.queue.status")
                     if let queue, !queue.orders.isEmpty {
                         Section("Branch \(queue.branchId)") {
                             ForEach(queue.orders) { order in
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(order.orderNumber).font(.headline)
-                                    Text(order.state.capitalized)
+                                    Text(order.orderNumber).font(.title3.bold())
+                                    Text(order.state == "PENDING" ? "Needs a reply" : order.state.capitalized)
+                                        .font(.subheadline.weight(.semibold))
                                     if let deadline = order.responseDeadline {
-                                        Text("Response deadline \(deadline)")
+                                        Text("Reply by \(deadline)").foregroundStyle(.secondary)
                                     }
                                     if let handler = order.handler {
                                         Text("Handled by \(handler)")
                                     }
                                     if order.state == "PENDING" {
-                                        HStack {
+                                        VStack(alignment: .leading, spacing: 8) {
                                             if let attempt = attempts[order.id] {
                                                 Button("Check or retry") { submit(order.id, attempt.action, attempt.reason) }
+                                                    .buttonStyle(.bordered)
                                             } else {
-                                                Button("Accept") { submit(order.id, "ACCEPT", "") }
-                                                Button("Decline", role: .destructive) {
+                                                Button("Accept order") { submit(order.id, "ACCEPT", "") }
+                                                    .buttonStyle(.borderedProminent)
+                                                Button("Decline order", role: .destructive) {
                                                     declineReason = ""
                                                     declineOrder = order.id
-                                                }
+                                                }.buttonStyle(.borderless)
                                             }
                                         }
-                                        .buttonStyle(.borderless)
                                         .disabled(request != nil)
                                     }
                                 }
@@ -90,7 +125,20 @@ struct StaffQueueView: View {
                             }
                         }
                     }
-                    if !pickupTrips.isEmpty {
+                    if let queue, let total = queue.total, (queue.page ?? 0) > 0 || queue.revision != nil {
+                        let page = queue.page ?? 0
+                        HStack {
+                            Button("Previous") { openQueuePage(page - 1, search: activeSearch) }
+                                .buttonStyle(.bordered).disabled(request != nil || page == 0)
+                            Spacer()
+                            Text("Page \(page + 1) · \(total) orders")
+                                .font(.footnote.monospacedDigit())
+                            Spacer()
+                            Button("Next") { openQueuePage(page + 1, search: activeSearch) }
+                                .buttonStyle(.bordered).disabled(request != nil || queue.revision == nil)
+                        }
+                    }
+                    if !DeviceAccess.read().isEmpty && !pickupTrips.isEmpty {
                         Section("Grouped delivery pickups") {
                             ForEach(pickupTrips) { trip in
                                 VStack(alignment:.leading,spacing:6) {
@@ -101,8 +149,20 @@ struct StaffQueueView: View {
                             }
                         }
                     }
+                    if !DeviceAccess.read().isEmpty {
+                        DisclosureGroup("Device settings") {
+                            Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
+                            Button("Send test alert") { Task { await pushAction(test: true) } }
+                            Button("Check alert health") { Task { await pushAction(test: false) } }
+                            if !alertStatus.isEmpty { Text(alertStatus).foregroundStyle(.secondary) }
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
+                            if updateAvailable { Text("A newer Gokul Staff build is available.") }
+                            Button("Sign out", role: .destructive) { signOutConfirmation = true }
+                        }
+                    }
                 }
                 .navigationTitle("Paid order queue")
+                .tint(Color(red: 0.48, green: 0.09, blue: 0.15))
             } else {
                 Text("Staff queue").accessibilityAddTraits(.isHeader)
             }
@@ -127,6 +187,12 @@ struct StaffQueueView: View {
         .onReceive(NotificationCenter.default.publisher(for: .staffOpenQueue)) { _ in
             if request == nil && scenePhase == .active { loadQueue() }
         }
+        .confirmationDialog("Sign out of this device?", isPresented: $signOutConfirmation, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive, action: signOut)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A supervisor must approve this device again.")
+        }
         .alert("Decline paid order", isPresented: Binding(
             get: { declineOrder != nil }, set: { if !$0 { declineOrder = nil } }
         )) {
@@ -143,20 +209,36 @@ struct StaffQueueView: View {
         } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
     }
 
-    private func updateCredential(_ value: String) {
-        guard value != credential else { return }
-        resetQueue()
-        attempts = [:]
-        alertStatus = ""
-        if value != DeviceAccess.read() {
-            let previous = DeviceAccess.read()
-            DeviceAccess.clear()
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            if !previous.isEmpty {
-                Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: previous) }
+    private func signIn() {
+        guard request == nil else { return }
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !password.isEmpty else {
+            status = "Enter your username and device password."
+            return
+        }
+        let name = username
+        let secret = password
+        status = "Signing in…"
+        request = Task {
+            do {
+                let token = try await DeviceAPI.signIn(role: "staff", username: name, password: secret)
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                DeviceAccess.save(token)
+                credential = token
+                password = ""
+                Task { await push.sync() }
+                request = nil
+                loadQueue()
+            } catch {
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                    status = "Check the username and device password, or ask your supervisor for a new approval."
+                } else {
+                    status = "Could not sign in. Check your connection and try again."
+                }
+                request = nil
             }
         }
-        credential = value
     }
 
     private func resetQueue() {
@@ -167,6 +249,15 @@ struct StaffQueueView: View {
         status = Self.credentialPrompt
     }
 
+    private func openQueuePage(_ page: Int, search: String) {
+        guard request == nil else { return }
+        activeSearch = String(search.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        queuePage = max(0, page)
+        if queuePage == 0 { queueCursors = [:] }
+        queue = nil
+        loadQueue()
+    }
+
     private func loadQueue() {
         guard request == nil else { return }
         let enteredCredential = credential
@@ -175,33 +266,44 @@ struct StaffQueueView: View {
             status = "Enter a valid staff device credential."
             return
         }
-        status = "Checking your assigned branch…"
+        let requestedPage = queuePage
+        let revision = queueCursors[requestedPage]
+        let search = activeSearch
+        let scope = search.isEmpty ? (showHandled ? "handled" : "pending") : "all"
+        if queue == nil { status = "Checking your assigned branch…" }
         request = Task {
             do {
-                let result = try await StaffQueue.load(token: token)
+                let result = try await StaffQueue.load(token: token, page: requestedPage, search: search, revision: revision, scope: scope)
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 if token != DeviceAccess.read() {
                     DeviceAccess.save(token)
                     Task { await push.sync() }
                 }
                 queue = result
-                if let data = try? await DeviceAPI.request("staff/trips",token:token),
-                   let pickups=try? JSONDecoder().decode(PickupList.self,from:data),
-                   !Task.isCancelled,credential==enteredCredential {pickupTrips=pickups.trips}
-                else {pickupTrips=[]}
+                queuePage = result.page ?? 0
+                queueCursors[queuePage + 1] = result.revision
+                do {
+                    let data = try await DeviceAPI.request("staff/trips", token: token)
+                    let pickups = try JSONDecoder().decode(PickupList.self, from: data)
+                    guard !Task.isCancelled, credential == enteredCredential else { return }
+                    pickupTrips = pickups.trips
+                } catch let failure as DeviceAPI.Failure where failure.status == 401 {
+                    throw failure
+                } catch {
+                    guard !Task.isCancelled, credential == enteredCredential else { return }
+                    pickupTrips = []
+                }
                 guard !Task.isCancelled,credential==enteredCredential else{return}
                 for order in result.orders where order.state != "PENDING" { attempts.removeValue(forKey: order.id) }
                 status = result.orders.isEmpty
-                    ? "No paid orders in the queue for branch \(result.branchId)."
-                    : "\(result.orders.count) orders"
+                    ? (search.isEmpty ? (scope == "handled" ? "No handled orders." : "No orders need a reply.") : "No orders match that number.")
+                    : "\(result.total ?? result.orders.count) orders"
+                if result.restarted == true { status += "\nOrders changed. Back to the first page." }
             } catch {
                 guard !Task.isCancelled, credential == enteredCredential else { return }
                 queue = nil
                 if let failure = error as? DeviceAPI.Failure, [401, 403].contains(failure.status) {
-                    DeviceAccess.clear()
-                    credential = ""
-                    attempts = [:]
-                    status = "Your device session expired or lost access. Get a new credential."
+                    expireSession()
                 } else {
                     status = "Could not refresh the queue. Check your connection and retry."
                 }
@@ -226,7 +328,10 @@ struct StaffQueueView: View {
                     let data = try await DeviceAPI.request(path + "/decision", method: "POST", token: token,
                         body: ["action": attempt.action, "reason": attempt.reason], key: attempt.id)
                     result = try JSONDecoder().decode(StaffQueue.Decision.self, from: data)
-                } catch let failure as DeviceAPI.Failure where failure.status < 500 {
+                } catch let failure as DeviceAPI.Failure where failure.status == 401 {
+                    throw failure
+                } catch let failure as DeviceAPI.Failure
+                    where failure.status < 500 && ![408, 429].contains(failure.status) {
                     guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                     attempts.removeValue(forKey: order)
                     status = "Decision rejected. Refresh to check current order state and branch access."
@@ -239,18 +344,39 @@ struct StaffQueueView: View {
                 if result.state != "PENDING" {
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 })
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {
                     status = "Decision still pending. Check or retry the same request."
                 }
             } catch {
-                if !Task.isCancelled, token == DeviceAccess.read() {
+                guard !Task.isCancelled, token == DeviceAccess.read() else { return }
+                if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                    expireSession()
+                } else {
                     status = "Response uncertain. Check or retry the same request."
                 }
             }
         }
+    }
+
+    private func expireSession() {
+        queue = nil
+        pickupTrips = []
+        DeviceAccess.clear()
+        credential = ""
+        orderSearch = ""
+        activeSearch = ""
+        showHandled = false
+        queuePage = 0
+        queueCursors = [:]
+        alertStatus = ""
+        updateAvailable = false
+        declineOrder = nil
+        attempts = [:]
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        status = "Your device session expired or lost access. Ask your supervisor to approve it again."
     }
 
     private func signOut() {
@@ -258,8 +384,14 @@ struct StaffQueueView: View {
         resetQueue()
         DeviceAccess.clear()
         credential = ""
+        orderSearch = ""
+        activeSearch = ""
+        showHandled = false
+        queuePage = 0
+        queueCursors = [:]
         attempts = [:]
         alertStatus = ""
+        status = "Signed out on this device. If offline, ask your supervisor to revoke it."
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         if !token.isEmpty { Task { _ = try? await DeviceAPI.request("staff/session", method: "DELETE", token: token) } }
     }
@@ -296,6 +428,11 @@ struct StaffQueueView: View {
 private struct StaffQueue: Decodable {
     let branchId: Int64
     let orders: [Decision]
+    let page: Int?
+    let total: Int?
+    let revision: String?
+    let restarted: Bool?
+    static let pageSize = 25
 
     struct Decision: Decodable, Identifiable {
         let orderNumber: String
@@ -318,8 +455,13 @@ private struct StaffQueue: Decodable {
         }
     }
 
-    static func load(token: String) async throws -> StaffQueue {
-        let data = try await DeviceAPI.request("staff/order-acceptance", token: token)
+    static func load(token: String, page: Int, search: String, revision: String?, scope: String) async throws -> StaffQueue {
+        let data = try await DeviceAPI.request("staff/order-acceptance", token: token, query: [
+            URLQueryItem(name: "page", value: String(page)),
+            URLQueryItem(name: "query", value: search),
+            URLQueryItem(name: "revision", value: revision),
+            URLQueryItem(name: "scope", value: scope)
+        ])
         return try JSONDecoder().decode(StaffQueue.self, from: data)
     }
 }

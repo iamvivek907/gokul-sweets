@@ -232,6 +232,16 @@ RETURNING id, reserved_count
                 return unavailable("Choose a date within the next 30 IST business days.");
             // The payment page opens in a separate request after reservation. Leave time for
             // that handoff above the provider minimum. The hold rechecks this under the lock.
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_checkout_pauses WHERE branch_id=?"
+                                    + " AND paused)",
+                            Boolean.class,
+                            request.branchId()))) {
+                return unavailable(
+                        "This branch has paused new delivery orders. Choose pickup or try again"
+                                + " later.");
+            }
             boolean phonePeActive = paymentRouting.activeProvider() == PaymentProviderType.PHONEPE;
             LocalDateTime firstPayableStart =
                     phonePeActive
@@ -261,6 +271,8 @@ RETURNING id, reserved_count
                               AND z.active AND NOT z.rider_paused AND b.active AND b.operational
                               AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
                                   WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+                              AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
+                                  WHERE d.branch_id=b.id AND d.paused)
                             """,
                             Long.class,
                             request.branchId(),

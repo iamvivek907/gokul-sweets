@@ -2,7 +2,8 @@ export type PrintJobStatus =
     | "QUEUED"
     | "CLAIMED"
     | "PRINTED"
-    | "FAILED";
+    | "FAILED"
+    | "SUPERSEDED";
 
 
 export type PrintJobType =
@@ -11,7 +12,8 @@ export type PrintJobType =
 
 export type PrintJobPurpose =
     | "INITIAL_KOT"
-    | "REPRINT";
+    | "REPRINT"
+    | "FRESH_PREPARATION";
 
 
 export type PrinterStation =
@@ -20,6 +22,9 @@ export type PrinterStation =
     | "BEVERAGE"
     | "FAST_FOOD"
     | "BILLING";
+
+
+export type ExpiredPrintClaimOutcome = "PRINTED" | "RETRY";
 
 
 export interface AdminPrintJob {
@@ -60,6 +65,8 @@ export interface AdminPrintJob {
     claimedAt: string | null;
 
     claimExpiresAt: string | null;
+
+    expiredFinalClaim?: boolean;
 
     queuedAt: string;
 

@@ -46,6 +46,8 @@ struct RiderWorkspaceView: View {
         let expiresAt: Int64
         let revisionOf: String?
         let metres: Int64
+        let returnAt: Int64
+        let liveRoadForecast: Bool?
         let payout: Double?
         let stops: [Stop]
     }
@@ -62,59 +64,74 @@ struct RiderWorkspaceView: View {
     @State private var trips: [Trip] = []
     @State private var confirm: (trip: String, order: Int64)?
     @State private var deliveryCode = ""
+    private struct BranchPickupCode: Decodable, Identifiable {
+        let code: String?
+        let expiresAt: String
+        var id: String { expiresAt }
+        var expiration: Date? {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            return formatter.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
+        }
+    }
+    @State private var branchPickupCode: BranchPickupCode?
     private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
 
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
+    @State private var username = ""
+    @State private var password = ""
     @State private var workspace: Workspace?
     @State private var busy = false
     @State private var revision = 0
-    @State private var status = "Enter the credential approved by your branch supervisor."
+    @State private var status = "Enter the username and device password from your branch supervisor."
     @State private var updateAvailable = false
     @State private var lastUpdateCheck=Date.distantPast
     @State private var activeShift = false
     @AppStorage("riderPendingShiftStop") private var pendingShiftStop = ""
+    @AppStorage("riderTripUpdatePending") private var tripUpdatePending = false
     @State private var tripClock: TripClock?
+    @State private var tripRecovery = ""
+    @State private var tripSnapshotAvailable = false
+    @State private var signOutConfirmation = false
 
     var body: some View {
         NavigationStack {
             if phase == .active {
                 List {
-                    Section("Device access") {
-                        SecureField("Approved rider credential", text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onChange(of: token) { value in
-                                if value != DeviceAccess.read() {
-                                    let old = DeviceAccess.read()
-                                    if !old.isEmpty { pendingShiftStop = "" }
-                                    DeviceAccess.clear(); workspace = nil; trips = []; activeShift = false
-                                    position.stop()
-                                    if !old.isEmpty { Task { _ = try? await DeviceAPI.request("rider/session", method: "DELETE", token: old) } }
-                                }
-                            }
-                        Button("Sign in / Refresh") { Task { await refresh() } }.disabled(busy)
-                        if workspace != nil || !DeviceAccess.read().isEmpty {
-                            Button("Sign out", role: .destructive, action: signOut)
+                    if DeviceAccess.read().isEmpty {
+                        Section("Sign in to Gokul Rider") {
+                            TextField("Username", text: $username)
+                                .textContentType(.username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("Device password", text: $password)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { Task { await signIn() } }
+                            Button("Sign in") { Task { await signIn() } }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                        Text(status).foregroundStyle(.secondary)
-                        Link("App installation & updates",destination:URL(string:"https://dev.gokulsweets.in/downloads/apps")!)
-                        if updateAvailable { Text("A newer Gokul Rider build is available.") }
+                    } else {
+                        Button("Refresh trips") { Task { await refresh() } }.disabled(busy)
+                    }
+                    Text(status).foregroundStyle(.secondary)
+                    if !DeviceAccess.read().isEmpty && (tripUpdatePending || !tripRecovery.isEmpty) {
+                        Section("Trip update") {
+                            Text(tripUpdatePending ? "Trip update unconfirmed. Check the current trip before trying again." : tripRecovery)
+                            Button("Check current trip") { Task { await refresh() } }.disabled(busy)
+                            if tripSnapshotAvailable {
+                                Button("Dismiss trip update") {
+                                    tripUpdatePending = false
+                                    tripRecovery = ""
+                                }
+                                .disabled(busy)
+                            }
+                        }
                     }
                     if let workspace {
-                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
-                            Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
-                            Text(activeShift && !pendingShiftStop.isEmpty
-                                 ? "Location stopped on this phone. The shift change will sync when connected."
-                                 : position.health(workspace.locationStatus, onDuty: activeShift))
-                                .foregroundStyle(.secondary)
-                            Button("Enable location for matching") { position.enable() }
-                            Button("Enable delivery alerts") { Task { status=await push.enable() } }
-                            Text(push.health).font(.footnote).foregroundStyle(.secondary)
-                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
-                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
-                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
-                        }
                         ForEach(trips) { trip in
                             Section {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -122,19 +139,38 @@ struct RiderWorkspaceView: View {
                                         .font(.title2.bold()).foregroundStyle(accent)
                                     Text(String(format: "%.1f km · Pickup %@", Double(trip.metres)/1000, ist(trip.departure)))
                                         .foregroundStyle(.secondary)
+                                    if trip.state == "IN_PROGRESS" {
+                                        Text(trip.liveRoadForecast == true
+                                             ? "Expected branch return \(ist(trip.returnAt))"
+                                             : "Live road estimate unavailable. Confirm timing with dispatch.")
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if let payout=trip.payout {Text(String(format:"Estimated payout ₹%.0f",payout)).font(.headline)}
                                 }
+                                if trip.state == "ACCEPTED" {
+                                    Button("Show branch pickup code") {
+                                        Task { await showPickupCode(trip) }
+                                    }
+                                    .buttonStyle(.borderedProminent).disabled(busy)
+                                }
+                                let nextOrder = trip.stops.first(where: { $0.state == "OUT_FOR_DELIVERY" })?.orderId
                                 ForEach(trip.stops) { stop in
                                     HStack(alignment: .top, spacing: 12) {
                                         Text("\(stop.sequence)").font(.headline).foregroundStyle(.white)
                                             .frame(width: 32,height: 32).background(accent).clipShape(Circle())
                                         VStack(alignment: .leading,spacing: 5) {
+                                            if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
+                                                Text("Next stop").font(.headline).foregroundStyle(accent)
+                                            }
                                             Text(stop.orderNumber).font(.headline)
                                             Text(stop.address).foregroundStyle(.secondary)
-                                            Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized) · ETA \(ist(stop.eta))").font(.footnote)
+                                            Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
+                                            if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
+                                                Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
+                                            }
                                             if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
                                                 if let url = directionsURL(stop.address) {
-                                                    Link("Directions", destination: url)
+                                                    Link("Get directions", destination: url)
                                                 }
                                                 Button("Confirm delivered") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
                                             }
@@ -156,11 +192,31 @@ struct RiderWorkspaceView: View {
                                 }
                             }
                         }
+                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
+                            Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
+                            Text(activeShift && !pendingShiftStop.isEmpty
+                                 ? "Location stopped on this phone. The shift change will sync when connected."
+                                 : position.health(workspace.locationStatus, onDuty: activeShift))
+                                .foregroundStyle(.secondary)
+                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
+                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
+                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
+                        }
                         Section("My deliveries") {
                             if workspace.jobs.isEmpty { Text("No active assignments.") }
                             ForEach(workspace.jobs) { job in
                                 Text("\(job.orderNumber) · \(job.state.capitalized)")
                             }
+                        }
+                    }
+                    if !DeviceAccess.read().isEmpty {
+                        DisclosureGroup("Device settings") {
+                            Button("Enable location for matching") { position.enable() }
+                            Button("Enable delivery alerts") { Task { status = await push.enable() } }
+                            Text(push.health).font(.footnote).foregroundStyle(.secondary)
+                            Link("App installation & updates", destination: EnvironmentProbe.catalogue)
+                            if updateAvailable { Text("A newer Gokul Rider build is available.") }
+                            Button("Sign out", role: .destructive) { signOutConfirmation = true }
                         }
                     }
                 }
@@ -170,8 +226,37 @@ struct RiderWorkspaceView: View {
                 Text("Gokul Rider").accessibilityAddTraits(.isHeader)
             }
         }
-        .alert("Confirm customer handover",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
-            TextField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
+        .confirmationDialog("Sign out of this device?", isPresented: $signOutConfirmation, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive, action: signOut)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Location sharing stops on this phone. A supervisor must approve this device again.")
+        }
+        .sheet(item: $branchPickupCode) { proof in
+            VStack(spacing: 22) {
+                Text("Branch pickup code").font(.title.bold())
+                if let code = proof.code {
+                    Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
+                        .privacySensitive()
+                    Text("Show this code to branch staff at pickup.")
+                        .multilineTextAlignment(.center)
+                    if let expiry = proof.expiration {
+                        Text("Valid until \(ist(Int64(expiry.timeIntervalSince1970)))")
+                    }
+                } else {
+                    Text("Too many wrong tries").font(.headline)
+                    if let expiry = proof.expiration {
+                        Text("Ask for a new code after \(ist(Int64(expiry.timeIntervalSince1970))).")
+                    }
+                    Text("Close this screen, then tap Show branch pickup code again.")
+                        .multilineTextAlignment(.center)
+                }
+                Button("Done") { branchPickupCode = nil }.buttonStyle(.borderedProminent)
+            }
+            .padding(26)
+        }
+        .alert("Enter delivery code",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
+            SecureField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
             Button("Confirm") {
                 if let stop=confirm, deliveryCode.range(of:"^[0-9]{4}$",options:.regularExpression) != nil {
                     let code=deliveryCode
@@ -185,7 +270,11 @@ struct RiderWorkspaceView: View {
             if phase == .active && !DeviceAccess.read().isEmpty { Task { await refresh() } }
         }
         .task(id: phase) {
-            guard phase == .active else { revision += 1; workspace = nil; trips = []; return }
+            guard phase == .active else {
+                revision += 1; workspace = nil; trips = []; tripSnapshotAvailable = false
+                branchPickupCode = nil
+                return
+            }
             while !Task.isCancelled {
                 if !DeviceAccess.read().isEmpty { await refresh(activeShift ? "HEARTBEAT" : nil) }
                 try? await Task.sleep(for: .seconds(8))
@@ -193,9 +282,42 @@ struct RiderWorkspaceView: View {
         }
     }
 
+    private func signIn() async {
+        guard !busy else { return }
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !password.isEmpty else {
+            status = "Enter your username and device password."
+            return
+        }
+        busy = true
+        let currentRevision = revision
+        status = "Signing in…"
+        do {
+            let session = try await DeviceAPI.signIn(role: "rider", username: username, password: password)
+            busy = false
+            guard !Task.isCancelled, phase == .active, revision == currentRevision else { return }
+            token = session
+            password = ""
+            DeviceAccess.save(session)
+            await refresh()
+        } catch {
+            busy = false
+            guard !Task.isCancelled, phase == .active, revision == currentRevision else { return }
+            if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
+                status = "Check the username and device password, or ask your supervisor for a new approval."
+            } else {
+                status = "Could not sign in. Check your connection and try again."
+            }
+        }
+    }
+
     private func refresh(_ command: String? = nil) async {
         let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, entered.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else { return }
+        guard !busy else { return }
+        guard entered.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            status = "Enter the rider credential issued by your branch supervisor."
+            return
+        }
         busy = true
         let requestRevision = revision
         defer { busy = false }
@@ -229,10 +351,12 @@ struct RiderWorkspaceView: View {
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
                 tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
                 trips = live.trips
+                tripSnapshotAvailable = true
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }
                 trips = []
+                tripSnapshotAvailable = false
                 status = "Trip list unavailable. Refresh to check your assignments."
                 return
             }
@@ -243,8 +367,11 @@ struct RiderWorkspaceView: View {
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
             workspace = nil
             trips = []
+            tripSnapshotAvailable = false
             if let failure = error as? DeviceAPI.Failure, [401,403].contains(failure.status) {
                 pendingShiftStop = ""
+                tripUpdatePending = false
+                tripRecovery = ""
                 DeviceAccess.clear()
                 token = ""
                 activeShift = false
@@ -283,21 +410,61 @@ struct RiderWorkspaceView: View {
         return formatter.string(from:Date(timeIntervalSince1970:Double(seconds)))
     }
 
+    private func showPickupCode(_ trip: Trip) async {
+        let credential = DeviceAccess.read()
+        guard !busy, phase == .active, !credential.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await DeviceAPI.request("rider/trips/\(trip.id)/pickup-code",
+                                                   method: "POST", token: credential)
+            let proof = try JSONDecoder().decode(BranchPickupCode.self, from: data)
+            guard phase == .active, credential == DeviceAccess.read() else { return }
+            branchPickupCode = proof
+        } catch {
+            if phase == .active, credential == DeviceAccess.read() {
+                status = "Could not get your pickup code. Check your shift and try again."
+            }
+        }
+    }
+
     private func tripAction(_ path:String,body:[String:String]?=nil) async {
         let old=DeviceAccess.read()
         guard !busy,!old.isEmpty else{return}
         busy=true
-        do {_ = try await DeviceAPI.request(path,method:"POST",token:old,body:body)}
-        catch let failure as DeviceAPI.Failure {status=path.hasSuffix("/complete") && [400,409].contains(failure.status) ? "Delivery not confirmed. Check the code and delivery window, or contact your supervisor." : "Trip changed. Refresh to check its state."}
-        catch {status="Could not confirm the trip response. Refresh its current state."}
-        busy=false
-        if old==DeviceAccess.read() {await refresh()}
+        tripUpdatePending = true
+        tripSnapshotAvailable = false
+        let uncertain = "Trip update unconfirmed. Check the current trip before trying again."
+        var feedback = ""
+        do {
+            _ = try await DeviceAPI.request(path, method: "POST", token: old, body: body)
+        } catch let failure as DeviceAPI.Failure {
+            if [408, 429].contains(failure.status) || failure.status >= 500 {
+                feedback = uncertain
+            } else if path.hasSuffix("/complete") && [400, 409].contains(failure.status) {
+                feedback = "Delivery rejected. Check the customer code and current stop."
+            } else {
+                feedback = "Decision rejected. Review the current trip before trying again."
+            }
+        } catch {
+            feedback = uncertain
+        }
+        busy = false
+        if old == DeviceAccess.read() {
+            tripUpdatePending = feedback == uncertain
+            tripRecovery = feedback
+            await refresh()
+        }
     }
 
     private func signOut() {
         let old = DeviceAccess.read()
         revision += 1
         pendingShiftStop = ""
+        tripUpdatePending = false
+        tripSnapshotAvailable = false
+        tripRecovery = ""
+        branchPickupCode = nil
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast

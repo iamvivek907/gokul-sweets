@@ -8,7 +8,7 @@ type Rider = {riderId: number; name: string; active: boolean; presence: string; 
 /** Branch-scoped rider device approvals and live dispatch presence. */
 export default function RiderDeviceRoster({path, authorization, canManage}: {path: string; authorization: string; canManage: boolean}) {
     const [riders, setRiders] = useState<Rider[]>([]);
-    const [credential, setCredential] = useState("");
+    const [credential, setCredential] = useState<{username: string; token: string} | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
     const [available, setAvailable] = useState(false);
@@ -46,15 +46,15 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
         if (action === "suspend" && !window.confirm("Suspend this rider and revoke their device? Resolve any active delivery first.")) return;
         setBusy(true);
         setMessage("");
-        setCredential("");
+        setCredential(null);
         try {
             const response = await adminFetch(endpoint + "/" + rider.riderId + (action === "suspend" ? "?suspend=true" : action==="reactivate"?"/reactivate":""), authorization, {
                 method: action === "approve" || action==="reactivate" ? "POST" : "DELETE", signal: controller.signal
             });
             if (!response.ok) throw new Error("Action unavailable");
             if (action === "approve") {
-                const result = await response.json() as {token: string};
-                if (!controller.signal.aborted) setCredential(result.token);
+                const result = await response.json() as {token: string; username: string};
+                if (!controller.signal.aborted) setCredential(result);
             }
             if (!controller.signal.aborted) {
                 setRiders(current => current.map(row => row.riderId === rider.riderId ? {
@@ -73,9 +73,10 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
         <h2 className="text-lg font-bold">Rider devices and shifts</h2>
         {message && <p role="status" className="text-sm">{message}</p>}
         {credential && <div className="my-3 rounded border p-3">
-            <label htmlFor="rider-token">Approved credential for the rider</label>
-            <input id="rider-token" value={credential} readOnly autoComplete="off" className="my-2 block w-full rounded border p-2 font-mono" />
-            <button className="min-h-11 rounded border px-3" onClick={() => setCredential("")}>Hide credential</button>
+            <p className="mb-2">Username <strong>{credential.username}</strong></p>
+            <label htmlFor="rider-token">Device password</label>
+            <input id="rider-token" value={credential.token} readOnly autoComplete="off" className="my-2 block w-full rounded border p-2 font-mono" />
+            <button className="min-h-11 rounded border px-3" onClick={() => setCredential(null)}>Hide sign-in details</button>
         </div>}
         {riders.map(rider => <div key={rider.riderId} className="flex flex-wrap items-center gap-2 border-t py-3">
             <div className="min-w-48 flex-1">

@@ -432,7 +432,10 @@ public class AdminOrderQueryService {
                     window == null ? null : window.end(),
                     order.getDeliveryAddressLine(),
                     order.getDeliveryLocality(),
-                    order.getDeliveryPostalCode());
+                    order.getDeliveryPostalCode(),
+                    order.getOrderStatus() == OrderStatus.PREPARING
+                            ? order.getDeliveryPreparationAuditId()
+                            : null);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, AdminOrderQueryService.class, "getOrder(String)");

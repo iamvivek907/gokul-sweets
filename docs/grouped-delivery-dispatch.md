@@ -75,10 +75,17 @@ The portal and rider app display the estimated rider payout, separately from the
    complete trip. Offers expire after 45 seconds, release the order reservations, and avoid
    immediately repeating a refused/expired offer to the same rider. The app polls while active;
    background arrival and sound require physical testing and further rider notification support.
-3. Staff sees the grouped pickup list. Confirm all pickups on the branch dispatch desk after
-   all packages are ready. Existing staff order transitions and permissions perform the
-   dispatch in a transaction, checking current rider eligibility and the whole group's readiness.
-4. The rider sees only destinations of accepted trips. Confirm each delivered stop; existing
+3. Staff sees the grouped pickup list. At the branch, the assigned rider opens **Show branch
+   pickup code** in the Rider app. The dispatcher matches every package label to the listed
+   orders and enters the six-digit code in Delivery Dispatch. The server validates the current
+   rider device, exact trip membership and whole group's readiness, then consumes the code and
+   records custody in one transaction. Wrong codes are limited to five attempts per five-minute
+   code. The branch code is distinct from the customer's delivery code.
+   After five wrong entries the Rider app shows when a new code can be requested. For a
+   code-free single-order handover, a branch supervisor must verify custody in person and
+   record the reason in Admin Orders. Delivery Dispatch keeps an audit entry for the order.
+4. The rider sees only destinations of accepted trips. After handing over a stop, ask the customer
+   for their private four-digit delivery code and enter it to confirm the stop. Existing
    loyalty and customer notification effects run once for the delivered transition. Customer
    order detail exposes only its own estimated arrival. A changed route ETA does not change
    the promised window.
@@ -212,3 +219,55 @@ Before enabling the Sprint 4 pilot, repeat these cases on the updated builds.
 - Repeat Pause and End Shift on Android while a slow workspace refresh is running. The phone must save the stop and stop sharing immediately. If an earlier request completes, it must not clear the newer stop.
 - With PhonePe selected, check a delivery window that leaves less than the provider minimum, the request timeout and one minute to reach payment. It must no longer appear as available or accept a new reservation. For an eligible window, allow time for the separate reservation and payment requests and verify that checkout still opens within the provider deadline.
 - Set the device clock ahead and behind before receiving a Rider offer push. Check that the alert arrives while the provider can deliver it and tapping the alert loads live offer state.
+
+## Sprint 5 operations and recovery
+
+| Story | DEV check |
+| --- | --- |
+| GET-25 | Drop a response after payment, a staff decision or rider handover. Refresh the authorized order or workspace. A pending outcome should prompt verification of the current state before any deliberate retry. Delivery codes remain only in the handover dialog and request. |
+| GET-32 | Record and reconcile a manually booked courier in Delivery Dispatch → Partner fallback. Verify pickup against the booking reference and check that the order moves to Out for delivery without a roster rider. A branch manager with delivery confirmation permission verifies proof against that reference after the delivery window opens. Check that the order moves to Delivered and the audit lists who verified each step. Release a booking before assigning a roster rider or making a replacement. Collected partner orders cannot be released from this panel. |
+| GET-33 | Compare last-stop completion with the later branch return. Check the running route with fresh and stale GPS and a routing outage. The board gives a manual dispatch path when there is no road route. A customer estimate requires a fresh road calculation and rider sample. |
+| GET-37 | Publish a revised kitchen readiness time on a delivery order. Open its notification on the authorized account and confirm that the booked window stays visible. Paid, accepted, ready, collected and delivered appear separately. |
+| GET-39 | On the delivery exceptions panel, check missed acceptance, unassigned deliveries, custody exceptions and pending refunds. Pause new delivery checkout for one branch and confirm pickup and active order or payment recovery remain available. Review the named audit entries. |
+| GET-40 | From the protected DEV workflows, decrypt the pilot archive and install both signed apps on approved devices. Upgrade in place and verify independent identities, the DEV backend and push registration. |
+
+Delivery-only pauses apply to new reservations and are serialized with the final window hold.
+An unconfirmed external booking blocks handover until staff resolves it. The existing verified
+transfer flow still owns changes to collected grouped trips. Save proof codes in neither the
+dispatch notes nor partner references.
+
+The native Staff queue opens on orders that need a reply. Staff can switch to handled orders
+or search both lists by order number. Each list uses 25-order pages in response-deadline order.
+A page starts after the last order on the previous page, even when another operator handled or
+removed that order. For high volume drills, use
+more than 100 paid orders and verify the last page, order-number search and branch isolation.
+
+Before cancelling a ready order with an active partner booking, verify and record the courier's
+release in Delivery Dispatch. This preserves the reconciliation record and avoids a courier
+arriving for an already cancelled order.
+
+Partner bookings awaiting confirmation, pickup or delivery remain on the dispatch board after
+their delivery date. If a second dispatcher changes a booking while the form is open, review
+the latest booking before submitting a new decision. After a lost response, check the recorded
+state before arranging a replacement.
+
+## Recovery at the branch
+
+For a ready order whose assigned rider did not collect it, choose **Rider did not collect**
+and record the reason. That releases the assignment for a replacement rider or a partner.
+For a collected partner order, a branch supervisor can verify a return only after the branch
+has received the parcel. Record the return against the current partner reference. The order
+keeps its original kitchen-ready time. If the holding limit has elapsed, the order goes to
+**Preparing** and kitchen staff must prepare it afresh and mark it ready before handover. A
+parcel still within its original holding limit returns to **Ready at branch**. If its limit
+expires while waiting, release any booking or assignment and choose **Send back to kitchen**
+in the searchable **Expired returned parcels** list in Delivery Exceptions. Staff can find an
+order even if other exceptions fill the main dashboard. Each remake appears as **Fresh
+preparation** on the Order Desk and queues a separate kitchen print job. The updated print
+agent labels the ticket **FRESH PREPARATION - REMAKE**. The customer
+gets a return notification and a new dispatch notification when a replacement takes custody.
+Delivery Operations records each verified return in its audit.
+
+During a dispatch pilot rollback, a branch manager can resume an existing checkout pause and
+reconcile already booked or collected partner orders from Delivery Exceptions.
+The partner pickup guard stays in place until branch staff reconcile the booking.

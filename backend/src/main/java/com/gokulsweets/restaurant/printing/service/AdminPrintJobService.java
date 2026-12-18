@@ -4,9 +4,11 @@ import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobCountsResponse;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobPageResponse;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobResponse;
+import com.gokulsweets.restaurant.printing.dto.admin.ExpiredPrintClaimResolution;
 import com.gokulsweets.restaurant.printing.entity.PrintJob;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.repository.AdminPrintJobRepository;
+import com.gokulsweets.restaurant.printing.repository.PrintJobRepository;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 
@@ -22,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 /** Coordinates admin print job operations. */
 @Service
@@ -35,6 +38,7 @@ public class AdminPrintJobService {
     private static final int MAX_PAGE_SIZE = AppConstant.ADMIN_PRINT_JOB_SERVICE_MAX_PAGE_SIZE;
 
     private final AdminPrintJobRepository printJobRepository;
+    private final PrintJobRepository claimRepository;
 
     private final StaffAuthorizationService staffAuthorizationService;
 
@@ -158,25 +162,17 @@ public class AdminPrintJobService {
                         HttpStatus.CONFLICT,
                         "A printed job cannot be retried as the same print job.");
             }
+            if (printJob.getStatus() == PrintJobStatus.SUPERSEDED) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This kitchen preparation has already ended.");
+            }
             if (printJob.getStatus() == PrintJobStatus.CLAIMED) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "The print job is currently claimed by a print agent.");
             }
-            LocalDateTime now = LocalDateTime.now();
-            /*
-             * Explicit staff retry resets the automatic attempt budget.
-             */
-            printJob.setAttemptCount(0);
-            printJob.setStatus(PrintJobStatus.QUEUED);
-            printJob.setNextAttemptAt(now);
-            printJob.setFailedAt(null);
-            printJob.setLastErrorCode(null);
-            printJob.setLastErrorMessage(null);
-            printJob.setClaimToken(null);
-            printJob.setClaimedByAgent(null);
-            printJob.setClaimedAt(null);
-            printJob.setClaimExpiresAt(null);
+            clearClaim(printJob);
+            requeue(printJob, LocalDateTime.now());
             PrintJob saved = printJobRepository.saveAndFlush(printJob);
             log.info(
                     "Admin manually requeued print job: printJobId={}, kotId={}, branchId={}",
@@ -187,6 +183,128 @@ public class AdminPrintJobService {
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, AdminPrintJobService.class, "retry(Long)");
+        }
+    }
+
+    /**
+     * Resolves a final claim stranded before a receipt reached the server. A live or changed claim
+     * requires a fresh review. Retry only after staff rule out an existing print.
+     */
+    @Transactional
+    public AdminPrintJobResponse resolveExpiredClaim(
+            Long printJobId, ExpiredPrintClaimResolution request) {
+        final long started =
+                MethodTiming.start(
+                        AdminPrintJobService.class,
+                        "resolveExpiredClaim(Long,ExpiredPrintClaimResolution)");
+        try {
+            staffAuthorizationService.requirePermission(PermissionName.ORDER_START_PREPARATION);
+            PrintJob job =
+                    claimRepository
+                            .findForAcknowledgement(printJobId)
+                            .orElseThrow(
+                                    () ->
+                                            new ResponseStatusException(
+                                                    HttpStatus.NOT_FOUND,
+                                                    "Print job does not exist."));
+            staffAuthorizationService.requireBranchAccess(job.getBranch().getId());
+            if (!request.paperAndSpoolerChecked() || request.outcome() == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Check the paper and printer queue before resolving the ticket.");
+            }
+            LocalDateTime now = LocalDateTime.now();
+            if (!isExpiredFinalClaim(job, now)
+                    || !Objects.equals(request.claimExpiresAt(), job.getClaimExpiresAt())) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "The print claim changed. Refresh the queue and check the ticket again.");
+            }
+
+            if (job.getClaimToken() != null && job.getClaimedByAgent() != null) {
+                claimRepository.recordStaffResolution(
+                        printJobId, job.getClaimToken(), job.getClaimedByAgent());
+            }
+
+            // A late no-write or operator retry receipt for this claim must not alter a newer
+            // claim.
+            job.setFailedClaimToken(job.getClaimToken());
+            job.setFailedClaimAgent(job.getClaimedByAgent());
+            clearClaim(job);
+            if (request.outcome() == ExpiredPrintClaimResolution.Outcome.PRINTED) {
+                job.setStatus(PrintJobStatus.PRINTED);
+                job.setPrintedAt(now);
+                job.setNextAttemptAt(null);
+            } else if (claimRepository.isObsoletePreparation(printJobId)) {
+                job.setStatus(PrintJobStatus.SUPERSEDED);
+                job.setNextAttemptAt(null);
+            } else {
+                requeue(job, now);
+            }
+            PrintJob resolved = claimRepository.saveAndFlush(job);
+            log.info(
+                    "Staff reconciled expired print claim: printJobId={}, branchId={}, outcome={},"
+                            + " status={}",
+                    printJobId,
+                    job.getBranch().getId(),
+                    request.outcome(),
+                    resolved.getStatus());
+            return toResponse(resolved);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminPrintJobService.class,
+                    "resolveExpiredClaim(Long,ExpiredPrintClaimResolution)");
+        }
+    }
+
+    /**
+     * A final expired claim needs staff verification because it cannot be reclaimed automatically.
+     */
+    private boolean isExpiredFinalClaim(PrintJob job, LocalDateTime now) {
+        final long started =
+                MethodTiming.start(
+                        AdminPrintJobService.class, "isExpiredFinalClaim(PrintJob,LocalDateTime)");
+        try {
+            return job.getStatus() == PrintJobStatus.CLAIMED
+                    && job.getClaimExpiresAt() != null
+                    && !job.getClaimExpiresAt().isAfter(now)
+                    && job.getAttemptCount() >= job.getMaxAttempts();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminPrintJobService.class,
+                    "isExpiredFinalClaim(PrintJob,LocalDateTime)");
+        }
+    }
+
+    /** Restores the automatic attempt budget after an operator approves a retry. */
+    private void requeue(PrintJob job, LocalDateTime now) {
+        final long started =
+                MethodTiming.start(AdminPrintJobService.class, "requeue(PrintJob,LocalDateTime)");
+        try {
+            job.setAttemptCount(0);
+            job.setStatus(PrintJobStatus.QUEUED);
+            job.setNextAttemptAt(now);
+            job.setFailedAt(null);
+            job.setLastErrorCode(null);
+            job.setLastErrorMessage(null);
+        } finally {
+            MethodTiming.finish(
+                    started, AdminPrintJobService.class, "requeue(PrintJob,LocalDateTime)");
+        }
+    }
+
+    /** Releases the live claim while keeping any previously recorded receipt. */
+    private void clearClaim(PrintJob job) {
+        final long started = MethodTiming.start(AdminPrintJobService.class, "clearClaim(PrintJob)");
+        try {
+            job.setClaimToken(null);
+            job.setClaimedByAgent(null);
+            job.setClaimedAt(null);
+            job.setClaimExpiresAt(null);
+        } finally {
+            MethodTiming.finish(started, AdminPrintJobService.class, "clearClaim(PrintJob)");
         }
     }
 
@@ -249,6 +367,7 @@ public class AdminPrintJobService {
                     printJob.getClaimedByAgent(),
                     printJob.getClaimedAt(),
                     printJob.getClaimExpiresAt(),
+                    isExpiredFinalClaim(printJob, LocalDateTime.now()),
                     printJob.getQueuedAt(),
                     printJob.getFirstAttemptAt(),
                     printJob.getLastAttemptAt(),

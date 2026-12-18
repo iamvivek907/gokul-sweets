@@ -258,7 +258,10 @@ ON CONFLICT DO NOTHING
                     """
 INSERT INTO customer_notification_events(environment, subject_id, event_key, kind,
     target_type, target_id, title, message)
-SELECT own.environment, own.verified_subject_id, 'order:' || o.id || ':' || o.order_status,
+SELECT own.environment, own.verified_subject_id, 'order:' || o.id || ':' || o.order_status ||
+    CASE WHEN o.order_status='OUT_FOR_DELIVERY' THEN COALESCE(
+        ':return:' || (SELECT max(a.id)::text FROM delivery_operations_audit a
+                        WHERE a.order_id=o.id AND a.action='PARTNER_RETURNED'), '') ELSE '' END,
     o.order_status, 'ORDER', o.order_number,
     CASE o.order_status WHEN 'CONFIRMED' THEN 'Your order is confirmed'
          WHEN 'PREPARING' THEN 'Freshly preparing your order'

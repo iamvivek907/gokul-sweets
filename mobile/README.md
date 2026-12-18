@@ -63,6 +63,10 @@ The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after th
 
 ### Android — signed release publication
 
+The signing job checks the deployed DEV compatibility endpoint and requires both approved sign-in
+flows to be enabled. If the check fails, deploy the backend, enable secure staff sessions and both device flags, then
+rerun **Verify Android apps** on DEV.
+
 The public GitHub repository is the default APK host. No extra bucket, web-server token or frontend redeployment is needed for each update. Configure the protected **android-dev-signing** environment with the two persistent signing secrets above, merge the reviewed change to DEV, and run **Verify Android apps** on DEV. The first successfully signed publication appears on the DEV installation centre within its five-minute refresh interval.
 
 - Each workflow run allocates a monotonic Android versionCode; reruns use the same code. Both APKs must have the same signing certificate, package IDs and version. The publisher compares certificate fingerprints and version history against retained release metadata and refuses downgraded or conflicting versions. Withdrawing an older APK asset does not block a higher correctly signed build; retain the historical release metadata for signing-key continuity. A retry of an incomplete or withdrawn same-build release fails closed rather than overwriting its assets.
@@ -82,3 +86,47 @@ Set backend `GOKUL_MOBILE_RECOMMENDED_BUILD` only for the iOS compatibility hint
 ### On-duty location and delivery handover
 
 Android now starts a location-typed foreground service from the visible app after an active shift is confirmed; iOS uses Core Location background mode with its visible indicator. Neither collects off duty. Pausing, ending the shift, signing out, revocation or a rejected location request stops sharing. A killed process, revoked permission, stale GPS or loss of network cannot be made available by a UI-only heartbeat. Actual lock-screen and navigation coverage must be rehearsed on signed Android and iPhone devices. The four-digit customer delivery code confirms grouped deliveries; supervisors can explicitly confirm an exception in the web desk, with a recorded actor. Customers without a verified order-owner session must contact their branch for the supervised exception.
+
+### Protected pilot distribution
+
+The owner administrator is accountable for release approval. The branch pilot
+lead verifies device installation, in-place upgrade and push registration for
+Staff and Rider before widening distribution.
+
+- Android DEV uses the existing Staff and Rider signing key and app IDs.
+  Run **Verify Android apps** on `dev` with **private_pilot** enabled to obtain
+  an encrypted signed pilot archive. The private run skips catalogue publication.
+  The existing public DEV catalogue still serves the normal DEV release workflow.
+- iOS DEV uses `in.gokulsweets.staff.dev` and `in.gokulsweets.rider.dev`. Run
+  **Verify iOS apps** on `dev` with **private_pilot** enabled after setting up
+  `ios-dev-signing` with the DEV team variable, an Apple Distribution
+  certificate and its password, and individual Ad Hoc profiles containing the
+  authorized devices. Distribution-signed DEV apps use the APNs production
+  transport with DEV bundle IDs and the DEV backend. Simulator workflows
+  require none of these secrets.
+- Both pilot workflows require the `MOBILE_PILOT_PASSPHRASE` environment secret.
+  Exchange the passphrase only through an approved private channel. Download the
+  encrypted artifact, decrypt with `gpg --decrypt`, and extract the resulting
+  tar archive. Keep raw packages and signing materials off public storage.
+- Production build configurations have distinct IDs, API origins and push
+  settings. Android production variables start with `PRODUCTION_` and never
+  read the DEV Firebase values. iOS Production uses the production bundle IDs
+  and APNs environment. Production signing and distribution require protected
+  production credentials and explicit release approval.
+
+The DEV signing environments should allow only the DEV branch. Configure
+required reviewers where supported and leave production credentials out of DEV.
+Physical-device installation and upgrade remain release acceptance checks.
+
+### Staff and Rider sign-in
+
+Approve the phone in **Order Desk → Staff app devices** or **Delivery Dispatch → Rider devices
+and shifts**. The approval displays a username and device password. Share both directly with
+the person using the phone. The Staff username comes from the staff web account. Rider usernames
+come from the branch roster. Staff use the issued device password on the phone and their usual
+web password in the Admin portal.
+
+The first successful sign-in binds that approval to the app installation. If the response is lost,
+retry with the same details on the same phone. Signing out online revokes the approval.
+A replacement phone needs a fresh approval. Staff can search by order number or page through
+the queue in response-deadline order, even while another device handles orders.

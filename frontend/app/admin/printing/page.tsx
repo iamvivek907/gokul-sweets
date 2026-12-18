@@ -18,7 +18,8 @@ import {
 import {
     getAdminPrintJobCounts,
     getAdminPrintJobs,
-    retryAdminPrintJob
+    retryAdminPrintJob,
+    resolveExpiredPrintClaim
 } from "@/services/adminPrintJobsApi";
 
 import {
@@ -29,6 +30,7 @@ import type {
     AdminPrintJob,
     AdminPrintJobCounts,
     AdminPrintJobPageResponse,
+    ExpiredPrintClaimOutcome,
     PrintJobStatus
 } from "@/types/adminPrintJobs";
 
@@ -115,6 +117,9 @@ function formatStatus(
 
         case "FAILED":
             return "Failed";
+
+        case "SUPERSEDED":
+            return "Preparation ended";
 
         default:
             return status;
@@ -950,7 +955,8 @@ export default function AdminPrintingPage() {
      */
 
     async function handleRetry(
-        job: AdminPrintJob
+        job: AdminPrintJob,
+        outcome?: ExpiredPrintClaimOutcome
     ) {
 
         if (
@@ -958,7 +964,7 @@ export default function AdminPrintingPage() {
             ||
             retryingJobId !== null
             ||
-            job.status !== "FAILED"
+            (outcome ? !job.expiredFinalClaim || !job.claimExpiresAt : job.status !== "FAILED")
         ) {
 
             return;
@@ -967,7 +973,11 @@ export default function AdminPrintingPage() {
 
         const confirmed =
             window.confirm(
-                `Retry print job #${job.id} for ${job.kotNumber}?`
+                outcome === "PRINTED"
+                    ? `Confirm you checked the paper and printer queue, and ticket ${job.kotNumber} already printed.`
+                    : outcome === "RETRY"
+                        ? `Confirm you checked the paper and printer queue, found no printed ticket for ${job.kotNumber}, and cancelled any unfinished copy.`
+                        : `Retry print job #${job.id} for ${job.kotNumber}?`
             );
 
 
@@ -993,14 +1003,13 @@ export default function AdminPrintingPage() {
 
         try {
 
-            await retryAdminPrintJob(
-                job.id,
-                authorization
-            );
-
-
+            const updated = outcome
+                ? await resolveExpiredPrintClaim(job, outcome, authorization)
+                : await retryAdminPrintJob(job.id, authorization);
             setSuccess(
-                `Print job #${job.id} has been requeued.`
+                updated.status === "PRINTED" ? `Print job #${job.id} was marked printed.`
+                    : updated.status === "SUPERSEDED" ? `Print job #${job.id} was closed because preparation ended.`
+                        : `Print job #${job.id} has been requeued.`
             );
 
 
@@ -1011,7 +1020,7 @@ export default function AdminPrintingPage() {
             setError(
                 exception instanceof Error
                     ? exception.message
-                    : "Unable to retry print job."
+                    : "Unable to update the print job."
             );
 
         } finally {
@@ -2264,9 +2273,9 @@ export default function AdminPrintingPage() {
                                                                             `}
                                                                         >
                                                                             {
-                                                                                formatStatus(
-                                                                                    job.status
-                                                                                )
+                                                                                job.expiredFinalClaim
+                                                                                    ? "Needs review"
+                                                                                    : formatStatus(job.status)
                                                                             }
                                                                         </span>
 
@@ -2425,6 +2434,27 @@ export default function AdminPrintingPage() {
 
                                                             </div>
 
+
+                                                            {job.expiredFinalClaim && (
+                                                                <section aria-label="Expired print claim" className="mt-4 space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-stone-900">
+                                                                    <h3 className="font-semibold"><T text="Check this ticket" /></h3>
+                                                                    <p><T text="The agent did not confirm the final print attempt. Check the paper and printer queue for this ticket before choosing an outcome." /></p>
+                                                                    {canRetry && (
+                                                                        <div className="flex flex-wrap gap-2">
+                                                                            <button type="button" disabled={retryingJobId !== null}
+                                                                                className="min-h-11 rounded-xl border border-stone-400 bg-white px-4 font-semibold disabled:opacity-50"
+                                                                                onClick={() => void handleRetry(job, "PRINTED")}>
+                                                                                <T text="Ticket already printed" />
+                                                                            </button>
+                                                                            <button type="button" disabled={retryingJobId !== null}
+                                                                                className="min-h-11 rounded-xl bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50"
+                                                                                onClick={() => void handleRetry(job, "RETRY")}>
+                                                                                <T text="Retry after checking printer" />
+                                                                            </button>
+                                                                        </div>
+                                                                    )}
+                                                                </section>
+                                                            )}
 
                                                             {
                                                                 job.status === "FAILED"

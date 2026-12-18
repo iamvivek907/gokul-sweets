@@ -85,6 +85,20 @@ public class KotService {
         }
     }
 
+    /** Keeps one KOT per order and creates a new, labelled job for each remake. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void queueFreshPreparation(Order order, long preparationAuditId) {
+        final long started =
+                MethodTiming.start(KotService.class, "queueFreshPreparation(Order,long)");
+        try {
+            validateOrder(order);
+            Kot kot = kotRepository.findByOrderId(order.getId()).orElseGet(() -> createKot(order));
+            printJobService.queueFreshPreparation(kot, preparationAuditId);
+        } finally {
+            MethodTiming.finish(started, KotService.class, "queueFreshPreparation(Order,long)");
+        }
+    }
+
     /*
      * =========================================================
      * ADMIN: GET KOT BY KOT NUMBER

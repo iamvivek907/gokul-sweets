@@ -13,9 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -37,9 +35,21 @@ public final class MainActivity extends Activity {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private DeviceCredential vault;
-    private EditText credential;
+    private EditText username;
+    private EditText password;
+    private boolean signingIn;
     private TextView status;
     private TextView jobs;
+    private TextView tripRecovery;
+    private android.app.AlertDialog pickupCodeDialog;
+    private Button dismissTripRecovery;
+    private Button refreshButton;
+    private Button settingsButton;
+    private Button installLink;
+    private LinearLayout shiftControls;
+    private LinearLayout settings;
+    private boolean settingsOpen;
+    private long sessionGeneration;
     private TextView alertHealth;
     private TextView locationHealth;
 
@@ -62,6 +72,9 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean foreground;
     private boolean onShift;
+    private static final String TRIP_UPDATE_PENDING = "trip_update_pending";
+    private static final String UNCONFIRMED_TRIP =
+            "Trip update unconfirmed. Check the current trip before trying again.";
     private static final String PENDING_SHIFT_STOP = "pending_shift_stop";
     private String pendingShiftStop;
     private int shiftStopRevision;
@@ -110,94 +123,167 @@ public final class MainActivity extends Activity {
         title.setTextSize(26);
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         content.addView(title);
-        credential = new EditText(this);
-        credential.setHint("Approved rider credential");
-        credential.setSingleLine(true);
-        credential.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        credential.setSaveEnabled(false);
-        credential.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        credential.setText(vault.read());
-        content.addView(credential);
-        action(content, "Sign in / Refresh", () -> refresh(null));
-        action(content, "Enable location for matching", this::enableLocation);
-        locationHealth = new TextView(this);
-        content.addView(locationHealth);
-        action(content, "Enable delivery alerts", this::enableAlerts);
-        action(content, "Start shift", () -> refresh("ACTIVE"));
-        action(content, "Pause shift", () -> requestShiftStop("PAUSED"));
-        action(content, "End shift", () -> requestShiftStop("OFF_DUTY"));
-        action(
-                content,
-                "App installation & updates",
-                () ->
-                        startActivity(
-                                new Intent(
-                                        Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(
-                                                "https://dev.gokulsweets.in/downloads/apps"))));
-        action(content, "Sign out", this::signOut);
-        alertHealth = new TextView(this);
-        alertHealth.setText("Delivery alerts: check registration after signing in.");
-        alertHealth.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(alertHealth);
+        username = new EditText(this);
+        username.setHint("Username");
+        username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSingleLine(true);
+        content.addView(username);
+        password = new EditText(this);
+        password.setHint("Device password");
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        content.addView(password);
+
+        refreshButton = action(content, "Sign in", () -> {
+            if (vault.read().isEmpty()) signIn();
+            else refresh(null);
+        });
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setText("Enter the credential approved by your branch supervisor.");
+        status.setText("Enter the username and device password from your branch supervisor.");
         content.addView(status);
+        tripRecovery = new TextView(this);
+        tripRecovery.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if (!vault.read().isEmpty()
+                && getPreferences(MODE_PRIVATE).getBoolean(TRIP_UPDATE_PENDING, false)) {
+            tripRecovery.setText(UNCONFIRMED_TRIP);
+        }
+        content.addView(tripRecovery);
+        dismissTripRecovery =
+                action(
+                        content,
+                        "Dismiss trip update",
+                        () -> {
+                            markTripUpdatePending(false);
+                            tripRecovery.setText("");
+                            dismissTripRecovery.setVisibility(View.GONE);
+                        });
+        dismissTripRecovery.setVisibility(View.GONE);
         jobs = new TextView(this);
         content.addView(jobs);
         tripCards = new LinearLayout(this);
         tripCards.setOrientation(LinearLayout.VERTICAL);
         content.addView(tripCards);
-        credential.addTextChangedListener(
-                new TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
 
-                    @Override
-                    public void onTextChanged(
-                            CharSequence text, int start, int before, int count) {}
+        shiftControls = new LinearLayout(this);
+        shiftControls.setOrientation(LinearLayout.VERTICAL);
+        content.addView(shiftControls);
+        locationHealth = new TextView(this);
+        shiftControls.addView(locationHealth);
+        action(shiftControls, "Start shift", () -> refresh("ACTIVE"));
+        action(shiftControls, "Pause shift", () -> requestShiftStop("PAUSED"));
+        action(shiftControls, "End shift", () -> requestShiftStop("OFF_DUTY"));
 
-                    @Override
-                    public void afterTextChanged(Editable text) {
-                        ++revision;
-                        jobs.setText("");
-                        clearTrips();
-                        locationHealth.setText("");
-                        if (!text.toString().trim().equals(vault.read())) {
-                            String previous = vault.read();
-                            if (!previous.isEmpty()) rememberShiftStop(null);
-                            vault.clear();
-                            lastPushSync = 0;
-                            getSystemService(android.app.NotificationManager.class).cancelAll();
-                            onShift = false;
-                            stopLocation();
-                            if (!previous.isEmpty())
-                                worker.execute(
-                                        () -> {
-                                            try {
-                                                PrivateApi.request(
-                                                        "rider/session",
-                                                        "DELETE",
-                                                        previous,
-                                                        null,
-                                                        null);
-                                            } catch (Exception ignored) {
-                                                /* Stale presence expires automatically. */
-                                            }
-                                        });
-                        }
-                        status.setText("Refresh to verify the selected rider.");
-                    }
-                });
+        settingsButton =
+                action(
+                        content,
+                        "Device settings",
+                        () -> {
+                            settingsOpen = !settingsOpen;
+                            renderAccess();
+                        });
+        settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        content.addView(settings);
+        action(settings, "Enable location for matching", this::enableLocation);
+        action(settings, "Enable delivery alerts", this::enableAlerts);
+        alertHealth = new TextView(this);
+        alertHealth.setText("Delivery alerts: check registration after signing in.");
+        alertHealth.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        settings.addView(alertHealth);
+        installLink = action(content, "App installation & updates", this::openCatalogue);
+        action(settings, "App installation & updates", this::openCatalogue);
+        action(
+                settings,
+                "Sign out",
+                () ->
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle("Sign out of this device?")
+                                .setMessage(
+                                        "Location sharing stops on this phone. A supervisor must"
+                                                + " approve this device again.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Sign out", (dialog, which) -> signOut())
+                                .show());
+
+        renderAccess();
         scroll.addView(content);
         setContentView(scroll);
+    }
+
+    private void openCatalogue() {
+        startActivity(
+                new android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        Uri.parse(in.gokulsweets.mobile.core.BuildConfig.APP_CATALOGUE)));
+    }
+
+    private void signIn() {
+        if (signingIn || !foreground) return;
+        String name = username.getText().toString().trim();
+        String secret = password.getText().toString().trim();
+        if (name.isEmpty() || secret.isEmpty()) {
+            status.setText("Enter your username and device password.");
+            return;
+        }
+        signingIn = true;
+        refreshButton.setEnabled(false);
+        status.setText("Signing in…");
+        worker.execute(() -> {
+            String session = "";
+            String feedback = "Could not sign in. Check your connection and retry.";
+            try {
+                session = PrivateApi.signIn("rider", name, secret, vault.installationId());
+            } catch (PrivateApi.Rejected rejected) {
+                if (rejected.status == 401) {
+                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
+                }
+            } catch (Exception ignored) {
+                // Credentials and session responses stay out of logs.
+            }
+            String token = session;
+            String message = feedback;
+            runOnUiThread(() -> {
+                signingIn = false;
+                refreshButton.setEnabled(true);
+                if (isDestroyed() || !foreground) return;
+                if (token.isEmpty()) {
+                    status.setText(message);
+                    return;
+                }
+                vault.save(token);
+                password.setText("");
+                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                renderAccess();
+
+                refresh(null);
+            });
+        });
+    }
+
+    private void renderAccess() {
+        boolean signedIn = !vault.read().isEmpty();
+        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        refreshButton.setText(signedIn ? "Refresh trips" : "Sign in");
+        shiftControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
+        settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
+    }
+
+    private void markTripUpdatePending(boolean pending) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(TRIP_UPDATE_PENDING, pending).apply();
     }
 
     private Button action(LinearLayout content, String label, Runnable callback) {
         var button = new Button(this);
         button.setText(label);
+        button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
         content.addView(button);
         return button;
@@ -205,18 +291,14 @@ public final class MainActivity extends Activity {
 
     private void refresh(String command) {
         if (busy || !foreground) return;
-        String token = credential.getText().toString().trim();
+        String token = vault.read();
         if (!token.matches("[A-Za-z0-9_-]{43}")) {
             status.setText("Enter a valid rider credential.");
             return;
         }
-        if (!token.equals(vault.read())) {
-            if (command != null) {
-                status.setText("Sign in before changing your shift.");
-                return;
-            }
-            vault.clear();
-            onShift = false;
+        if (command != null && !token.equals(vault.read())) {
+            status.setText("Sign in before changing your shift.");
+            return;
         }
         final String shiftCommand =
                 pendingShiftStop != null && (command == null || "HEARTBEAT".equals(command))
@@ -285,7 +367,7 @@ public final class MainActivity extends Activity {
                                 if (isDestroyed()
                                         || !foreground
                                         || requestRevision != revision
-                                        || !token.equals(credential.getText().toString().trim()))
+                                        || !token.equals(vault.read()))
                                     return;
                                 if (acknowledged
                                         && requestedStopRevision == shiftStopRevision
@@ -295,13 +377,22 @@ public final class MainActivity extends Activity {
                                 if (invalid) {
                                     rememberShiftStop(null);
                                     vault.clear();
+                                    ++sessionGeneration;
+                                    markTripUpdatePending(false);
+                                    tripRecovery.setText("");
+                                    dismissTripRecovery.setVisibility(View.GONE);
+                                    settingsOpen = false;
+                                    renderAccess();
+                                    clearTrips();
+                                    jobs.setText("");
                                     onShift = false;
                                     stopLocation();
-                                    credential.setText("");
+                                    password.setText("");
                                     status.setText(
                                             "Device access expired or was revoked. Ask your"
                                                     + " supervisor to approve this device.");
                                 } else if (workspace == null) {
+                                    dismissTripRecovery.setVisibility(View.GONE);
                                     clearTrips();
                                     jobs.setText("");
                                     locationHealth.setText(
@@ -311,6 +402,7 @@ public final class MainActivity extends Activity {
                                                     + " before taking a job.");
                                 } else {
                                     if (!token.equals(vault.read())) vault.save(token);
+                                    renderAccess();
                                     String shift = workspace.optString("shift");
                                     onShift = "ACTIVE".equals(shift) || "STALE".equals(shift);
                                     if (System.currentTimeMillis() - lastPushSync > 60_000) {
@@ -323,6 +415,10 @@ public final class MainActivity extends Activity {
                                     tripServerTimeMillis = sampledServerTime;
                                     tripResponseElapsedMillis = sampledElapsed;
                                     renderTrips(currentTrips, token);
+                                    dismissTripRecovery.setVisibility(
+                                            currentTrips != null && tripRecovery.length() > 0
+                                                    ? View.VISIBLE
+                                                    : View.GONE);
                                     updateAvailable = needsUpdate;
                                     status.setText(
                                             workspace.optString("name")
@@ -455,7 +551,7 @@ public final class MainActivity extends Activity {
 
     private void requestShiftStop(String command) {
         String approved = vault.read();
-        if (approved.isEmpty() || !approved.equals(credential.getText().toString().trim())) {
+        if (approved.isEmpty()) {
             status.setText("Sign in before changing your shift.");
             return;
         }
@@ -620,8 +716,28 @@ public final class MainActivity extends Activity {
                                                     "h:mm a", java.util.Locale.ENGLISH)),
                             trip.optDouble("payout", 0)));
             card.addView(summary);
+            if ("ACCEPTED".equals(state)) {
+                action(card, "Show branch pickup code", () -> showPickupCode(token, id));
+            }
+            if ("IN_PROGRESS".equals(state)) {
+                var forecast = new TextView(this);
+                forecast.setText(
+                        trip.optBoolean("liveRoadForecast")
+                                ? "Expected branch return "
+                                        + java.time.Instant.ofEpochSecond(trip.optLong("returnAt"))
+                                                .atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                                                .format(
+                                                        java.time.format.DateTimeFormatter
+                                                                .ofPattern(
+                                                                        "h:mm a",
+                                                                        java.util.Locale.ENGLISH))
+                                        + " IST"
+                                : "Live road estimate unavailable. Confirm timing with dispatch.");
+                card.addView(forecast);
+            }
             TextView expiry = new TextView(this);
             if ("OFFERED".equals(state)) card.addView(expiry);
+            boolean nextStop = true;
             if (stops != null)
                 for (int j = 0; j < stops.length(); j++) {
                     JSONObject stop = stops.optJSONObject(j);
@@ -629,8 +745,12 @@ public final class MainActivity extends Activity {
                     var row = new TextView(this);
                     row.setTextSize(16);
                     row.setPadding(0, padding / 2, 0, padding / 2);
+                    boolean actionable =
+                            "IN_PROGRESS".equals(state)
+                                    && "OUT_FOR_DELIVERY".equals(stop.optString("state"));
                     row.setText(
-                            stop.optInt("sequence")
+                            (actionable && nextStop ? "Next stop\n" : "")
+                                    + stop.optInt("sequence")
                                     + ". "
                                     + stop.optString("orderNumber")
                                     + " · "
@@ -638,11 +758,11 @@ public final class MainActivity extends Activity {
                                     + "\n"
                                     + stop.optString("address"));
                     card.addView(row);
-                    if ("IN_PROGRESS".equals(state)
-                            && "OUT_FOR_DELIVERY".equals(stop.optString("state"))) {
+                    if (actionable) {
+                        nextStop = false;
                         String address = stop.optString("address", "");
                         if (!address.trim().isEmpty())
-                            action(card, "Directions", () -> navigateTo(address));
+                            action(card, "Get directions", () -> navigateTo(address));
                         action(
                                 card,
                                 "Confirm delivered",
@@ -702,6 +822,73 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showPickupCode(String token, String trip) {
+        if (busy || !foreground || !token.equals(vault.read())) return;
+        busy = true;
+        status.setText("Getting branch pickup code…");
+        worker.execute(
+                () -> {
+                    String code = "";
+                    String expiry = "";
+                    boolean locked = false;
+                    try {
+                        var result =
+                                PrivateApi.request(
+                                        "rider/trips/" + trip + "/pickup-code",
+                                        "POST",
+                                        token,
+                                        null,
+                                        null);
+                        locked = result.isNull("code");
+                        if (!locked) code = result.getString("code");
+                        expiry =
+                                java.time.OffsetDateTime.parse(result.getString("expiresAt"))
+                                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                                        .format(
+                                                java.time.format.DateTimeFormatter.ofPattern(
+                                                        "h:mm a", java.util.Locale.ENGLISH));
+                    } catch (Exception ignored) {
+                        /* A fresh code is never shown when the current assignment cannot be verified. */
+                    }
+                    String shownCode = code;
+                    String shownExpiry = expiry;
+                    boolean showLocked = locked;
+                    runOnUiThread(
+                            () -> {
+                                busy = false;
+                                if (isDestroyed() || !foreground || !token.equals(vault.read()))
+                                    return;
+                                if ((!showLocked && !shownCode.matches("[0-9]{6}"))
+                                        || shownExpiry.isEmpty()) {
+                                    status.setText(
+                                            "Could not get your pickup code. Check your shift and"
+                                                    + " try again.");
+                                    return;
+                                }
+                                status.setText(
+                                        showLocked
+                                                ? "Pickup code locked after too many tries."
+                                                : "Show this code to branch staff at pickup.");
+                                pickupCodeDialog =
+                                        new android.app.AlertDialog.Builder(this)
+                                                .setTitle("Branch pickup code")
+                                                .setMessage(
+                                                        showLocked
+                                                                ? "Ask for a new code after "
+                                                                        + shownExpiry
+                                                                        + " IST."
+                                                                : shownCode
+                                                                        + "\n\n"
+                                                                        + "Show this at the branch."
+                                                                        + " Valid until "
+                                                                        + shownExpiry
+                                                                        + " IST.")
+                                                .setPositiveButton("Done", null)
+                                                .show();
+                            });
+                });
+    }
+
     private void tripAction(String token, String path, Boolean accept) {
         try {
             tripRequest(
@@ -713,28 +900,43 @@ public final class MainActivity extends Activity {
     private void tripRequest(String token, String path, JSONObject body) {
         if (busy || !foreground || !token.equals(vault.read())) return;
         busy = true;
+        long generation = sessionGeneration;
+        markTripUpdatePending(true);
+        dismissTripRecovery.setVisibility(View.GONE);
         worker.execute(
                 () -> {
-                    String message = "Trip updated. Refreshing.";
+                    String message = "";
+                    boolean unconfirmed = false;
                     try {
                         PrivateApi.request(path, "POST", token, body, null);
                     } catch (PrivateApi.Rejected e) {
-                        message =
-                                (path.endsWith("/complete") && (e.status == 400 || e.status == 409))
-                                        ? "Delivery not confirmed. Check the code and delivery"
-                                                + " window, or contact your supervisor."
-                                        : "Trip changed. Refresh to check current state.";
+                        if (e.status == 408 || e.status == 429 || e.status >= 500) {
+                            unconfirmed = true;
+                            message = UNCONFIRMED_TRIP;
+                        } else {
+                            message =
+                                    (path.endsWith("/complete")
+                                                    && (e.status == 400 || e.status == 409))
+                                            ? "Delivery not confirmed. Check the code and delivery"
+                                                    + " window, or contact your supervisor."
+                                            : "Decision rejected. Check the refreshed trip before"
+                                                    + " trying again.";
+                        }
                     } catch (Exception ignored) {
-                        message = "Trip response uncertain. Refresh to check its current state.";
+                        unconfirmed = true;
+                        message = UNCONFIRMED_TRIP;
                     }
                     final String feedback = message;
+                    final boolean pending = unconfirmed;
                     runOnUiThread(
                             () -> {
                                 busy = false;
-                                if (foreground && token.equals(vault.read())) {
-                                    status.setText(feedback);
-                                    refresh(null);
-                                }
+                                if (isDestroyed()
+                                        || generation != sessionGeneration
+                                        || !token.equals(vault.read())) return;
+                                markTripUpdatePending(pending);
+                                tripRecovery.setText(feedback);
+                                if (foreground) refresh(null);
                             });
                 });
     }
@@ -742,13 +944,19 @@ public final class MainActivity extends Activity {
     private void signOut() {
         String token = vault.read();
         ++revision;
+        ++sessionGeneration;
         rememberShiftStop(null);
+        markTripUpdatePending(false);
         vault.clear();
+        settingsOpen = false;
+        renderAccess();
         lastPushSync = 0;
         alertHealth.setText("Delivery alerts: sign in to enable.");
+        tripRecovery.setText("");
+        dismissTripRecovery.setVisibility(View.GONE);
         getSystemService(android.app.NotificationManager.class).cancelAll();
         onShift = false;
-        credential.setText("");
+        password.setText("");
         jobs.setText("");
         tripCards.removeAllViews();
         stopLocation();
@@ -782,6 +990,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         foreground = false;
+        if (pickupCodeDialog != null) {
+            pickupCodeDialog.dismiss();
+            pickupCodeDialog = null;
+        }
         ++revision;
         timer.removeCallbacks(poll);
         timer.removeCallbacks(countdown);

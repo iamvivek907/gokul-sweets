@@ -74,7 +74,7 @@ public class PrintJobService {
                         printJob.getStatus());
                 return printJob;
             }
-            PrintJob savedJob = createKotPrintJob(kot, PrintJobPurpose.INITIAL_KOT);
+            PrintJob savedJob = createKotPrintJob(kot, PrintJobPurpose.INITIAL_KOT, null);
             if (savedJob.getPrinter() != null) {
                 log.info(
                         "Initial KOT print job queued: printJobId={}, kotId={}, kotNumber={},"
@@ -141,7 +141,7 @@ public class PrintJobService {
                 MethodTiming.start(PrintJobService.class, "createKotReprintJob(Kot)");
         try {
             validateKot(kot);
-            PrintJob savedJob = createKotPrintJob(kot, PrintJobPurpose.REPRINT);
+            PrintJob savedJob = createKotPrintJob(kot, PrintJobPurpose.REPRINT, null);
             if (savedJob.getPrinter() != null) {
                 log.info(
                         "KOT reprint job queued: printJobId={}, kotId={}, kotNumber={},"
@@ -169,6 +169,19 @@ public class PrintJobService {
         }
     }
 
+    /** Queues a distinct kitchen job for the order-locked preparation attempt. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void queueFreshPreparation(Kot kot, long preparationAuditId) {
+        final long started =
+                MethodTiming.start(PrintJobService.class, "queueFreshPreparation(Kot,long)");
+        try {
+            validateKot(kot);
+            createKotPrintJob(kot, PrintJobPurpose.FRESH_PREPARATION, preparationAuditId);
+        } finally {
+            MethodTiming.finish(started, PrintJobService.class, "queueFreshPreparation(Kot,long)");
+        }
+    }
+
     /*
      * =========================================================
      * CREATE PRINT JOB
@@ -179,11 +192,13 @@ public class PrintJobService {
      *
      * @param kot the kot
      * @param purpose the purpose
+     * @param preparationAuditId durable fresh-preparation attempt, or null
      * @return the create kot print job result
      */
-    private PrintJob createKotPrintJob(Kot kot, PrintJobPurpose purpose) {
+    private PrintJob createKotPrintJob(Kot kot, PrintJobPurpose purpose, Long preparationAuditId) {
         final long __gokulMethodStartedNanos =
-                MethodTiming.start(PrintJobService.class, "createKotPrintJob(Kot,PrintJobPurpose)");
+                MethodTiming.start(
+                        PrintJobService.class, "createKotPrintJob(Kot,PrintJobPurpose,Long)");
         try {
             Long branchId = kot.getBranch().getId();
             Optional<PrinterDevice> printer =
@@ -196,6 +211,7 @@ public class PrintJobService {
             printJob.setPrinter(printer.orElse(null));
             printJob.setJobType(PrintJobType.KOT);
             printJob.setPurpose(purpose);
+            printJob.setPreparationAuditId(preparationAuditId);
             printJob.setStation(PrinterStation.KITCHEN);
             printJob.setStatus(PrintJobStatus.QUEUED);
             printJob.setCopies(1);
@@ -212,7 +228,7 @@ public class PrintJobService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     PrintJobService.class,
-                    "createKotPrintJob(Kot,PrintJobPurpose)");
+                    "createKotPrintJob(Kot,PrintJobPurpose,Long)");
         }
     }
 

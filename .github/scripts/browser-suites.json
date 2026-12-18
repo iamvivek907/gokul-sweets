@@ -99,6 +99,7 @@
     "tests/menu-workspace.browser.mjs",
     "tests/admin-product-groups.browser.mjs",
     "tests/staff-order-desk.browser.mjs",
+    "tests/delivery-partner-rollback.browser.mjs",
     "tests/sprint-2-order-flow.browser.mjs",
     "tests/customer-notification-inbox.browser.mjs",
     "tests/staff-alerts.browser.mjs",

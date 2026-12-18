@@ -27,6 +27,28 @@ enum DeviceAccess {
         SecItemAdd(entry as CFDictionary, nil)
     }
 
+    static func installationId() throws -> String {
+        var item = query
+        item[kSecAttrAccount as String] = "mobile-installation-id"
+        var lookup = item
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data,
+           let identifier = String(data: data, encoding: .utf8) {
+            return identifier
+        }
+        guard status == errSecItemNotFound else { throw URLError(.cannotCreateFile) }
+        let identifier = UUID().uuidString.lowercased()
+        item[kSecValueData as String] = Data(identifier.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let saved = SecItemAdd(item as CFDictionary, nil)
+        if saved == errSecDuplicateItem { return try installationId() }
+        guard saved == errSecSuccess else { throw URLError(.cannotCreateFile) }
+        return identifier
+    }
+
     static func clear() {
         SecItemDelete(query as CFDictionary)
     }
@@ -42,6 +64,21 @@ enum DeviceAPI {
         let recommendedBuild: Int
     }
 
+    /// Uses the password shown at device approval. Browser credentials stay in the web portal.
+    static func signIn(role: String, username: String, password: String) async throws -> String {
+        struct Login: Decodable { let token: String }
+        let data = try await request(role + "/login", method: "POST", body: [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password.trimmingCharacters(in: .whitespacesAndNewlines),
+            "installation": try DeviceAccess.installationId()
+        ])
+        let token = try JSONDecoder().decode(Login.self, from: data).token
+        guard token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            throw URLError(.cannotParseResponse)
+        }
+        return token
+    }
+
     static func updateAvailable() async -> Bool {
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 1
         guard let data = try? await request("compatibility"),
@@ -54,7 +91,8 @@ enum DeviceAPI {
         method: String = "GET",
         token: String? = nil,
         body: [String: String]? = nil,
-        key: UUID? = nil
+        key: UUID? = nil,
+        query: [URLQueryItem] = []
     ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -62,7 +100,13 @@ enum DeviceAPI {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: EnvironmentProbe.RejectRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        var request = URLRequest(url: EnvironmentProbe.origin.appendingPathComponent("api/mobile/v1/" + path))
+        let endpoint = EnvironmentProbe.origin.appendingPathComponent("api/mobile/v1/" + path)
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
+        if !query.isEmpty { components.queryItems = query }
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

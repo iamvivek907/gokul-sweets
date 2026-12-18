@@ -4,7 +4,7 @@ import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
-type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
+type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; liveRoadForecast?: boolean; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
 type Proposal = {roadBased: boolean; canOffer: boolean; deferred: number[]; attention: number[]; revisionPossible?: boolean; plan: {
     trips: {riderId: number; stops: {orderId: number; eta: number}[]; departure: number; returnAt: number; metres: number; cost: number; payout: number}[];
     unserved: number[]; candidates: number;
@@ -19,6 +19,8 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
     const [message,setMessage]=useState("");
     const [busy,setBusy]=useState(false);
     const [rescueTrip,setRescueTrip]=useState<string|null>(null);
+    const [tripSearch,setTripSearch]=useState("");
+    const [tripPage,setTripPage]=useState(0);
     const scope=useRef<AbortController|null>(null);
     const endpoint=path+"/trips";
 
@@ -41,13 +43,22 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
         return()=>{c.abort();window.clearInterval(timer);};
     },[endpoint,authorization]);
 
-    async function action(kind:"preview"|"offer"|"dispatch"|"cancel",id?:string){
+    async function action(kind:"preview"|"offer"|"dispatch"|"cancel",id?:string,manifest?:{code:string;orderNumbers:string[]}){
         const c=scope.current;if(!c||c.signal.aborted||busy)return;
         setBusy(true);setMessage("");
         try{
             const url=endpoint+(kind==="dispatch"?"/"+id+"/dispatch":kind==="cancel"?"/"+id:"/"+kind);
-            const response=await adminFetch(url,authorization,{method:kind==="preview"?"GET":kind==="cancel"?"DELETE":"POST",signal:c.signal});
-            if(!response.ok)throw new Error("Trip changed or equipment is unavailable. Refresh the plan.");
+            const response=await adminFetch(url,authorization,{
+                method:kind==="preview"?"GET":kind==="cancel"?"DELETE":"POST",signal:c.signal,
+                ...(manifest ? {headers:{"Content-Type":"application/json"},body:JSON.stringify(manifest)} : {}),
+            });
+            if(!response.ok){
+                if(kind==="dispatch"){
+                    const error=await response.json().catch(()=>null) as {message?:string}|null;
+                    throw new Error(error?.message || "Pickup not confirmed. Check the current trip and rider code.");
+                }
+                throw new Error("Trip changed or equipment is unavailable. Refresh the plan.");
+            }
             if(kind==="preview"){const result=await response.json() as Proposal;if(!c.signal.aborted)setProposal(result);}
             else if(!c.signal.aborted){
                 const offered=kind==="offer"?await response.json() as string[]:null;
@@ -57,6 +68,17 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             if(refreshed.ok){const latest=await refreshed.json() as Trip[];if(!c.signal.aborted)setTrips(latest);}
         }catch(error){if(!c.signal.aborted)setMessage(error instanceof Error?error.message:"Could not update trips.");}
         finally{if(!c.signal.aborted)setBusy(false);}
+    }
+    function confirmPickup(event:FormEvent<HTMLFormElement>,trip:Trip){
+        event.preventDefault();
+        const form=event.currentTarget;
+        const data=new FormData(form);
+        const code=String(data.get("code")??"");
+        const orderNumbers=data.getAll("checkedOrder").map(String);
+        if(!/^[0-9]{6}$/.test(code)||orderNumbers.length!==trip.stops.length)return;
+        const field=form.querySelector<HTMLInputElement>("[name=code]");
+        if(field)field.value="";
+        void action("dispatch",trip.id,{code,orderNumbers});
     }
     async function rescue(e:FormEvent<HTMLFormElement>,trip:Trip){
         e.preventDefault();const c=scope.current;if(!c||c.signal.aborted||busy)return;
@@ -71,12 +93,22 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
         finally{if(!c.signal.aborted)setBusy(false);}
     }
     if(trips===null)return null;
+    const filter=tripSearch.trim().toLowerCase();
+    const matching=trips.filter(trip=>trip.rider.toLowerCase().includes(filter)
+        ||trip.stops.some(stop=>stop.orderNumber.toLowerCase().includes(filter)));
+    const pageSize=12;
+    const page=Math.min(tripPage,Math.max(0,Math.ceil(matching.length/pageSize)-1));
     return <section className="space-y-4 rounded-2xl border border-[#e8ded6] bg-[#fffaf5] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
             <div><h2 className="text-xl font-bold text-[#7a1625]">Delivery trips</h2><p className="text-sm text-stone-700">Group nearby orders by readiness, road distance and rider availability.</p></div>
             <button disabled={busy} onClick={()=>void action("preview")} className="min-h-12 rounded-xl bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">Optimize trips</button>
         </div>
         {message&&<p role="status" className="rounded-lg bg-white p-3 text-sm">{message}</p>}
+        <label className="block text-sm font-semibold">Find a rider or order
+            <input type="search" value={tripSearch} onChange={event=>{setTripSearch(event.target.value);setTripPage(0);}}
+                className="mt-1 block min-h-11 w-full max-w-md rounded-lg border bg-white px-3" />
+        </label>
+        {filter&&matching.length===0&&<p role="status" className="text-sm">No matching trips.</p>}
         {proposal&&<div className="rounded-xl border border-[#e8ded6] bg-white p-4">
             <div className="flex items-center justify-between gap-2"><h3 className="font-bold">Proposed trips</h3><span className="text-sm text-stone-700">{proposal.roadBased?"Road routes":"Estimated routes"}</span></div>
             <p className="mt-1 text-sm">{proposal.plan.candidates} feasible routes evaluated</p>
@@ -89,18 +121,18 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             {proposal.attention?.length>0&&<p role="alert" className="mt-3 text-sm font-medium text-[#7a1625]">Orders need attention (overdue, holding limit, missing pin, or currently infeasible): {proposal.attention.map(id=>"#"+id).join(", ")}. Use the dispatch desk to resolve safely.</p>}
             {proposal.deferred.length>0&&<p className="text-sm">{proposal.deferred.length} orders have a short batching wait.</p>}
             {proposal.revisionPossible&&<p className="mt-2 text-sm">Accepted uncollected trips may be expanded if a safe revised offer is available; the rider must accept again.</p>}
-            {!proposal.canOffer&&<p role="status" className="mt-3 text-sm">Road routing must be configured before automatically offering these trips.</p>}
+            {!proposal.canOffer&&<p role="status" className="mt-3 text-sm">Live road routing is unavailable. Review the manual dispatch options before assigning a rider.</p>}
             {canDispatch&&<button disabled={busy||!proposal.canOffer||(!proposal.plan.trips.length&&!proposal.revisionPossible)} onClick={()=>void action("offer")} className="mt-4 min-h-12 w-full rounded-xl bg-[#7a1625] font-semibold text-white disabled:opacity-50">Offer optimized trips</button>}
         </div>}
         {!trips.length&&<p className="rounded-xl border border-dashed p-5 text-center text-sm text-stone-700">No live trip offers or grouped deliveries.</p>}
-        <div className="grid gap-3 lg:grid-cols-2">{trips.map(trip=><article key={trip.id} className="rounded-xl border border-[#e8ded6] bg-white p-4 shadow-sm">
+        <div className="grid gap-3 lg:grid-cols-2">{matching.slice(page*pageSize,(page+1)*pageSize).map(trip=><article key={trip.id} className="rounded-xl border border-[#e8ded6] bg-white p-4 shadow-sm">
             <div className="flex items-start justify-between gap-2"><div><h3 className="font-bold">{trip.rider} · {trip.stops.length} stops</h3><p className="text-sm text-stone-700">{(trip.metres/1000).toFixed(1)} km · {money(trip.payout)} est. payout</p></div><span className="rounded-full bg-[#f7ecdc] px-3 py-1 text-sm font-semibold capitalize text-[#7a1625]">{label(trip.state)}</span></div>
-            <p className="mt-3 text-sm">Pickup {ist(trip.departure)} · Return {ist(trip.returnAt)} IST</p>
+            <p className="mt-3 text-sm">Pickup {ist(trip.departure)} · {trip.state === "IN_PROGRESS" ? (trip.liveRoadForecast ? `Expected branch return ${ist(trip.returnAt)} IST` : "Live return estimate unavailable") : `Planned return ${ist(trip.returnAt)} IST`}</p>
             {trip.revisionOf&&<p className="text-sm font-semibold">Revised trip · original remains assigned until rider accepts</p>}
             {trip.state==="OFFERED"&&<p className="text-sm">Response by {ist(trip.expiresAt)}</p>}
             <ol className="my-3 space-y-2">{trip.stops.map(stop=><li key={stop.orderId} className="flex gap-3 rounded-lg bg-stone-50 p-3">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#7a1625] font-bold text-white">{stop.sequence}</span>
-                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)} · ETA {ist(stop.eta)}</p></div>
+                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)}{(trip.state !== "IN_PROGRESS" || trip.liveRoadForecast) && <> · ETA {ist(stop.eta)}</>}</p></div>
             </li>)}</ol>
             {canDispatch&&["OFFERED","ACCEPTED"].includes(trip.state)&&<button disabled={busy} onClick={()=>void action("cancel",trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Release trip</button>}
             {canRescue&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>
@@ -114,7 +146,30 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
                 <label className="flex items-start gap-2"><input required name="handover" type="checkbox"/>I verified physical handover of all remaining packages and agreed compensation with both riders.</label>
                 <button disabled={busy} type="submit" className="min-h-11 w-full rounded-xl bg-[#7a1625] text-white font-semibold">Confirm rescue transfer</button>
             </form>}</>}
-            {canDispatch&&trip.state==="ACCEPTED"&&<button disabled={busy||trip.stops.some(stop=>stop.state!=="READY_FOR_DELIVERY")} onClick={()=>void action("dispatch",trip.id)} className="min-h-12 w-full rounded-xl bg-[#7a1625] font-semibold text-white disabled:opacity-50">Confirm all pickups</button>}
+            {canDispatch&&trip.state==="ACCEPTED"&&(trip.stops.some(stop=>stop.state!=="READY_FOR_DELIVERY")
+                ? <p className="rounded-lg bg-stone-100 p-3 text-sm">Pickup opens when every order on this trip is ready.</p>
+                : <form onSubmit={event=>confirmPickup(event,trip)} className="space-y-3 rounded-xl border border-stone-200 p-3">
+                    <h4 className="font-semibold">Hand over to {trip.rider}</h4>
+                    <p className="text-sm text-stone-700">Match each package label, then enter the pickup code shown on the rider’s phone.</p>
+                    <div key={trip.stops.map(stop=>stop.orderNumber).join(",")} className="space-y-2">
+                        {trip.stops.map(stop=><label key={stop.orderId} className="flex min-h-11 items-center gap-3 rounded-lg border px-3">
+                            <input required name="checkedOrder" type="checkbox" value={stop.orderNumber} />
+                            Order {stop.orderNumber}
+                        </label>)}
+                    </div>
+                    <label className="block text-sm font-semibold">Rider pickup code
+                        <input required name="code" inputMode="numeric" type="password" autoComplete="off"
+                            pattern="[0-9]{6}" maxLength={6} className="mt-1 block min-h-11 w-full rounded-lg border px-3" />
+                    </label>
+                    <button disabled={busy} type="submit" className="min-h-12 w-full rounded-xl bg-[#7a1625] font-semibold text-white disabled:opacity-50">
+                        Confirm branch pickup
+                    </button>
+                </form>)}
         </article>)}</div>
+        {matching.length>pageSize&&<nav aria-label="Trip pages" className="flex flex-wrap items-center gap-3">
+            <button type="button" disabled={page===0} onClick={()=>setTripPage(page-1)} className="min-h-11 rounded-lg border px-4 disabled:opacity-50">Previous</button>
+            <span className="text-sm">{page*pageSize+1}–{Math.min((page+1)*pageSize,matching.length)} of {matching.length}</span>
+            <button type="button" disabled={(page+1)*pageSize>=matching.length} onClick={()=>setTripPage(page+1)} className="min-h-11 rounded-lg border px-4 disabled:opacity-50">Next</button>
+        </nav>}
     </section>;
 }

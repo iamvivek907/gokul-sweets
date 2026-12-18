@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.order.service;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 
@@ -17,6 +18,8 @@ import com.gokulsweets.restaurant.staff.PermissionName;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -144,6 +147,40 @@ class AdminDeliveryPreparationWorkflowTest {
     }
 
     @Test
+    void onlyTheReviewedRemakeCanBeMarkedReady() {
+        order.setOrderStatus(OrderStatus.PREPARING);
+        order.setDeliveryPreparationAuditId(202L);
+        String number = order.getOrderNumber();
+
+        assertEquals(
+                HttpStatus.CONFLICT,
+                assertThrows(
+                                ResponseStatusException.class,
+                                () ->
+                                        workflow.transitionStatus(
+                                                number, OrderStatus.READY_FOR_DELIVERY))
+                        .getStatusCode());
+        assertEquals(
+                HttpStatus.CONFLICT,
+                assertThrows(
+                                ResponseStatusException.class,
+                                () ->
+                                        workflow.transitionStatus(
+                                                number,
+                                                OrderStatus.READY_FOR_DELIVERY,
+                                                null,
+                                                null,
+                                                101L))
+                        .getStatusCode());
+        verify(orders, never()).transitionStatus(anyLong(), any(), any());
+
+        when(orders.transitionStatus(42L, OrderStatus.PREPARING, OrderStatus.READY_FOR_DELIVERY))
+                .thenReturn(1);
+        workflow.transitionStatus(number, OrderStatus.READY_FOR_DELIVERY, null, null, 202L);
+        verify(orders).transitionStatus(42L, OrderStatus.PREPARING, OrderStatus.READY_FOR_DELIVERY);
+    }
+
+    @Test
     void deliveryHandoffRequiresEachPermissionAndCannotSkipDispatch() {
         order.setOrderStatus(OrderStatus.PREPARING);
         assertThrows(
@@ -160,11 +197,23 @@ class AdminDeliveryPreparationWorkflowTest {
         workflow.transitionStatus(order.getOrderNumber(), OrderStatus.READY_FOR_DELIVERY);
         verify(staff).requirePermission(PermissionName.ORDER_MARK_READY);
         order.setOrderStatus(OrderStatus.READY_FOR_DELIVERY);
-        workflow.transitionStatus(order.getOrderNumber(), OrderStatus.OUT_FOR_DELIVERY);
+        workflow.transitionStatus(
+                order.getOrderNumber(),
+                OrderStatus.OUT_FOR_DELIVERY,
+                null,
+                "Verified assigned rider and package");
         verify(staff).requirePermission(PermissionName.ORDER_DISPATCH_DELIVERY);
+        verify(dispatch)
+                .recordSupervisorHandover(42L, false, "Verified assigned rider and package");
         order.setOrderStatus(OrderStatus.OUT_FOR_DELIVERY);
-        workflow.transitionStatus(order.getOrderNumber(), OrderStatus.DELIVERED);
+        workflow.transitionStatus(
+                order.getOrderNumber(),
+                OrderStatus.DELIVERED,
+                null,
+                "Verified delivery with the customer");
         verify(staff).requirePermission(PermissionName.ORDER_CONFIRM_DELIVERY);
+        verify(dispatch)
+                .requireSupervisorDeliveryOverride(42L, "Verified delivery with the customer");
         verify(staff, times(4)).requireBranchAccess(7L);
         verifyNoInteractions(kots);
 

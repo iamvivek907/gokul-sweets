@@ -31,6 +31,11 @@ class AgentTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.api = Mock(cfg=self.cfg)
 
+    def test_fresh_preparation_is_labeled_on_the_printed_job(self):
+        job = {**self.job, "freshPreparation": True}
+        self.assertIn(b"FRESH PREPARATION - REMAKE", agent.match_printer(self.cfg, job))
+        self.assertNotIn(b"REMAKE", agent.match_printer(self.cfg, self.job))
+
     def test_delivery_uses_delivery_window_and_preserves_weight(self):
         self.kot.update(fulfillmentType="DELIVERY", pickupDate=None, pickupStartTime=None,
                         pickupEndTime=None, deliveryDate="2026-10-12",
@@ -58,6 +63,148 @@ class AgentTest(unittest.TestCase):
         self.assertNotIn(b"\x1dV", output)
         self.cfg["auto_cut"] = True
         self.assertTrue(agent.ticket(self.cfg).endswith(b"\x1dV\x00"))
+
+    def test_tcp_revalidates_the_claim_after_connecting_and_before_sending(self):
+        self.cfg.update(protocol="ESC_POS_TCP")
+        printer = Mock()
+        connected = False
+
+        @contextlib.contextmanager
+        def connect(*args, **kwargs):
+            nonlocal connected
+            connected = True
+            yield printer
+
+        def expired(path, body):
+            self.assertTrue(connected)
+            self.assertEqual(path, "jobs/12/authorize-write")
+            self.assertEqual(body["claimToken"], self.job["claimToken"])
+            raise HTTPError("https://example.com", 409, "expired", {}, None)
+
+        self.api.post.side_effect = expired
+        result = Mock()
+        with patch.object(agent.socket, "create_connection", side_effect=connect), patch.object(agent, "Api", return_value=self.api):
+            agent.transport_worker(self.cfg, b"ticket", result, self.job)
+        printer.sendall.assert_not_called()
+        result.send.assert_called_once_with("DENIED")
+
+    def test_usb_and_bluetooth_do_not_write_when_backend_declines(self):
+        usb = Mock()
+        with patch.object(agent.sys, "platform", "win32"), patch.dict("sys.modules", {"win32print": usb}):
+            with patch.object(agent, "authorize_write", side_effect=agent.PrintWriteDenied), self.assertRaises(agent.PrintWriteDenied):
+                agent.send(self.cfg, b"ticket", self.job)
+        usb.StartPagePrinter.assert_called_once()
+        usb.WritePrinter.assert_not_called()
+        usb.AbortPrinter.assert_called_once()
+
+        self.cfg.update(protocol="ESC_POS_BLUETOOTH", target="COM5")
+        serial = Mock()
+        port = Mock()
+        serial.Serial.return_value.__enter__ = Mock(return_value=port)
+        serial.Serial.return_value.__exit__ = Mock(return_value=False)
+        with patch.dict("sys.modules", {"serial": serial}):
+            with patch.object(agent, "authorize_write", side_effect=agent.PrintWriteDenied), self.assertRaises(agent.PrintWriteDenied):
+                agent.send(self.cfg, b"ticket", self.job)
+        serial.Serial.assert_called_once()
+        port.write.assert_not_called()
+
+    def test_workstation_clock_offset_does_not_override_server_authorization(self):
+        self.api.post.return_value = None
+        self.cfg.update(protocol="ESC_POS_TCP")
+        for wall_time in (100, 9_000_000_000):
+            with self.subTest(wall_time=wall_time):
+                printer = Mock()
+                with patch.object(agent.time, "time", return_value=wall_time), patch.object(agent, "Api", return_value=self.api):
+                    with patch.object(agent.socket, "create_connection", return_value=contextlib.nullcontext(printer)):
+                        agent.send(self.cfg, b"ticket", self.job)
+                printer.sendall.assert_called_once_with(b"ticket")
+
+    def test_slow_authorization_response_does_not_write(self):
+        self.api.post.return_value = None
+        self.cfg.update(protocol="ESC_POS_TCP")
+        printer = Mock()
+        with patch.object(agent.time, "time", side_effect=[5, 70]), patch.object(agent, "Api", return_value=self.api):
+            with patch.object(agent.socket, "create_connection", return_value=contextlib.nullcontext(printer)):
+                with self.assertRaises(agent.PrintWriteUnavailable):
+                    agent.send(self.cfg, b"ticket", self.job)
+        printer.sendall.assert_not_called()
+
+    def test_pre_write_rejection_durably_records_no_write_before_reporting(self):
+        ctx = Mock()
+        reader, writer, worker = Mock(), Mock(), Mock()
+        ctx.Pipe.return_value = (reader, writer)
+        ctx.Process.return_value = worker
+        worker.is_alive.return_value = False
+        worker.exitcode = 0
+        reader.poll.return_value = True
+        with patch.object(agent.multiprocessing, "get_context", return_value=ctx):
+            for outcome in ("DENIED", "UNAVAILABLE"):
+                with self.subTest(outcome=outcome), contextlib.redirect_stdout(io.StringIO()):
+                    reader.recv.return_value = outcome
+                    agent.process_job(self.api, self.db, self.cfg, self.job)
+                    pending = json.loads(self.db.execute("SELECT payload FROM pending").fetchone()[0])
+                    self.assertEqual(pending["state"], agent.WRITE_NOT_STARTED)
+                    self.assertEqual(pending["job"]["claimToken"], self.job["claimToken"])
+        self.api.post.assert_not_called()
+
+    def test_restarted_managed_agent_retries_unwritten_receipt_before_claiming(self):
+        self.api.identity.return_value = {"branchId": 1, "agentId": self.cfg["agent_id"], "station": "KITCHEN"}
+        calls = []
+        failures = 0
+
+        def post(path, body):
+            nonlocal failures
+            calls.append(path)
+            if path == "control":
+                runtime = body["runtime"]
+                self.assertIsNone(runtime["pendingJobId"])
+                return {"profile": self.remote_profile(), "enabled": True}
+            if path == "jobs/12/failed":
+                failures += 1
+                self.assertEqual(body["claimToken"], self.job["claimToken"])
+                self.assertEqual(body["errorCode"], "WRITE_NOT_STARTED")
+                if failures == 1:
+                    raise HTTPError("https://example.com", 503, "unavailable", {}, None)
+            return None
+
+        self.api.post.side_effect = post
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                agent.save_pending(db, self.cfg, self.job, agent.WRITE_NOT_STARTED)
+            with patch.object(agent, "Api", return_value=self.api), patch.object(agent, "devices_snapshot", return_value={}):
+                with patch.object(agent.time, "sleep", side_effect=[None, None, KeyboardInterrupt]):
+                    with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                        agent.managed(self.cfg, path)
+                    send.assert_not_called()
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+        self.assertEqual(calls.count("jobs/claim"), 1)
+        self.assertEqual(calls.count("jobs/12/failed"), 2)
+        self.assertEqual(calls[-3:], ["jobs/12/failed", "control", "jobs/claim"])
+
+    def test_unwritten_receipt_can_be_replayed_after_restart_without_manually_marking_printed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                agent.save_pending(db, self.cfg, self.job, agent.WRITE_NOT_STARTED)
+            with patch.object(agent, "Api", return_value=self.api):
+                with self.assertRaisesRegex(ValueError, "report the unwritten ticket automatically"):
+                    agent.consume(self.cfg, path, resolve="printed")
+                self.api.post.assert_not_called()
+                # A different claimant already took over. The expired local receipt must
+                # neither block fresh claims nor affect the newer owner's ticket.
+                self.api.post.side_effect = [HTTPError("https://example.com", 409, "changed", {}, None),
+                                             None, KeyboardInterrupt]
+                with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                    agent.consume(self.cfg, path)
+                send.assert_not_called()
+            with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+        self.assertEqual([call.args[0] for call in self.api.post.call_args_list],
+                         ["jobs/12/failed", "heartbeat", "jobs/claim"])
 
     def test_profile_mismatch_stops_without_physical_write(self):
         self.job["printer"]["host"] = "Other shop queue"
@@ -100,7 +247,7 @@ class AgentTest(unittest.TestCase):
             with patch.object(agent, "Api", return_value=self.api), patch.object(agent, "deliver") as send:
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
                     agent.consume(self.cfg, profile)
-                self.api.post.assert_not_called()
+                self.assertEqual(self.api.post.call_args.args[0], "jobs/12/staff-resolution")
                 with contextlib.redirect_stdout(io.StringIO()):
                     agent.consume(self.cfg, profile, "printed")
                 self.assertEqual(self.api.post.call_args.args[0], "jobs/12/printed")
@@ -325,9 +472,10 @@ class AgentTest(unittest.TestCase):
         self.managed_db()
         agent.save_pending(self.db, self.cfg, self.job, "uncertain")
         with patch.object(agent, "deliver") as send:
-            for command in ({"id": "wrong", "action": "PRINTED", "jobId": 99}, {"id": "test", "action": "TEST"}):
-                with self.assertRaises(ValueError):
-                    agent.managed_command(self.api, self.db, self.cfg, command)
+            wrong = {"id": "wrong", "action": "PRINTED", "jobId": 99}
+            self.assertEqual(agent.managed_command(self.api, self.db, self.cfg, wrong)["status"], "EXPIRED")
+            with self.assertRaises(ValueError):
+                agent.managed_command(self.api, self.db, self.cfg, {"id": "test", "action": "TEST"})
             result = agent.managed_command(self.api, self.db, self.cfg,
                          {"id": "correct", "action": "PRINTED", "jobId": 12})
             self.assertEqual(result["status"], "DONE")
@@ -381,7 +529,172 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(report["status"], "NEEDS_ATTENTION")
         self.assertEqual(report["pendingJobId"], 12)
         self.assertNotIn("claimToken", json.dumps(report))
-        self.assertEqual([call.args[0] for call in self.api.post.call_args_list], ["control", "heartbeat"])
+        self.assertEqual([call.args[0] for call in self.api.post.call_args_list], ["control", "heartbeat", "jobs/12/staff-resolution"])
+
+    def test_staff_resolution_releases_the_journal_and_resumes_claiming(self):
+        self.api.identity.return_value = {"branchId": 1, "agentId": self.cfg["agent_id"], "station": "KITCHEN"}
+        for journal_state in ("sent", "uncertain"):
+            with self.subTest(state=journal_state), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "profile.json"
+                with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                    db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                    agent.save_pending(db, self.cfg, self.job, journal_state)
+                self.api.reset_mock()
+                control = {"profile": self.remote_profile(), "enabled": True}
+                held = control
+                if journal_state == "uncertain":
+                    held = {**control, "enabled": False, "command": {"id": "concurrent-command", "action": "RETRY", "jobId": 12}}
+                self.api.post.side_effect = [held, None, {"resolved": True}, control, None]
+                with patch.object(agent, "Api", return_value=self.api), patch.object(agent, "devices_snapshot", return_value={}):
+                    with patch.object(agent.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+                        with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                            agent.managed(self.cfg, path)
+                        send.assert_not_called()
+                requests = self.api.post.call_args_list
+                self.assertEqual([call.args[0] for call in requests],
+                                 ["control", "heartbeat", "jobs/12/staff-resolution", "control", "jobs/claim"])
+                self.assertEqual(requests[2].args[1],
+                                 {"agentId": self.cfg["agent_id"], "claimToken": self.job["claimToken"]})
+                self.assertIsNone(requests[3].args[1]["runtime"]["pendingJobId"])
+                if journal_state == "uncertain":
+                    self.assertEqual(requests[3].args[1]["completedCommandId"], "concurrent-command")
+                    self.assertEqual(requests[3].args[1]["commandResult"]["status"], "DONE")
+                with contextlib.closing(sqlite3.connect(str(path) + ".sqlite3")) as db:
+                    self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+
+    def test_late_setup_recovery_does_not_block_claims_after_staff_resolution(self):
+        for action in ("RETRY", "PRINTED"):
+            for enabled in (False, True):
+                with self.subTest(action=action, enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "profile.json"
+                    journal = str(path) + ".sqlite3"
+                    with contextlib.closing(sqlite3.connect(journal)) as db:
+                        db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                        agent.save_pending(db, self.cfg, self.job, "uncertain")
+                    api = Mock(cfg=dict(self.cfg))
+                    reports = []
+
+                    def post(endpoint, body):
+                        if endpoint == "control":
+                            reports.append(body)
+                            command = {"id": "late-recovery", "action": action, "jobId": 12}
+                            return {"profile": self.remote_profile(),
+                                    "enabled": (len(reports) == 2 and enabled) or len(reports) == 4,
+                                    "command": command if len(reports) in (2, 3) else None}
+                        if endpoint == "jobs/12/staff-resolution":
+                            return {"resolved": True}
+                        return None
+
+                    api.identity.return_value = {"branchId": 1}
+                    api.post.side_effect = post
+                    with patch.object(agent, "Api", return_value=api), patch.object(agent, "devices_snapshot", return_value={}):
+                        with patch.object(agent.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]):
+                            with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                                agent.managed(self.cfg, path)
+                            send.assert_not_called()
+
+                    self.assertEqual([call.args[0] for call in api.post.call_args_list],
+                                     ["control", "heartbeat", "jobs/12/staff-resolution", "control",
+                                      "control", "control", "jobs/claim"])
+                    self.assertEqual(reports[2]["completedCommandId"], "late-recovery")
+                    self.assertEqual(reports[2]["commandResult"]["status"], "EXPIRED")
+                    self.assertEqual(reports[3]["commandResult"], reports[2]["commandResult"])
+                    self.assertEqual(reports[3]["runtime"]["status"], "READY")
+                    with contextlib.closing(sqlite3.connect(journal)) as db:
+                        self.assertIsNone(db.execute("SELECT * FROM holds").fetchone())
+
+    def test_staff_receipt_clears_only_the_failed_recovery_after_restart(self):
+        for hardware_error in (None, "Device discovery failed; check Windows drivers and pairing."):
+            with self.subTest(hardware_error=hardware_error), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "profile.json"
+                journal = str(path) + ".sqlite3"
+                with contextlib.closing(sqlite3.connect(journal)) as db:
+                    db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                    db.execute("CREATE TABLE holds (id INTEGER PRIMARY KEY, message TEXT NOT NULL, profile TEXT NOT NULL)")
+                    agent.save_pending(db, self.cfg, self.job, "uncertain")
+                    if hardware_error:
+                        with db:
+                            db.execute("INSERT INTO holds VALUES (1,?,?)",
+                                       (hardware_error, agent.profile_signature(self.cfg)))
+
+                api = Mock(cfg=dict(self.cfg))
+                api.identity.return_value = {"branchId": 1, "agentId": self.cfg["agent_id"], "station": "KITCHEN"}
+                reports = []
+                staff_resolved = False
+
+                def post(endpoint, body):
+                    if endpoint == "control":
+                        reports.append(body["runtime"])
+                        command = None if staff_resolved else {"id": "setup-retry", "action": "RETRY", "jobId": 12}
+                        return {"profile": self.remote_profile(), "enabled": staff_resolved, "command": command}
+                    if endpoint == "jobs/12/staff-resolution":
+                        return {"resolved": staff_resolved}
+                    if endpoint == "jobs/12/failed":
+                        raise TimeoutError("Printer Setup recovery lost its response")
+                    return None
+
+                api.post.side_effect = post
+                with patch.object(agent, "Api", return_value=api), patch.object(agent, "devices_snapshot", return_value={}):
+                    with patch.object(agent.time, "sleep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        agent.managed(self.cfg, path)
+                    with contextlib.closing(sqlite3.connect(journal)) as db:
+                        pending = json.loads(db.execute("SELECT payload FROM pending").fetchone()[0])
+                        self.assertIn("Action failed", pending["recoveryError"])
+
+                    staff_resolved = True
+                    with patch.object(agent.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+                        with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                            agent.managed(self.cfg, path)
+                        send.assert_not_called()
+
+                self.assertIsNone(reports[-1]["pendingJobId"])
+                self.assertEqual(reports[-1]["message"], hardware_error)
+                self.assertEqual(reports[-1]["status"], "ERROR" if hardware_error else "READY")
+                claims = [call for call in api.post.call_args_list if call.args[0] == "jobs/claim"]
+                self.assertEqual(len(claims), 0 if hardware_error else 1)
+                with contextlib.closing(sqlite3.connect(journal)) as db:
+                    self.assertIsNone(db.execute("SELECT * FROM pending").fetchone())
+                    self.assertEqual(db.execute("SELECT message FROM holds").fetchone(),
+                                     (hardware_error,) if hardware_error else None)
+
+    def test_legacy_action_hold_prompts_test_after_staff_resolution(self):
+        legacy_message = "Action failed. Inspect paper, connection and pending ticket before retrying."
+        profile = {"profile": self.remote_profile()}
+        self.api.identity.return_value = {"branchId": 1}
+        self.api.post.side_effect = [
+            profile | {"enabled": True}, None, {"resolved": True},
+            profile | {"enabled": True},
+            profile | {"enabled": False, "command": {"id": "test", "action": "TEST"}},
+            profile | {"enabled": True}, None,
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            journal = str(path) + ".sqlite3"
+            with contextlib.closing(sqlite3.connect(journal)) as db:
+                db.execute("CREATE TABLE pending (id INTEGER PRIMARY KEY, payload TEXT)")
+                db.execute("CREATE TABLE holds (id INTEGER PRIMARY KEY, message TEXT NOT NULL, profile TEXT NOT NULL)")
+                agent.save_pending(db, self.cfg, self.job, "uncertain")
+                with db:
+                    db.execute("INSERT INTO holds VALUES (1,?,?)", (legacy_message, agent.profile_signature(self.cfg)))
+
+            with patch.object(agent, "Api", return_value=self.api), patch.object(agent, "devices_snapshot", return_value={}):
+                with patch.object(agent.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]):
+                    with patch.object(agent, "deliver") as send, self.assertRaises(KeyboardInterrupt):
+                        agent.managed(self.cfg, path)
+                    send.assert_called_once()
+
+            with contextlib.closing(sqlite3.connect(journal)) as db:
+                self.assertIsNone(db.execute("SELECT * FROM holds").fetchone())
+        requests = self.api.post.call_args_list
+        self.assertEqual([call.args[0] for call in requests],
+                         ["control", "heartbeat", "jobs/12/staff-resolution", "control", "control",
+                          "control", "jobs/claim"])
+        held = requests[3].args[1]["runtime"]
+        self.assertIsNone(held["pendingJobId"])
+        self.assertEqual(held["status"], "ERROR")
+        for step in ("Pause printing", "Check the paper and printer queue", "Print test ticket", "Start printing"):
+            self.assertIn(step, held["message"])
+        self.assertEqual(requests[5].args[1]["runtime"]["status"], "READY")
 
     def test_invalid_job_holds_background_claims_until_operator_fixes_or_tests(self):
         self.api.identity.return_value = {"branchId": 1, "agentId": "shop", "station": "KITCHEN"}

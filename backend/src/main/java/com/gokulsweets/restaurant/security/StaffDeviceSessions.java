@@ -48,7 +48,7 @@ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.perm
     public record Device(UUID id, long staffId, long branchId, OffsetDateTime expiresAt) {}
 
     /** Returns the credential only on successful issuance. */
-    public record Issued(Device device, String token) {}
+    public record Issued(Device device, String token, String username) {}
 
     /**
      * Creates a staff device credential from an active, scoped and CSRF-verified web session.
@@ -76,8 +76,8 @@ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.perm
             var expiry =
                     jdbc.query(
                             """
-INSERT INTO staff_device_sessions(id,token_hash,staff_id,parent_session_hash,branch_id,role_id,expires_at)
-SELECT ?,?,u.id,w.token_hash,b.id,u.role_id,LEAST(w.expires_at,clock_timestamp()+interval '12 hours')
+INSERT INTO staff_device_sessions(id,token_hash,approval_hash,staff_id,parent_session_hash,branch_id,role_id,expires_at)
+SELECT ?,?,?,u.id,w.token_hash,b.id,u.role_id,LEAST(w.expires_at,clock_timestamp()+interval '12 hours')
 FROM staff_sessions w JOIN staff_users u ON u.id=w.staff_id
 JOIN branches b ON b.id=? AND b.active
 WHERE w.token_hash=? AND w.staff_id=? AND w.revoked_at IS NULL
@@ -87,13 +87,48 @@ RETURNING expires_at
                             (rs, row) -> rs.getObject(1, OffsetDateTime.class),
                             id,
                             StaffSessionService.hash(token),
+                            StaffSessionService.hash(token),
                             branchId,
                             StaffSessionService.hash(webToken),
                             account);
             if (expiry.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-            return new Issued(new Device(id, account, branchId, expiry.getFirst()), token);
+            return new Issued(
+                    new Device(id, account, branchId, expiry.getFirst()),
+                    token,
+                    authorization.getCurrentStaff().getUsername());
         } finally {
             MethodTiming.finish(started, StaffDeviceSessions.class, "issue(long,String)");
+        }
+    }
+
+    /**
+     * Exchanges an approved device password for a session that keeps its existing branch and parent
+     * web authorization.
+     */
+    @Transactional
+    public ApprovedDeviceLogin.Session login(ApprovedDeviceLogin input) {
+        final long started =
+                MethodTiming.start(StaffDeviceSessions.class, "login(ApprovedDeviceLogin)");
+        try {
+            requireEnabled();
+            String token = input.sessionToken("staff");
+            int changed =
+                    jdbc.update(
+                            """
+UPDATE staff_device_sessions s SET token_hash=?
+FROM staff_users u WHERE s.staff_id=u.id AND s.approval_hash=? AND u.username=?
+  AND (s.token_hash=s.approval_hash OR s.token_hash=?)
+  AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+""",
+                            StaffSessionService.hash(token),
+                            StaffSessionService.hash(input.password()),
+                            input.username().trim(),
+                            StaffSessionService.hash(token));
+            if (changed != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            verify("Bearer " + token);
+            return new ApprovedDeviceLogin.Session(token);
+        } finally {
+            MethodTiming.finish(started, StaffDeviceSessions.class, "login(ApprovedDeviceLogin)");
         }
     }
 

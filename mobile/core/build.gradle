@@ -12,7 +12,19 @@ android {
 
     defaultConfig {
         minSdk 26
-        buildConfigField 'String', 'API_ORIGIN', '"https://api-dev.gokulsweets.in"'
+    }
+    flavorDimensions 'environment'
+    productFlavors {
+        dev {
+            dimension 'environment'
+            buildConfigField 'String', 'API_ORIGIN', '"https://api-dev.gokulsweets.in"'
+            buildConfigField 'String', 'APP_CATALOGUE', '"https://dev.gokulsweets.in/downloads/apps"'
+        }
+        production {
+            dimension 'environment'
+            buildConfigField 'String', 'API_ORIGIN', '"https://api.gokulsweets.in"'
+            buildConfigField 'String', 'APP_CATALOGUE', '"https://gokulsweets.in/downloads/apps"'
+        }
     }
 
     buildFeatures {

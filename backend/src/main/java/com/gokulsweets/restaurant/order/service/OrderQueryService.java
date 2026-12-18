@@ -42,12 +42,14 @@ public class OrderQueryService {
     private final JdbcTemplate jdbc;
 
     /**
-     * Returns customer order.
+     * Reads customer order status and partner-return revision from the same database snapshot.
      *
      * @param orderNumber the order number
      * @return the get customer order result
      */
-    @Transactional(readOnly = true)
+    @Transactional(
+            readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public CustomerOrderResponse getCustomerOrder(String orderNumber) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(OrderQueryService.class, "getCustomerOrder(String)");
@@ -86,11 +88,13 @@ public class OrderQueryService {
                                     .query(
                                             """
 SELECT s.eta FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
-JOIN rider_devices d ON d.rider_id=t.rider_id
-WHERE s.order_id=? AND t.branch_id=? AND s.active AND t.state IN ('ACCEPTED','IN_PROGRESS')
+JOIN rider_devices d ON d.rider_id=t.rider_id JOIN orders o ON o.id=s.order_id
+WHERE s.order_id=? AND t.branch_id=? AND s.active AND t.state='IN_PROGRESS'
 AND s.eta>=clock_timestamp() AND d.location_at>clock_timestamp()-interval '2 minutes'
 AND d.last_seen>clock_timestamp()-interval '2 minutes' AND NOT d.revoked AND d.shift='ACTIVE'
-AND (t.state='ACCEPTED' OR t.updated_at>clock_timestamp()-interval '2 minutes')
+AND d.expires_at>clock_timestamp()
+AND t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
+AND o.order_status='OUT_FOR_DELIVERY'
 """,
                                             (rs, row) ->
                                                     rs.getObject(1, java.time.OffsetDateTime.class),
@@ -100,6 +104,16 @@ AND (t.state='ACCEPTED' OR t.updated_at>clock_timestamp()-interval '2 minutes')
                                     .findFirst()
                                     .orElse(null)
                             : null;
+            long returnRevision =
+                    order.getFulfillmentType()
+                                    == com.gokulsweets.restaurant.order.enums.FulfillmentType
+                                            .DELIVERY
+                            ? jdbc.queryForObject(
+                                    "SELECT coalesce(max(id),0) FROM delivery_operations_audit"
+                                            + " WHERE order_id=? AND action='PARTNER_RETURNED'",
+                                    Long.class,
+                                    order.getId())
+                            : 0;
             return new CustomerOrderResponse(
                     order.getOrderNumber(),
                     order.getCustomerOrderNumber(),
@@ -146,7 +160,8 @@ AND (t.state='ACCEPTED' OR t.updated_at>clock_timestamp()-interval '2 minutes')
                     order.getBranch().getId(),
                     slot == null ? null : slot.getId(),
                     acceptance.isEmpty() ? null : acceptance.getFirst(),
-                    tripEta);
+                    tripEta,
+                    returnRevision);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, OrderQueryService.class, "getCustomerOrder(String)");

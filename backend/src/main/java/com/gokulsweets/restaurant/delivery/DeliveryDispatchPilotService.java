@@ -53,6 +53,8 @@ public class DeliveryDispatchPilotService {
      * @param state the state
      * @param customerPhone the customer phone
      * @param address the address
+     * @param tripId grouped trip currently holding the assignment
+     * @param returnedNeedsPreparation whether the returned parcel has exceeded its ready hold
      */
     public record BoardRow(
             long orderId,
@@ -65,7 +67,9 @@ public class DeliveryDispatchPilotService {
             Long riderId,
             String state,
             String customerPhone,
-            String address) {}
+            String address,
+            UUID tripId,
+            boolean returnedNeedsPreparation) {}
 
     /**
      * Immutable rider data contract.
@@ -87,7 +91,8 @@ public class DeliveryDispatchPilotService {
     public record Assignment(long orderId, long riderId, long windowId, String state) {}
 
     /**
-     * Returns board information for delivery dispatch pilot.
+     * Returns the current dispatch horizon plus orders from earlier windows whose partner bookings
+     * still need reconciliation or delivery confirmation.
      *
      * <p>Reads {@code delivery_capacity_windows}, {@code delivery_pilot_assignments}, {@code
      * orders}.
@@ -104,11 +109,18 @@ public class DeliveryDispatchPilotService {
             return jdbc.query(
                     """
 SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
-       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line
+       o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id,
+       ("""
+                            + DeliveryOperations.EXPIRED_RETURN
+                            + """
+       ) AS returned_needs_preparation
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
-  AND w.service_date BETWEEN ? AND ?
+  AND (w.service_date BETWEEN ? AND ?
+      OR (o.order_status IN ('READY_FOR_DELIVERY','OUT_FOR_DELIVERY') AND EXISTS (
+          SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id
+            AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED','RETURNED'))))
   AND (o.order_status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY')
       OR (o.order_status = 'DELIVERED' AND a.actual_journey_cost IS NULL))
 ORDER BY w.service_date, w.starts_at, o.id
@@ -125,7 +137,10 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     (Long) rs.getObject(8),
                                     rs.getString(9),
                                     rs.getString(10),
-                                    rs.getString(11)),
+                                    rs.getString(11),
+                                    rs.getObject(12, UUID.class),
+                                    rs.getBoolean(13)),
+                    Math.max(2, Math.min(60, maxReadyHoldMinutes)),
                     branchId,
                     Date.valueOf(LocalDate.now(inventoryClock)),
                     Date.valueOf(LocalDate.now(inventoryClock).plusDays(2)));
@@ -305,6 +320,19 @@ FOR UPDATE
             if (orders.isEmpty())
                 throw new IllegalStateException("Order is not ready for rider assignment.");
             long windowId = orders.getFirst();
+            if (hasActivePartnerBooking(orderId))
+                throw new IllegalStateException(
+                        "Release the partner booking before assigning a rider.");
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
+                                    + " order_id=? AND rider_id=? AND trip_id IS NULL AND"
+                                    + " state='ASSIGNED')",
+                            Boolean.class,
+                            orderId,
+                            riderId))) {
+                return new Assignment(orderId, riderId, windowId, "ASSIGNED");
+            }
             if (Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE order_id=? AND"
@@ -412,6 +440,21 @@ WHERE delivery_pilot_assignments.state = 'EXCEPTION'
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class, "requireAssignment(long,UUID)");
         try {
+            if (hasActivePartnerBooking(orderId)) {
+                throw new IllegalStateException(
+                        "Use the partner fallback record to verify pickup.");
+            }
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM orders o WHERE o.id=? AND "
+                                    + DeliveryOperations.EXPIRED_RETURN
+                                    + ")",
+                            Boolean.class,
+                            orderId,
+                            Math.max(2, Math.min(60, maxReadyHoldMinutes))))) {
+                throw new IllegalStateException(
+                        "Send this returned parcel to the kitchen for fresh preparation.");
+            }
             if (!flags.isDeliveryDispatchPilot()) return;
             var rider =
                     jdbc.queryForList(
@@ -474,7 +517,7 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                         AND (s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
                              ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')
                         OR s.eta- GREATEST(interval '0 seconds',t.depart_at-clock_timestamp()) < ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata')
-                        OR (o.order_status='READY_FOR_DELIVERY' AND (o.updated_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()))))))
+                        OR (o.order_status='READY_FOR_DELIVERY' AND (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()))))))
 
 """,
                             Boolean.class,
@@ -491,23 +534,19 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
     }
 
     /**
-     * Allows only a supervisor to manually confirm a grouped delivery, within its promised window.
-     * The shared terminal effects record the authenticated staff actor. Legacy delivery is
-     * unchanged.
+     * Allows only a supervisor to confirm a delivery without the customer code. Records the reason
+     * for both single orders and grouped stops under the caller's order lock.
      */
-    public void requireSupervisorDeliveryOverride(long orderId) {
+    public void requireSupervisorDeliveryOverride(long orderId, String reason) {
         final long started =
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class,
-                        "requireSupervisorDeliveryOverride(long)");
+                        "requireSupervisorDeliveryOverride(long,String)");
         try {
-            if (!Boolean.TRUE.equals(
-                    jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments WHERE"
-                                    + " order_id=? AND trip_id IS NOT NULL)",
-                            Boolean.class,
-                            orderId))) return;
-            staff.requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+            if (hasActivePartnerBooking(orderId))
+                throw new IllegalStateException(
+                        "Use the partner fallback record to verify delivery.");
+            recordSupervisorHandover(orderId, true, reason);
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
@@ -531,7 +570,37 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
             MethodTiming.finish(
                     started,
                     DeliveryDispatchPilotService.class,
-                    "requireSupervisorDeliveryOverride(long)");
+                    "requireSupervisorDeliveryOverride(long,String)");
+        }
+    }
+
+    /** Audits a code-free handover by an authorized branch supervisor in the order transaction. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordSupervisorHandover(long orderId, boolean delivered, String reason) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class,
+                        "recordSupervisorHandover(long,boolean,String)");
+        try {
+            staff.requirePermission(com.gokulsweets.restaurant.staff.PermissionName.BRANCH_MANAGE);
+            String detail = reason == null ? "" : reason.trim();
+            if (detail.isEmpty() || detail.length() > 240)
+                throw new IllegalArgumentException(
+                        "Enter a handover exception reason of up to 240 characters.");
+            jdbc.update(
+                    """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason)
+SELECT branch_id,id,?,?,? FROM orders WHERE id=?
+""",
+                    staff.getCurrentStaff().getId(),
+                    delivered ? "MANUAL_DELIVERY_OVERRIDE" : "MANUAL_PICKUP_OVERRIDE",
+                    detail,
+                    orderId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryDispatchPilotService.class,
+                    "recordSupervisorHandover(long,boolean,String)");
         }
     }
 
@@ -548,12 +617,28 @@ SELECT trip_id,'DELIVERY_OVERRIDE',? FROM delivery_pilot_assignments WHERE order
                         DeliveryDispatchPilotService.class, "recordTransition(long,String)");
         try {
             if (!flags.isDeliveryDispatchPilot()) return;
+            if ("DELIVERED".equals(state)
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback WHERE"
+                                            + " order_id=? AND state='DELIVERED')",
+                                    Boolean.class,
+                                    orderId))) return;
             lockTripForCompletion(orderId);
             jdbc.update(
                     "UPDATE delivery_pilot_assignments SET state = ?, updated_at ="
                             + " CURRENT_TIMESTAMP WHERE order_id = ?",
                     state,
                     orderId);
+            if ("DISPATCHED".equals(state) || "DELIVERED".equals(state)) {
+                jdbc.update(
+                        """
+INSERT INTO delivery_custody_events(order_id,state,rider_id,trip_id)
+SELECT order_id,state,rider_id,trip_id FROM delivery_pilot_assignments WHERE order_id=?
+ON CONFLICT(order_id,state) DO NOTHING
+""",
+                        orderId);
+            }
             if ("DISPATCHED".equals(state)) {
                 jdbc.update(
                         """
@@ -578,6 +663,26 @@ AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.ac
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
                     "recordTransition(long,String)");
+        }
+    }
+
+    /** Checks whether a partner booking still owns or is awaiting custody of the order. */
+    private boolean hasActivePartnerBooking(long orderId) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class, "hasActivePartnerBooking(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_partner_fallback
+WHERE order_id=? AND state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
+""",
+                            Boolean.class,
+                            orderId));
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryDispatchPilotService.class, "hasActivePartnerBooking(long)");
         }
     }
 
@@ -623,10 +728,36 @@ WHERE a.order_id=? FOR UPDATE OF t
     @Transactional
     public void exception(
             long branchId, long orderId, String reason, String detail, boolean contacted) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryDispatchPilotService.class,
                         "exception(long,long,String,String,boolean)");
+        try {
+            exception(branchId, orderId, reason, detail, contacted, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryDispatchPilotService.class,
+                    "exception(long,long,String,String,boolean)");
+        }
+    }
+
+    /**
+     * Records an exception and optionally verifies that the reviewed single rider still holds the
+     * order.
+     */
+    @Transactional
+    public void exception(
+            long branchId,
+            long orderId,
+            String reason,
+            String detail,
+            boolean contacted,
+            Long expectedRider) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryDispatchPilotService.class,
+                        "exception(long,long,String,String,boolean,Long)");
         try {
             requireBranch(branchId);
             if (!List.of(
@@ -642,7 +773,7 @@ WHERE a.order_id=? FOR UPDATE OF t
                     || detail.isBlank()
                     || detail.length() > 300)
                 throw new IllegalArgumentException("Choose a reason and explain the issue.");
-            if ("RIDER_NO_SHOW".equals(reason)) {
+            if ("RIDER_NO_SHOW".equals(reason) && expectedRider == null) {
                 var grouped =
                         jdbc.queryForList(
                                 """
@@ -668,6 +799,22 @@ AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
                             .contains(statuses.getFirst()))
                 throw new IllegalStateException(
                         "Delivery exception is unavailable for this order.");
+            if (expectedRider != null
+                    && (!"RIDER_NO_SHOW".equals(reason)
+                            || !"READY_FOR_DELIVERY".equals(statuses.getFirst())
+                            || !Boolean.TRUE.equals(
+                                    jdbc.queryForObject(
+                                            """
+SELECT EXISTS(SELECT 1 FROM delivery_pilot_assignments
+WHERE order_id=? AND rider_id=? AND state='ASSIGNED' AND trip_id IS NULL)
+""",
+                                            Boolean.class,
+                                            orderId,
+                                            expectedRider)))) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "The rider assignment changed. Refresh before releasing it.");
+            }
             jdbc.update(
                     "INSERT INTO delivery_dispatch_exceptions(order_id, reason, detail,"
                             + " customer_contacted) VALUES (?, ?, ?, ?)",
@@ -686,7 +833,7 @@ AND t.branch_id=? AND t.state='ACCEPTED' AND a.state='ASSIGNED'
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryDispatchPilotService.class,
-                    "exception(long,long,String,String,boolean)");
+                    "exception(long,long,String,String,boolean,Long)");
         }
     }
 

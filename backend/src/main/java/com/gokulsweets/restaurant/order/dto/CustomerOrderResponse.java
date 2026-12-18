@@ -107,4 +107,5 @@ public record CustomerOrderResponse(
         Long branchId,
         Long pickupSlotId,
         String branchAcceptanceStatus,
-        java.time.OffsetDateTime estimatedDeliveryAt) {}
+        java.time.OffsetDateTime estimatedDeliveryAt,
+        long deliveryReturnRevision) {}

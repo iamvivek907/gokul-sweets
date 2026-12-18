@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.ApprovedDeviceLogin;
 
 import lombok.RequiredArgsConstructor;
 
@@ -15,6 +16,21 @@ import java.util.List;
 @RequiredArgsConstructor
 public class RiderDeviceController {
     private final RiderDevices riders;
+
+    /** Exchanges an approved username and device password without sending web cookies. */
+    @PostMapping("/api/mobile/v1/rider/login")
+    public ResponseEntity<ApprovedDeviceLogin.Session> login(
+            @RequestBody ApprovedDeviceLogin input) {
+        final long started =
+                MethodTiming.start(RiderDeviceController.class, "login(ApprovedDeviceLogin)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(riders.login(input));
+        } finally {
+            MethodTiming.finish(started, RiderDeviceController.class, "login(ApprovedDeviceLogin)");
+        }
+    }
 
     /** Rider-selected shift command. */
     public record Shift(String state) {}
