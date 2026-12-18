@@ -3,6 +3,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import type {SupportCase, SupportDetails} from "@/components/customer/CustomerSupport";
 import {useAdminAuth} from "@/contexts/AdminAuthContext";
+import {useAdminBranchOptions} from "@/hooks/useAdminBranchOptions";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {formatBusinessTimestamp} from "@/lib/businessTime";
 import {adminFetch} from "@/services/adminApi";
@@ -22,18 +23,25 @@ const actions: Record<string, string> = {OPENED: "Case opened", CUSTOMER_REPLY: 
 export default function StaffSupportPage() {
     const {profile, authorization, hasPermission} = useAdminAuth();
     const features = useStorefrontFeatures();
+    const enabled = features?.customerSupport && hasPermission("CUSTOMER_VIEW");
+    const {branches, error, retry} = useAdminBranchOptions(enabled ? profile : null, authorization);
     if (!features) return <p className="p-5" role="status"><T text="Loading support…" /></p>;
     if (!features.customerSupport || !profile || !authorization || !hasPermission("CUSTOMER_VIEW"))
         return <p className="p-5"><T text="Support inbox is unavailable." /></p>;
-    return <SupportInbox key={profile.staffId} authorization={authorization} staffId={profile.staffId}
-        branches={profile.branchIds} owner={profile.roleName === "OWNER_ADMIN"}
-        canTakeOver={hasPermission("BRANCH_MANAGE")} />;
+    return <>
+        {error && <p role="alert" className="px-4 pt-4">{error}{" "}
+            <button type="button" className="underline" onClick={retry}>Retry</button></p>}
+        <SupportInbox key={profile.staffId} authorization={authorization} staffId={profile.staffId}
+            branches={branches} owner={profile.roleName === "OWNER_ADMIN"}
+            canTakeOver={hasPermission("BRANCH_MANAGE")} />
+    </>;
 }
 
 function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
-    authorization: string; staffId: number; branches: number[]; owner: boolean; canTakeOver: boolean;
+    authorization: string; staffId: number; branches: {id: number; name: string}[];
+    owner: boolean; canTakeOver: boolean;
 }) {
-    const [branch, setBranch] = useState(owner ? "" : String(branches[0] ?? ""));
+    const [branch, setBranch] = useState(owner ? "" : String(branches[0]?.id ?? ""));
     const [state, setState] = useState("");
     const [backup, setBackup] = useState(false);
     const [offset, setOffset] = useState(0);
@@ -141,7 +149,7 @@ function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
                 <select className={field} value={branch} disabled={busy}
                     onChange={event => {setBranch(event.target.value); resetQueue();}}>
                     {owner && <option value="">General cases</option>}
-                    {branches.map(id => <option key={id} value={id}>Branch {id}</option>)}
+                    {branches.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
             </label>
             <label className="text-sm font-semibold"><T text="Status" />
@@ -203,7 +211,7 @@ function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
                     <label className="text-sm font-semibold">Route general case to branch
                         <select className={field} required disabled={busy} value={routeTo} onChange={event => setRouteTo(event.target.value)}>
                             <option value="">Select branch</option>
-                            {branches.map(id => <option key={id} value={id}>Branch {id}</option>)}
+                            {branches.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                         </select>
                     </label>
                     <button className={button} disabled={busy || !routeTo}>Send to branch</button>
