@@ -1,5 +1,6 @@
 import type {
     AdminPrintJob,
+    ExpiredPrintClaimOutcome,
     AdminPrintJobCounts,
     AdminPrintJobPageResponse,
     PrintJobStatus
@@ -199,5 +200,26 @@ export async function retryAdminPrintJob(
     }
 
 
+    return response.json();
+}
+
+export async function resolveExpiredPrintClaim(
+    job: AdminPrintJob,
+    outcome: ExpiredPrintClaimOutcome,
+    authorization: string
+): Promise<AdminPrintJob> {
+    const response = await adminFetch(
+        `/api/admin/print-jobs/${job.id}/resolve-expired-claim`,
+        authorization,
+        {
+            method: "POST",
+            cache: "no-store",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({claimExpiresAt: job.claimExpiresAt, outcome, paperAndSpoolerChecked: true})
+        }
+    );
+    if (!response.ok) {
+        throw new Error(await getErrorMessage(response, "Unable to resolve the expired print claim."));
+    }
     return response.json();
 }

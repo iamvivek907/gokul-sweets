@@ -24,6 +24,9 @@ export type PrinterStation =
     | "BILLING";
 
 
+export type ExpiredPrintClaimOutcome = "PRINTED" | "RETRY";
+
+
 export interface AdminPrintJob {
 
     id: number;
@@ -62,6 +65,8 @@ export interface AdminPrintJob {
     claimedAt: string | null;
 
     claimExpiresAt: string | null;
+
+    expiredFinalClaim?: boolean;
 
     queuedAt: string;
 

@@ -6,7 +6,9 @@ const browser=await chromium.launch({headless:true});
 try {
  for(const width of [390,1280]) {
   const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'}),page=await context.newPage();
-  const errors=[],stationBranches=[];let restricted=false;
+  const errors=[],stationBranches=[],resolutions=[];let restricted=false,recovered=false;
+  const ticket={id:42,branchId:2,orderNumber:'ORDER-42',kotNumber:'KOT-42',status:'CLAIMED',expiredFinalClaim:true,
+   claimExpiresAt:'2026-12-01T11:00:00',queuedAt:'2026-12-01T10:45:00',attemptCount:5,maxAttempts:5,printerName:'Kitchen'};
   page.on('pageerror',error=>errors.push(error.message));
   await context.route('**/api/**',async route=>{
    const request=route.request(),url=new URL(request.url()),path=url.pathname;
@@ -17,12 +19,26 @@ try {
    else if(path==='/api/branches')json=[{id:1,name:'Main shop',active:true},{id:2,name:'Second shop',active:true}];
    else if(path==='/api/admin/printing/station'){stationBranches.push(Number(url.searchParams.get('branchId')));json={configured:false};}
    else if(path==='/api/admin/printing/health')json={station:'KITCHEN',agent:{status:'OFFLINE',heartbeatCount:0},printer:{status:'NOT_CONFIGURED'},queue:{queued:0,claimed:0,failed:0,permanentlyFailed:0},activity:{}};
-   else if(path==='/api/admin/print-jobs')json={content:[],totalElements:0,totalPages:0,number:0,size:20};
+   else if(path==='/api/admin/print-jobs'){
+    const jobs=url.searchParams.get('branchId')==='2'?[recovered?{...ticket,status:'QUEUED',expiredFinalClaim:false}:ticket]:[];
+    json={jobs,totalElements:jobs.length,totalPages:jobs.length,page:0,size:20};
+   } else if(path==='/api/admin/print-jobs/42/resolve-expired-claim'){
+    resolutions.push(request.postDataJSON());recovered=true;json={...ticket,status:'QUEUED',expiredFinalClaim:false};
+   }
    else if(path==='/api/admin/print-jobs/counts')json={};
    return route.fulfill({json,headers});
   });
   await page.goto(`${base}/admin/printing`);
   await page.locator('#printing-branch').selectOption('2');
+  const expired=page.getByRole('region',{name:'Expired print claim'});
+  const retry=expired.getByRole('button',{name:'Retry after checking printer'});
+  page.once('dialog',dialog=>dialog.dismiss());
+  await retry.click();
+  assert.equal(resolutions.length,0);
+  page.once('dialog',dialog=>{assert.match(dialog.message(),/checked the paper and printer queue.*unfinished copy/);return dialog.accept();});
+  await retry.click();
+  await page.getByText('Print job #42 has been requeued.',{exact:true}).waitFor();
+  assert.deepEqual(resolutions,[{claimExpiresAt:ticket.claimExpiresAt,outcome:'RETRY',paperAndSpoolerChecked:true}]);
   const setup=page.getByRole('link',{name:'Set up printer',exact:true});await setup.waitFor();
   assert.equal(await setup.evaluate(node=>getComputedStyle(node).color),'rgb(255, 255, 255)');
   await page.getByText(/Open printer setup to configure.*Second shop/).waitFor();

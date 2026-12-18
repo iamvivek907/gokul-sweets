@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
  * @param claimedByAgent the claimed by agent
  * @param claimedAt the claimed at
  * @param claimExpiresAt the claim expires at
+ * @param expiredFinalClaim whether printer queue can reconcile this expired final attempt
  * @param queuedAt the queued at
  * @param firstAttemptAt the first attempt at
  * @param lastAttemptAt the last attempt at
@@ -58,6 +59,7 @@ public record AdminPrintJobResponse(
         String claimedByAgent,
         LocalDateTime claimedAt,
         LocalDateTime claimExpiresAt,
+        boolean expiredFinalClaim,
         LocalDateTime queuedAt,
         LocalDateTime firstAttemptAt,
         LocalDateTime lastAttemptAt,

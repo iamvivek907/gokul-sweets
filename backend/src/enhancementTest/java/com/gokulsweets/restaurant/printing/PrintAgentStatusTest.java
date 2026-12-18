@@ -7,16 +7,22 @@ import com.gokulsweets.restaurant.branch.Branch;
 import com.gokulsweets.restaurant.delivery.DeliveryOrderWindowLookup;
 import com.gokulsweets.restaurant.kot.entity.Kot;
 import com.gokulsweets.restaurant.kot.repository.KotRepository;
+import com.gokulsweets.restaurant.order.entity.Order;
 import com.gokulsweets.restaurant.printing.controller.PrintAgentController;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentClaimRequest;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentFailedRequest;
 import com.gokulsweets.restaurant.printing.dto.PrintAgentPrintedRequest;
+import com.gokulsweets.restaurant.printing.dto.admin.ExpiredPrintClaimResolution;
+import com.gokulsweets.restaurant.printing.dto.admin.ExpiredPrintClaimResolution.Outcome;
 import com.gokulsweets.restaurant.printing.entity.PrintJob;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.enums.PrinterStation;
 import com.gokulsweets.restaurant.printing.repository.*;
+import com.gokulsweets.restaurant.printing.service.AdminPrintJobService;
 import com.gokulsweets.restaurant.printing.service.PrintAgentAuthenticationService;
 import com.gokulsweets.restaurant.printing.service.PrintAgentService;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.PermissionName;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -170,6 +176,143 @@ class PrintAgentStatusTest {
         assertThat(job.getStatus()).isEqualTo(PrintJobStatus.CLAIMED);
         assertThat(job.getClaimToken()).isEqualTo("claim-2");
         verify(jobs, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void staffCanResolveTheExpiredFinalClaimWithoutAJournalAndIgnoreALateReceipt() {
+        var staff = mock(StaffAuthorizationService.class);
+        var admin = new AdminPrintJobService(mock(AdminPrintJobRepository.class), jobs, staff);
+        PrintJob job = expiredFinalClaim();
+        var expiration = job.getClaimExpiresAt();
+        assertThat(
+                        admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                expiration, Outcome.RETRY, true))
+                                .status())
+                .isEqualTo(PrintJobStatus.QUEUED);
+        verify(staff).requirePermission(PermissionName.ORDER_START_PREPARATION);
+        verify(staff).requireBranchAccess(1L);
+        assertThat(job.getClaimToken()).isNull();
+        assertThat(job.getClaimExpiresAt()).isNull();
+        assertThat(job.getAttemptCount()).isZero();
+        assertThatThrownBy(
+                        () ->
+                                admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                expiration, Outcome.RETRY, true)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+
+        service.markFailed(
+                12L,
+                new PrintAgentFailedRequest(
+                        "shop", "final-claim", "WRITE_NOT_STARTED", "No print"));
+        assertThat(job.getStatus()).isEqualTo(PrintJobStatus.QUEUED);
+        verify(jobs, times(1)).saveAndFlush(job);
+    }
+
+    @Test
+    void expiredResolutionRejectsUnverifiedChangedLiveAndNonFinalClaims() {
+        var admin =
+                new AdminPrintJobService(
+                        mock(AdminPrintJobRepository.class),
+                        jobs,
+                        mock(StaffAuthorizationService.class));
+        PrintJob job = expiredFinalClaim();
+        var expiration = job.getClaimExpiresAt();
+        assertThatThrownBy(
+                        () ->
+                                admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                expiration, Outcome.PRINTED, false)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error ->
+                                assertThat(error.getStatusCode())
+                                        .isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThatThrownBy(
+                        () ->
+                                admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                expiration.minusMinutes(1), Outcome.PRINTED, true)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+
+        var live = LocalDateTime.now().plusMinutes(10);
+        job.setClaimExpiresAt(live);
+        assertThatThrownBy(
+                        () ->
+                                admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                live, Outcome.PRINTED, true)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+
+        job.setClaimExpiresAt(expiration);
+        job.setAttemptCount(4);
+        assertThatThrownBy(
+                        () ->
+                                admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                expiration, Outcome.PRINTED, true)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(jobs, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void confirmedPaperOrAnObsoleteRemakeCannotBeRequeuedByRecovery() {
+        var admin =
+                new AdminPrintJobService(
+                        mock(AdminPrintJobRepository.class),
+                        jobs,
+                        mock(StaffAuthorizationService.class));
+        PrintJob printed = expiredFinalClaim();
+        assertThat(
+                        admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                printed.getClaimExpiresAt(), Outcome.PRINTED, true))
+                                .status())
+                .isEqualTo(PrintJobStatus.PRINTED);
+        assertThat(printed.getPrintedAt()).isNotNull();
+
+        PrintJob obsolete = expiredFinalClaim();
+        when(jobs.isObsoletePreparation(12L)).thenReturn(true);
+        assertThat(
+                        admin.resolveExpiredClaim(
+                                        12L,
+                                        new ExpiredPrintClaimResolution(
+                                                obsolete.getClaimExpiresAt(), Outcome.RETRY, true))
+                                .status())
+                .isEqualTo(PrintJobStatus.SUPERSEDED);
+        assertThat(obsolete.getNextAttemptAt()).isNull();
+    }
+
+    private PrintJob expiredFinalClaim() {
+        PrintJob job = job(PrintJobStatus.CLAIMED);
+        Kot kot = new Kot();
+        kot.setId(9L);
+        kot.setOrder(new Order());
+        job.setKot(kot);
+        job.setClaimToken("final-claim");
+        job.setClaimedByAgent("shop");
+        job.setClaimExpiresAt(LocalDateTime.now().minusMinutes(2));
+        job.setAttemptCount(5);
+        job.setMaxAttempts(5);
+        when(jobs.findForAcknowledgement(12L)).thenReturn(Optional.of(job));
+        when(jobs.saveAndFlush(job)).thenReturn(job);
+        return job;
     }
 
     @Test

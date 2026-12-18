@@ -4,8 +4,11 @@ import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobCountsResponse;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobPageResponse;
 import com.gokulsweets.restaurant.printing.dto.admin.AdminPrintJobResponse;
+import com.gokulsweets.restaurant.printing.dto.admin.ExpiredPrintClaimResolution;
 import com.gokulsweets.restaurant.printing.enums.PrintJobStatus;
 import com.gokulsweets.restaurant.printing.service.AdminPrintJobService;
+
+import jakarta.validation.Valid;
 
 import lombok.RequiredArgsConstructor;
 
@@ -84,6 +87,25 @@ public class AdminPrintJobController {
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, AdminPrintJobController.class, "retry(Long)");
+        }
+    }
+
+    /** Reconciles a final claim only after staff verify the printer and confirm its outcome. */
+    @PostMapping("/{printJobId}/resolve-expired-claim")
+    public ResponseEntity<AdminPrintJobResponse> resolveExpiredClaim(
+            @PathVariable Long printJobId,
+            @Valid @RequestBody ExpiredPrintClaimResolution request) {
+        final long started =
+                MethodTiming.start(
+                        AdminPrintJobController.class,
+                        "resolveExpiredClaim(Long,ExpiredPrintClaimResolution)");
+        try {
+            return ResponseEntity.ok(printJobService.resolveExpiredClaim(printJobId, request));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminPrintJobController.class,
+                    "resolveExpiredClaim(Long,ExpiredPrintClaimResolution)");
         }
     }
 }
