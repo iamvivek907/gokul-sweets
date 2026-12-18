@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
 REPO = "iamvivek907/gokul-sweets"
 TAG = re.compile(r"^gokul-android-dev-([1-9][0-9]*)-([a-f0-9]{40})$")
@@ -17,10 +16,6 @@ ROLES = ("staff", "rider")
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
-
-
-def gh(*args):
-    return run("gh", *args, "--repo", REPO)
 
 
 def names(role):
@@ -123,6 +118,27 @@ def releases():
     return [item for page in json.loads(run("gh", "api", "--paginate", "--slurp", f"repos/{REPO}/releases?per_page=100")) for item in page]
 
 
+def release_by_id(release_id, tag, *args):
+    """Read or update the known release without re-discovering a draft in the paginated list."""
+    if type(release_id) is not int or release_id <= 0:
+        raise ValueError(f"GitHub did not return a release ID for {tag}")
+    release = json.loads(run("gh", "api", f"repos/{REPO}/releases/{release_id}", *args))
+    if release.get("id") != release_id or release.get("tag_name") != tag:
+        raise ValueError(f"GitHub returned an unexpected release for {tag}")
+    return release
+
+
+def create_draft(tag, current):
+    """Use the release ID returned by GitHub to continue even if the listing lags."""
+    return json.loads(run(
+        "gh", "api", f"repos/{REPO}/releases", "--method", "POST",
+        "-f", f"tag_name={tag}", "-f", f"target_commitish={current['commit']}",
+        "-f", f"name=Gokul DEV Android · {current['version']} · build {current['build']}",
+        "-f", f"body={json.dumps(current, indent=2)}",
+        "-F", "draft=true", "-F", "prerelease=true", "-f", "make_latest=false",
+    ))
+
+
 def main():
     verify_only = "--verify-only" in sys.argv[2:]
     if not verify_only and (os.environ.get("GITHUB_REPOSITORY") != REPO
@@ -138,35 +154,35 @@ def main():
     if verify_only:
         print(f"Verified both signed APK packages, shared certificate and versionCode {current['build']}.")
         return
-    action, tag = plan(releases(), current)
+    history = releases()
+    action, tag = plan(history, current)
     if action == "published":
         print(f"{tag} already published and verified; no assets overwritten.")
         return
     if action == "new":
-        with tempfile.TemporaryDirectory() as tmp:
-            metadata = Path(tmp) / "release.json"
-            metadata.write_text(json.dumps(current, indent=2))
-            gh("release", "create", tag, "--target", commit, "--title", f"Gokul DEV Android · {current['version']} · build {current['build']}", "--notes-file", str(metadata), "--draft", "--prerelease", "--latest=false")
+        draft = create_draft(tag, current)
+    else:
+        draft = next(r for r in history if r.get("draft") and r["tag_name"] == tag)
+    release_id = draft.get("id")
+    draft = release_by_id(release_id, tag)
     # Retry only missing assets. Never delete or clobber an existing asset (even a draft).
-    draft = next(r for r in releases() if r["tag_name"] == tag)
-    if not draft.get("draft"):
-        raise ValueError("Release is no longer a draft")
-    missing = []
+    if not draft.get("draft") or not draft.get("prerelease") or json.loads(draft.get("body") or "") != current:
+        raise ValueError(f"GitHub release {tag} is not the expected unpublished draft")
     for role in ROLES:
         assets = [a for a in draft.get("assets", []) if a.get("name") == names(role)]
         if not assets:
-            missing.append(str(directory / names(role)))
+            run("gh", "api", f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={names(role)}",
+                "--method", "POST", "-H", "Content-Type: application/octet-stream",
+                "--input", str(directory / names(role)))
             continue
         expected = current["apps"][role]
         if len(assets) != 1 or assets[0].get("state") != "uploaded" or assets[0].get("size") != expected["bytes"] or assets[0].get("digest") != "sha256:" + expected["sha256"]:
             raise ValueError("A conflicting draft asset exists; inspect the unpublished release")
-    if missing:
-        gh("release", "upload", tag, *missing)
-    draft = next(r for r in releases() if r["tag_name"] == tag)
+    draft = release_by_id(release_id, tag)
     if not draft.get("draft") or read_release(draft) != current:
         raise ValueError("Unexpected release state or incomplete upload")
-    gh("release", "edit", tag, "--draft=false", "--prerelease", "--latest=false")
-    published = next(r for r in releases() if r["tag_name"] == tag)
+    published = release_by_id(release_id, tag, "--method", "PATCH",
+                              "-F", "draft=false", "-F", "prerelease=true", "-f", "make_latest=false")
     if published.get("draft") or read_release(published) != current:
         raise ValueError("Release was not verified as publicly published")
     print(f"Published both signed APKs: https://github.com/{REPO}/releases/tag/{tag}")
@@ -175,5 +191,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, StopIteration) as error:
-        raise SystemExit(str(error)) from error
+    except (ValueError, KeyError, StopIteration, subprocess.CalledProcessError) as error:
+        detail = str(error) or "GitHub did not return the expected release."
+        raise SystemExit(f"Android DEV publication failed: {detail}") from error
