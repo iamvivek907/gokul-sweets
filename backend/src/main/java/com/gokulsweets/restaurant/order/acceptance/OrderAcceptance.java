@@ -190,7 +190,8 @@ WHERE o.branch_id=? AND o.order_number=?
                                             rs.getString("prepare_by"),
                                             rs.getString("customer_window"),
                                             jdbc.query(
-                                                    "SELECT product_name,quantity FROM order_items WHERE order_id=? ORDER BY id",
+                                                    "SELECT product_name,quantity FROM order_items"
+                                                            + " WHERE order_id=? ORDER BY id",
                                                     (item, position) ->
                                                             new DeviceItem(
                                                                     item.getString(1),
@@ -431,7 +432,8 @@ ON CONFLICT(order_id) DO NOTHING
                         case "ready" ->
                                 " AND o.order_status IN ('READY_FOR_DELIVERY','READY_FOR_PICKUP')";
                         case "all" ->
-                                " AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP')";
+                                " AND o.order_status IN"
+                                    + " ('CONFIRMED','PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP')";
                         default ->
                                 throw new ResponseStatusException(
                                         HttpStatus.BAD_REQUEST, "Choose a queue view.");
@@ -469,10 +471,13 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id
             // order ID keep later pages reachable without shifting rows across the cursor.
             var rows =
                     jdbc.query(
-                            "SELECT"
-                                    + " o.order_number,CASE WHEN o.order_status IN ('PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP') THEN o.order_status ELSE a.state END AS state,a.deadline,a.stage,u.full_name,a.order_id,"
-                                    + " o.fulfillment_type,o.total_amount,(SELECT coalesce(sum(i.quantity),0)"
-                                    + " FROM order_items i WHERE i.order_id=o.id) AS item_count "
+                            "SELECT o.order_number,CASE WHEN o.order_status IN"
+                                    + " ('PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP') THEN"
+                                    + " o.order_status ELSE a.state END AS"
+                                    + " state,a.deadline,a.stage,u.full_name,a.order_id,"
+                                    + " o.fulfillment_type,o.total_amount,(SELECT"
+                                    + " coalesce(sum(i.quantity),0) FROM order_items i WHERE"
+                                    + " i.order_id=o.id) AS item_count "
                                     + filter
                                     + " AND (CAST(? AS timestamptz) IS NULL OR"
                                     + " (a.deadline,a.order_id)>(?,?)) ORDER BY"
@@ -672,8 +677,8 @@ WHERE a.order_id=? AND a.state='PENDING' AND a.deadline>clock_timestamp()
                     != 1) return load(id);
             jdbc.update(
                     "INSERT INTO"
-                            + " paid_order_acceptance_decisions(order_id,request_key,actor_id,action,reason)"
-                            + " VALUES (?,?,?,?,?)",
+                        + " paid_order_acceptance_decisions(order_id,request_key,actor_id,action,reason)"
+                        + " VALUES (?,?,?,?,?)",
                     id,
                     requestKey,
                     actor,
@@ -783,8 +788,8 @@ ORDER BY a.next_action_at,a.order_id LIMIT 50
                     Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE"
-                                            + " order_id=? AND state='TIMED_OUT' AND reconciled_at IS"
-                                            + " NULL AND next_action_at<=clock_timestamp())",
+                                        + " order_id=? AND state='TIMED_OUT' AND reconciled_at IS"
+                                        + " NULL AND next_action_at<=clock_timestamp())",
                                     Boolean.class,
                                     id));
             if (timedOut) {
@@ -801,8 +806,8 @@ ORDER BY a.next_action_at,a.order_id LIMIT 50
             if (!"CONFIRMED".equals(order.getOrderStatus().name())) {
                 jdbc.update(
                         "UPDATE paid_order_acceptance SET"
-                                + " state='CANCELLED',decided_at=clock_timestamp() WHERE order_id=? AND"
-                                + " state='PENDING'",
+                            + " state='CANCELLED',decided_at=clock_timestamp() WHERE order_id=? AND"
+                            + " state='PENDING'",
                         id);
                 return;
             }

@@ -34,7 +34,8 @@ class RiderPayoutIntegrationTest {
         long other = branch();
         long rider =
                 jdbc.queryForObject(
-                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'Payout rider') RETURNING id",
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Payout rider') RETURNING id",
                         Long.class,
                         branch);
         var trip = UUID.randomUUID();
@@ -77,7 +78,8 @@ VALUES (?,?,?,'COMPLETED',now(),now(),now(),1000,20,100)
                 new RiderPayoutController.Destination("UPI", "rider.test@bank", null, null, null));
         var destination =
                 jdbc.queryForMap(
-                        "SELECT version,encrypted_details FROM rider_payout_destinations WHERE rider_id=?",
+                        "SELECT version,encrypted_details FROM rider_payout_destinations WHERE"
+                                + " rider_id=?",
                         rider);
         assertThat(destination.get("encrypted_details").toString())
                 .doesNotContain("rider.test@bank");

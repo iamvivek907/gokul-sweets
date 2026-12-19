@@ -456,7 +456,7 @@ struct StaffQueueView: View {
                 if result.state != "PENDING" {
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted)
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {

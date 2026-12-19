@@ -34,21 +34,21 @@ public class RiderPayoutController {
 
     private static final String TOTALS =
             """
-        SELECT coalesce(sum(amount) FILTER (WHERE state IN ('REQUESTED','PROCESSING')),0) AS requested,
-               coalesce(sum(amount) FILTER (WHERE state='PAID'),0) AS paid
-        FROM rider_payout_requests WHERE rider_id=? AND branch_id=?
-        """;
+SELECT coalesce(sum(amount) FILTER (WHERE state IN ('REQUESTED','PROCESSING')),0) AS requested,
+       coalesce(sum(amount) FILTER (WHERE state='PAID'),0) AS paid
+FROM rider_payout_requests WHERE rider_id=? AND branch_id=?
+""";
 
     private static final String TRIPS =
             """
-        SELECT t.id::text AS id, t.updated_at, t.estimated_payout, e.amount AS confirmed, r.display_name,
-               (SELECT count(*) FROM delivery_trip_stops s JOIN delivery_custody_events ev
-                 ON ev.trip_id=s.trip_id AND ev.state='DELIVERED' AND ev.order_id=s.order_id
-                 WHERE s.trip_id=t.id) AS deliveries
-        FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
-        LEFT JOIN rider_confirmed_earnings e ON e.trip_id=t.id
-        WHERE t.state='COMPLETED'
-        """;
+SELECT t.id::text AS id, t.updated_at, t.estimated_payout, e.amount AS confirmed, r.display_name,
+       (SELECT count(*) FROM delivery_trip_stops s JOIN delivery_custody_events ev
+         ON ev.trip_id=s.trip_id AND ev.state='DELIVERED' AND ev.order_id=s.order_id
+         WHERE s.trip_id=t.id) AS deliveries
+FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
+LEFT JOIN rider_confirmed_earnings e ON e.trip_id=t.id
+WHERE t.state='COMPLETED'
+""";
 
     private final RiderDevices devices;
 
@@ -88,8 +88,8 @@ public class RiderPayoutController {
             var destination =
                     jdbc.queryForList(
                             """
-                SELECT method,label,version FROM rider_payout_destinations WHERE rider_id=?
-                """,
+SELECT method,label,version FROM rider_payout_destinations WHERE rider_id=?
+""",
                             rider.riderId());
             var estimates =
                     jdbc.queryForMap(
@@ -195,10 +195,10 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             }
             jdbc.update(
                     """
-                INSERT INTO rider_payout_destinations(rider_id,version,method,label,encrypted_details) VALUES(?,?,?,?,?)
-                ON CONFLICT(rider_id) DO UPDATE SET version=excluded.version,method=excluded.method,
-                    label=excluded.label,encrypted_details=excluded.encrypted_details
-                """,
+INSERT INTO rider_payout_destinations(rider_id,version,method,label,encrypted_details) VALUES(?,?,?,?,?)
+ON CONFLICT(rider_id) DO UPDATE SET version=excluded.version,method=excluded.method,
+    label=excluded.label,encrypted_details=excluded.encrypted_details
+""",
                     rider.riderId(),
                     UUID.randomUUID(),
                     input.method(),
@@ -230,8 +230,8 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             var previous =
                     jdbc.queryForList(
                             """
-                SELECT amount,method,destination_version FROM rider_payout_requests WHERE id=? AND rider_id=? AND branch_id=?
-                """,
+SELECT amount,method,destination_version FROM rider_payout_requests WHERE id=? AND rider_id=? AND branch_id=?
+""",
                             input.id(),
                             rider.riderId(),
                             rider.branchId());
@@ -255,8 +255,8 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
                 var matches =
                         jdbc.queryForList(
                                 """
-                    SELECT label, encrypted_details FROM rider_payout_destinations WHERE rider_id=? AND method=? AND version=?
-                    """,
+SELECT label, encrypted_details FROM rider_payout_destinations WHERE rider_id=? AND method=? AND version=?
+""",
                                 rider.riderId(),
                                 method,
                                 input.version());
@@ -274,9 +274,9 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             try {
                 jdbc.update(
                         """
-                    INSERT INTO rider_payout_requests(id,rider_id,branch_id,amount,method,destination_version,destination_label,encrypted_details)
-                    VALUES(?,?,?,?,?,?,?,?)
-                    """,
+INSERT INTO rider_payout_requests(id,rider_id,branch_id,amount,method,destination_version,destination_label,encrypted_details)
+VALUES(?,?,?,?,?,?,?,?)
+""",
                         input.id(),
                         rider.riderId(),
                         rider.branchId(),
@@ -309,17 +309,18 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
                             "trips",
                             jdbc.queryForList(
                                     TRIPS
-                                            + " AND t.branch_id=? AND e.trip_id IS NULL ORDER BY t.updated_at LIMIT 100",
+                                            + " AND t.branch_id=? AND e.trip_id IS NULL ORDER BY"
+                                            + " t.updated_at LIMIT 100",
                                     branchId),
                             "requests",
                             jdbc.queryForList(
                                     """
-                SELECT p.id,p.amount,p.method,p.state,p.destination_label,p.requested_at,p.resolved_at,p.reference,
-                       p.processing_by=? AS mine,r.display_name
-                FROM rider_payout_requests p JOIN delivery_pilot_riders r ON p.rider_id=r.id
-                WHERE p.branch_id=? ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN 0 ELSE 1 END,
-                    CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN p.requested_at END, p.requested_at DESC LIMIT 100
-                """,
+SELECT p.id,p.amount,p.method,p.state,p.destination_label,p.requested_at,p.resolved_at,p.reference,
+       p.processing_by=? AS mine,r.display_name
+FROM rider_payout_requests p JOIN delivery_pilot_riders r ON p.rider_id=r.id
+WHERE p.branch_id=? ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN 0 ELSE 1 END,
+    CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN p.requested_at END, p.requested_at DESC LIMIT 100
+""",
                                     actor,
                                     branchId)));
         } finally {
@@ -340,8 +341,8 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             var riders =
                     jdbc.queryForList(
                             """
-                SELECT rider_id FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
-                """,
+SELECT rider_id FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
+""",
                             Long.class,
                             tripId,
                             branchId);
@@ -349,10 +350,10 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             lockRoster(riders.getFirst());
             jdbc.update(
                     """
-                INSERT INTO rider_confirmed_earnings(trip_id,amount,confirmed_by)
-                SELECT id,?,? FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
-                ON CONFLICT(trip_id) DO NOTHING
-                """,
+INSERT INTO rider_confirmed_earnings(trip_id,amount,confirmed_by)
+SELECT id,?,? FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
+ON CONFLICT(trip_id) DO NOTHING
+""",
                     amount,
                     actor,
                     tripId,
@@ -382,9 +383,9 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             var rows =
                     jdbc.queryForList(
                             """
-                SELECT method,encrypted_details FROM rider_payout_requests
-                WHERE id=? AND branch_id=? AND state='PROCESSING' AND processing_by=?
-                """,
+                            SELECT method,encrypted_details FROM rider_payout_requests
+                            WHERE id=? AND branch_id=? AND state='PROCESSING' AND processing_by=?
+                            """,
                             id,
                             branchId,
                             actor);
@@ -417,9 +418,9 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             var rows =
                     jdbc.queryForList(
                             """
-                SELECT state,method,processing_by,resolved_by,reference FROM rider_payout_requests
-                WHERE id=? AND branch_id=? FOR UPDATE
-                """,
+SELECT state,method,processing_by,resolved_by,reference FROM rider_payout_requests
+WHERE id=? AND branch_id=? FOR UPDATE
+""",
                             id,
                             branchId);
             require(!rows.isEmpty(), HttpStatus.NOT_FOUND, "Payout request unavailable.");
@@ -435,8 +436,8 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
                         "This payout is already being handled.");
                 jdbc.update(
                         """
-                    UPDATE rider_payout_requests SET state='PROCESSING',processing_by=?,processing_at=now() WHERE id=?
-                    """,
+UPDATE rider_payout_requests SET state='PROCESSING',processing_by=?,processing_at=now() WHERE id=?
+""",
                         actor,
                         id);
                 return empty();
@@ -463,8 +464,8 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             try {
                 jdbc.update(
                         """
-                    UPDATE rider_payout_requests SET state=?,resolved_by=?,resolved_at=now(),reference=? WHERE id=?
-                    """,
+UPDATE rider_payout_requests SET state=?,resolved_by=?,resolved_at=now(),reference=? WHERE id=?
+""",
                         action,
                         actor,
                         reference,
@@ -489,9 +490,9 @@ ORDER BY rider_payout_requests.requested_at DESC LIMIT 50
             BigDecimal confirmed =
                     jdbc.queryForObject(
                             """
-                SELECT coalesce(sum(e.amount),0) FROM rider_confirmed_earnings e JOIN delivery_trips t ON e.trip_id=t.id
-                WHERE t.rider_id=? AND t.branch_id=?
-                """,
+SELECT coalesce(sum(e.amount),0) FROM rider_confirmed_earnings e JOIN delivery_trips t ON e.trip_id=t.id
+WHERE t.rider_id=? AND t.branch_id=?
+""",
                             BigDecimal.class,
                             rider.riderId(),
                             rider.branchId());

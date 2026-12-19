@@ -703,7 +703,7 @@ ORDER BY t.depart_at LIMIT 5
                                     var oldIds =
                                             jdbc.queryForList(
                                                     "SELECT order_id FROM delivery_trip_stops WHERE"
-                                                            + " trip_id=? AND active ORDER BY order_id",
+                                                        + " trip_id=? AND active ORDER BY order_id",
                                                     Long.class,
                                                     old);
                                     var nextIds =
@@ -1241,8 +1241,8 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
                             (double) delay))) return false;
             jdbc.update(
                     "UPDATE delivery_trips SET"
-                            + " depart_at=depart_at+make_interval(secs=>?),return_at=return_at+make_interval(secs=>?),updated_at=clock_timestamp()"
-                            + " WHERE id=?",
+                        + " depart_at=depart_at+make_interval(secs=>?),return_at=return_at+make_interval(secs=>?),updated_at=clock_timestamp()"
+                        + " WHERE id=?",
                     (double) delay,
                     (double) delay,
                     trip);
@@ -1625,8 +1625,8 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
             jdbc.update("UPDATE delivery_trip_stops SET active=false WHERE trip_id=?", trip);
             jdbc.update(
                     "UPDATE delivery_pilot_assignments SET"
-                            + " state='EXCEPTION',outcome='TRIP_RELEASED',updated_at=CURRENT_TIMESTAMP"
-                            + " WHERE trip_id=? AND state='ASSIGNED'",
+                        + " state='EXCEPTION',outcome='TRIP_RELEASED',updated_at=CURRENT_TIMESTAMP"
+                        + " WHERE trip_id=? AND state='ASSIGNED'",
                     trip);
         } finally {
             MethodTiming.finish(
@@ -1803,9 +1803,9 @@ VALUES (?,?,?,'IN_PROGRESS',clock_timestamp(),clock_timestamp(),to_timestamp(?),
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 "SELECT (w.service_date+w.starts_at) AT TIME ZONE"
-                                        + " 'Asia/Kolkata'<=to_timestamp(?) FROM orders o JOIN"
-                                        + " delivery_capacity_windows w ON w.id=o.delivery_window_id"
-                                        + " WHERE o.id=?",
+                                    + " 'Asia/Kolkata'<=to_timestamp(?) FROM orders o JOIN"
+                                    + " delivery_capacity_windows w ON w.id=o.delivery_window_id"
+                                    + " WHERE o.id=?",
                                 Boolean.class,
                                 eta,
                                 id)))
@@ -1832,14 +1832,14 @@ VALUES (?,?,?,'IN_PROGRESS',clock_timestamp(),clock_timestamp(),to_timestamp(?),
             // A failed rider cannot receive new offers until explicitly returning to duty.
             jdbc.update(
                     "UPDATE rider_devices SET"
-                            + " shift='PAUSED',shift_started_at=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
-                            + " WHERE rider_id=?",
+                        + " shift='PAUSED',shift_started_at=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL"
+                        + " WHERE rider_id=?",
                     originalRider);
             cancelPendingRevision(original);
             jdbc.update(
                     "UPDATE delivery_trips SET"
-                            + " state='RESCUED',estimated_payout=?,updated_at=clock_timestamp() WHERE"
-                            + " id=?",
+                        + " state='RESCUED',estimated_payout=?,updated_at=clock_timestamp() WHERE"
+                        + " id=?",
                     request.originalCompensation(),
                     original);
             jdbc.update(
@@ -1976,7 +1976,7 @@ VALUES (?,?,?,?,?,?)
                             // the snapshot, using the same rider -> trip -> stop ordering.
                             if (jdbc.queryForList(
                                             "SELECT id FROM delivery_trips WHERE id=? AND"
-                                                    + " branch_id=? AND state='IN_PROGRESS' FOR UPDATE",
+                                                + " branch_id=? AND state='IN_PROGRESS' FOR UPDATE",
                                             UUID.class,
                                             trip.id(),
                                             branch)
@@ -1988,9 +1988,9 @@ VALUES (?,?,?,?,?,?)
                                     || !runningStops(branch, trip.id()).equals(stops)) return;
                             if (jdbc.update(
                                             "UPDATE delivery_trips SET"
-                                                    + " return_at=to_timestamp(?),updated_at=clock_timestamp(),"
-                                                    + " forecast_at=clock_timestamp(),forecast_road_based=?"
-                                                    + " WHERE id=? AND state='IN_PROGRESS'",
+                                                + " return_at=to_timestamp(?),updated_at=clock_timestamp(),"
+                                                + " forecast_at=clock_timestamp(),forecast_road_based=?"
+                                                + " WHERE id=? AND state='IN_PROGRESS'",
                                             returnAt,
                                             matrix.roadBased(),
                                             trip.id())
