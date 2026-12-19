@@ -235,6 +235,8 @@ JOIN staff_order_alerts e ON e.id=?
 WHERE s.id=? AND s.staff_id=? AND s.environment=?
   AND s.revoked_at IS NULL AND s.paused_at IS NULL AND v.revoked_at IS NULL
   AND v.expires_at > CURRENT_TIMESTAMP AND u.active
+  AND (e.support_case_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM staff_order_alert_reads r WHERE r.event_id=e.id AND r.staff_id=u.id))
   AND (? OR (s.subscribed_at <= e.created_at AND e.created_at > CURRENT_TIMESTAMP - INTERVAL '5 minutes'
     AND (e.kind IN ('PREPARATION_DUE','PREPARATION_OVERDUE','READY_OVERDUE')
       OR NOT EXISTS (SELECT 1 FROM staff_order_alert_reads r WHERE r.event_id=e.id AND r.staff_id=u.id)))))

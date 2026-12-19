@@ -209,6 +209,44 @@ VALUES (?,?,?,?,?,?,?,?)
     }
 
     /**
+     * Checks whether one retry key belongs to an owned case, including attempts attached to an
+     * existing case by the one-open-case rule. Other accounts' attempts are never disclosed.
+     *
+     * @param subject verified customer
+     * @param reference case being viewed
+     * @param requestKey the browser's pending create attempt
+     * @return whether the browser can retire this attempt
+     */
+    @Transactional(readOnly = true)
+    public boolean matchesCreateAttempt(Subject subject, UUID reference, UUID requestKey) {
+        long started =
+                MethodTiming.start(
+                        CustomerSupportService.class, "matchesCreateAttempt(Subject,UUID,UUID)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS (SELECT 1 FROM customer_support_cases c
+WHERE c.environment=? AND c.subject_id=? AND c.id=?
+  AND (c.request_key=? OR EXISTS (
+    SELECT 1 FROM customer_support_case_attempts a
+    WHERE a.environment=c.environment AND a.subject_id=c.subject_id AND a.case_id=c.id AND a.request_key=?)))
+""",
+                            Boolean.class,
+                            subject.environment(),
+                            subject.id(),
+                            reference,
+                            requestKey,
+                            requestKey));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CustomerSupportService.class,
+                    "matchesCreateAttempt(Subject,UUID,UUID)");
+        }
+    }
+
+    /**
      * Adds a customer reply or requests reopening. Stale versions must refresh the public history
      * before retrying, so a lost response never replays the same action. The unique active-case
      * index arbitrates a reopen that races a new case for the same order.

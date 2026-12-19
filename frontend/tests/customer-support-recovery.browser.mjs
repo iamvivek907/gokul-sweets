@@ -11,6 +11,11 @@ try {
     const page = await context.newPage();
     const cases = new Map();
     const submissions = [];
+    const orderNumber = "SUPPORT-ORDER";
+    const orderSubmissions = [];
+    let openOrderCase;
+    let unblockOrderHistory;
+    const orderHistory = new Promise(resolve => {unblockOrderHistory = resolve;});
     const url = `${base}/profile/support`;
     const path = "/api/customer/identity/support";
     await context.route("**/api/**", async route => {
@@ -24,6 +29,20 @@ try {
         }});
         if (pathname === path && request.method() === "POST") {
             const submitted = request.postDataJSON();
+            if (submitted.orderNumber === orderNumber) {
+                orderSubmissions.push(submitted);
+                if (orderSubmissions.length === 1) {
+                    unblockOrderHistory();
+                    return route.abort("failed");
+                }
+                const reference = submitted.requestKey === orderSubmissions[0].requestKey
+                    ? openOrderCase.case.reference : randomUUID();
+                if (reference !== openOrderCase.case.reference) cases.set(submitted.requestKey, {
+                    case: {...openOrderCase.case, reference, state: "NEW", creationRequestKey: submitted.requestKey},
+                    history: [{id: 2, action: "OPENED", message: "Fresh case history", recordedAt: new Date().toISOString()}],
+                });
+                return route.fulfill({json: {reference}});
+            }
             submissions.push(submitted);
             if (!cases.has(submitted.requestKey)) cases.set(submitted.requestKey, {
                 case: {reference: randomUUID(), creationRequestKey: submitted.requestKey,
@@ -34,8 +53,13 @@ try {
             if (submissions.length <= 2) return route.abort("failed");
             return route.fulfill({json: {reference: cases.get(submitted.requestKey).case.reference}});
         }
-        if (pathname === path) return route.fulfill({json: [...cases.values()].map(item => item.case)});
+        if (pathname === path) {
+            if (openOrderCase) await orderHistory;
+            return route.fulfill({json: [...cases.values()].map(item => item.case)});
+        }
         if (pathname.startsWith(`${path}/`)) {
+            if (openOrderCase && pathname === `${path}/${openOrderCase.case.reference}/attempts/${orderSubmissions[0]?.requestKey}`)
+                return route.fulfill({json: {matched: true}});
             const item = [...cases.values()].find(value => `${path}/${value.case.reference}` === pathname);
             return item ? route.fulfill({json: item}) : route.fulfill({status: 404});
         }
@@ -69,7 +93,31 @@ try {
     await page.getByText("Another concern", {exact: true}).waitFor();
     assert.equal(cases.size, 2);
     assert.notEqual(submissions[0].requestKey, submissions[2].requestKey);
-    console.log("Support retries reuse the original case and a new complaint after history recovery creates another case.");
+    openOrderCase = {
+        case: {reference: randomUUID(), creationRequestKey: randomUUID(), category: "ITEMS",
+            orderNumber, state: "NEW", priority: "NORMAL", version: 0, updatedAt: new Date().toISOString()},
+        history: [{id: 1, action: "OPENED", message: "Existing order case history", recordedAt: new Date().toISOString()}],
+    };
+    cases.set(openOrderCase.case.creationRequestKey, openOrderCase);
+    const orderUrl = `${url}?order=${orderNumber}`;
+    await page.goto(orderUrl);
+    await page.locator(".gokul-mobile-launch").waitFor({state: "hidden"});
+    await page.getByLabel("Tell us what happened").fill("One item was missing.");
+    await send.click();
+    await page.getByRole("link", {name: "View the open issue for this order"}).click();
+    await page.getByText("Existing order case history", {exact: true}).waitFor();
+    assert.notEqual(orderSubmissions[0].requestKey, openOrderCase.case.creationRequestKey);
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key),
+        `gokul-support-attempt:customer-support-test:${orderNumber}`), null);
+
+    openOrderCase.case.state = "RESOLVED";
+    await page.goto(orderUrl);
+    await page.locator(".gokul-mobile-launch").waitFor({state: "hidden"});
+    await page.getByLabel("Tell us what happened").fill("One item was missing.");
+    await send.click();
+    await page.getByText("Fresh case history", {exact: true}).waitFor();
+    assert.notEqual(orderSubmissions[0].requestKey, orderSubmissions[1].requestKey);
+    console.log("Support recovery clears both original and linked attempt keys after viewing their cases.");
 } finally {
     await browser.close();
 }

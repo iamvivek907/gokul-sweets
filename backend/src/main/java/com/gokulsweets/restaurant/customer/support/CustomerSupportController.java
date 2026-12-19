@@ -108,6 +108,31 @@ public class CustomerSupportController {
         }
     }
 
+    /** Confirms whether the signed-in customer's pending create attempt led to this case. */
+    @GetMapping(CUSTOMER + "/{reference}/attempts/{requestKey}")
+    public ResponseEntity<Map<String, Boolean>> matchesCreateAttempt(
+            HttpServletRequest request,
+            @PathVariable UUID reference,
+            @PathVariable UUID requestKey) {
+        long started =
+                MethodTiming.start(
+                        CustomerSupportController.class,
+                        "matchesCreateAttempt(HttpServletRequest,UUID,UUID)");
+        try {
+            requireEnabled();
+            return noStore(
+                    Map.of(
+                            "matched",
+                            service.matchesCreateAttempt(
+                                    access.requireCustomer(request), reference, requestKey)));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CustomerSupportController.class,
+                    "matchesCreateAttempt(HttpServletRequest,UUID,UUID)");
+        }
+    }
+
     /** Applies a versioned customer reply or reopen request to the customer's own case. */
     @PostMapping(CUSTOMER + "/{reference}")
     public ResponseEntity<Map<String, Object>> customerChange(

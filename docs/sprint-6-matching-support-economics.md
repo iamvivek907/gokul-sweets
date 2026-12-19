@@ -35,9 +35,10 @@ and missing observations yield an unavailable rate.
 
 ## GET-38 and GET-47 · Order help and support cases
 
-Apply Flyway migrations V187 and V188 before turning on `GOKUL_FEATURES_CUSTOMER_SUPPORT=true`
-in DEV. Verified customer identity is required. Turning the flag off hides the entry
-points and closes case APIs without removing history. The feature defaults off.
+DEV defaults to customer support enabled after Flyway applies migrations V187–V189.
+An explicit `GOKUL_FEATURES_CUSTOMER_SUPPORT` value overrides the default. Other environments
+remain opt-in. Verified customer identity is required. Turning the flag off hides the entry
+points and closes case APIs without removing history.
 
 - Profile leads to My issues. Get help on the order timeline opens an existing case or
   prepares a form for the order. The server checks verified ownership again before
@@ -46,7 +47,8 @@ points and closes case APIs without removing history. The feature defaults off.
   before continuing to checkout.
 - The browser retains the create attempt key and a fingerprint of the submitted fields per
   verified account in session storage. Recovering the matching case through its history clears
-  that attempt. A changed submission starts a new attempt.
+  the original attempt or a retry key the server linked to an existing case. A changed submission
+  starts a new attempt.
   The server serializes attempts under that verified subject and remembers attempts that
   recovered an existing case. A duplicate request returns the same case reference.
 - The Admin inbox scopes order cases to their branch. The owner can route general cases
@@ -55,7 +57,9 @@ points and closes case APIs without removing history. The feature defaults off.
   If another case for the same order is open, a reopen returns a conflict and directs the user
   to continue in the open case. A customer reply or reopen records a generic alert for the
   assigned staff member. It appears in Staff notifications and uses the existing Staff browser
-  push opt-in. Push delivery requires a live registered browser and the Staff alerts feature.
+  push opt-in. Push delivery requires a registered browser and the Staff alerts feature.
+  When an existing registration reconnects after sign-out or session expiry, it can catch up on
+  the latest unread alert per case still waiting on the same assignee.
   The navigation badge shows assigned cases waiting for staff action.
 - The backup queue shows overdue urgent cases. Configure the urgency target through
   `gokul.customer-support.backup-after-minutes` (default 30). Customer notifications

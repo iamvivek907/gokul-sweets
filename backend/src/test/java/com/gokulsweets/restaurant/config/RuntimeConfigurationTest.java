@@ -7,19 +7,20 @@ import com.gokulsweets.restaurant.common.security.WebCorsProperties;
 import jakarta.validation.Validation;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.PropertiesPropertySource;
+import org.springframework.core.env.PropertySourcesPropertyResolver;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 
 class RuntimeConfigurationTest {
     @Test
     void qaFeaturesDefaultOnWithoutDisablingExistingInventory() throws IOException {
-        var properties = new Properties();
-        try (var stream = getClass().getResourceAsStream("/application.properties")) {
-            assertThat(stream).isNotNull();
-            properties.load(stream);
-        }
+        var properties = applicationProperties();
         var enabledFeatures =
                 properties.stringPropertyNames().stream()
                         .filter(key -> key.startsWith("gokul.features."))
@@ -50,8 +51,6 @@ class RuntimeConfigurationTest {
         assertThat(properties.getProperty("gokul.features.branch-experience")).endsWith(":true}");
         assertThat(properties.getProperty("gokul.features.pre-home-intent-gateway"))
                 .isEqualTo("${GOKUL_FEATURES_PRE_HOME_INTENT_GATEWAY:false}");
-        assertThat(properties.getProperty("gokul.features.customer-support"))
-                .isEqualTo("${GOKUL_FEATURES_CUSTOMER_SUPPORT:false}");
         assertThat(properties.getProperty("gokul.features.planned-pickup-production"))
                 .endsWith(":true}");
         assertThat(properties.getProperty("gokul.features.planned-delivery-production"))
@@ -70,6 +69,41 @@ class RuntimeConfigurationTest {
         assertThat(properties.getProperty("gokul.environment-isolation.enabled"))
                 .endsWith(":true}");
         assertThat(properties.getProperty("gokul.web.environment-cors-enabled")).endsWith(":true}");
+    }
+
+    @Test
+    void customerSupportDefaultsOnInDevAndAllowsAnExplicitOverride() throws IOException {
+        var sources = new MutablePropertySources();
+        sources.addLast(new PropertiesPropertySource("application", applicationProperties()));
+        var config = new PropertySourcesPropertyResolver(sources);
+        String key = "gokul.features.customer-support";
+        assertThat(config.getRequiredProperty(key, Boolean.class)).isFalse();
+        sources.addFirst(
+                new MapPropertySource("settings", Map.of("GOKUL_DEPLOYMENT_ENVIRONMENT", "DEV")));
+        assertThat(config.getRequiredProperty(key, Boolean.class)).isTrue();
+        sources.replace(
+                "settings",
+                new MapPropertySource(
+                        "settings",
+                        Map.of(
+                                "GOKUL_DEPLOYMENT_ENVIRONMENT",
+                                "DEV",
+                                "GOKUL_FEATURES_CUSTOMER_SUPPORT",
+                                "false")));
+        assertThat(config.getRequiredProperty(key, Boolean.class)).isFalse();
+        sources.replace(
+                "settings",
+                new MapPropertySource("settings", Map.of("GOKUL_DEPLOYMENT_ENVIRONMENT", "PROD")));
+        assertThat(config.getRequiredProperty(key, Boolean.class)).isFalse();
+    }
+
+    private Properties applicationProperties() throws IOException {
+        var properties = new Properties();
+        try (var stream = getClass().getResourceAsStream("/application.properties")) {
+            assertThat(stream).isNotNull();
+            properties.load(stream);
+        }
+        return properties;
     }
 
     @Test

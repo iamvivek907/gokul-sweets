@@ -112,15 +112,29 @@ function Issues({orderNumber, reference, accountScope}: {
         void Promise.all([
             apiClient<SupportCase[]>(`${path}?offset=${offset}`, options),
             readCase ? apiClient<SupportDetails>(readCase, options) : Promise.resolve(null),
-        ]).then(([cases, detail]) => {
+        ]).then(async ([cases, detail]) => {
             if (controller.signal.aborted) return;
             const recovered = detail?.case;
             if (recovered?.creationRequestKey) {
                 const recoveredKey = accountScope ? `gokul-support-attempt:${accountScope}:${recovered.orderNumber ?? ""}` : "";
-                if (readAttempt(recoveredKey)?.key === recovered.creationRequestKey) {
-                    try { sessionStorage.removeItem(recoveredKey); } catch { /* Storage is optional. */ }
+                const pending = readAttempt(recoveredKey) ?? volatileAttempt.current;
+                if (pending) {
+                    let matched = pending.key === recovered.creationRequestKey;
+                    if (!matched) {
+                        try {
+                            const result = await apiClient<{matched: boolean}>(
+                                `${readCase}/attempts/${encodeURIComponent(pending.key)}`, {
+                                    ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+                                });
+                            matched = result.matched;
+                        } catch { /* Keep the retry key if its result could not be confirmed. */ }
+                    }
+                    if (controller.signal.aborted) return;
+                    if (matched && readAttempt(recoveredKey)?.key === pending.key) {
+                        try { sessionStorage.removeItem(recoveredKey); } catch { /* Storage is optional. */ }
+                    }
+                    if (matched && volatileAttempt.current?.key === pending.key) volatileAttempt.current = null;
                 }
-                if (volatileAttempt.current?.key === recovered.creationRequestKey) volatileAttempt.current = null;
             }
             setData({key: request, cases, detail});
         }).catch(() => {

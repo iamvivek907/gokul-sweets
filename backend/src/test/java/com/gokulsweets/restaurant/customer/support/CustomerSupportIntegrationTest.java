@@ -53,6 +53,11 @@ class CustomerSupportIntegrationTest {
         UUID reference = service.create(owner, request);
         assertThat(service.create(owner, request)).isEqualTo(reference);
         assertThat(service.create(owner, secondTab)).isEqualTo(reference);
+        assertThat(service.matchesCreateAttempt(owner, reference, request.requestKey())).isTrue();
+        assertThat(service.matchesCreateAttempt(owner, reference, secondTab.requestKey())).isTrue();
+        assertThat(service.matchesCreateAttempt(owner, reference, UUID.randomUUID())).isFalse();
+        assertThat(service.matchesCreateAttempt(other, reference, secondTab.requestKey()))
+                .isFalse();
         assertThat(service.customerCases(owner, 0)).hasSize(1);
         var caseSnapshot = (java.util.Map<?, ?>) service.customerCase(owner, reference).get("case");
         assertThat(caseSnapshot.get("creationRequestKey")).isEqualTo(request.requestKey());
