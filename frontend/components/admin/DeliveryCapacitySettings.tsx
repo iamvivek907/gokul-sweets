@@ -32,14 +32,14 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
                 {serviceDate: date, startsAt: starts, endsAt: ends, riderCapacity: capacity, paused});
             setWindows(current => [...current.filter(window => window.id !== updated.id), updated]
                 .sort((a, b) => `${a.serviceDate}${a.startsAt}`.localeCompare(`${b.serviceDate}${b.startsAt}`)));
-            setNotice("Rider window saved. Delivery checkout remains unavailable.");
+            setNotice("Delivery window saved. Select a rider in Rider onboarding to assign it.");
         } catch (failure) {setError(failure instanceof Error ? failure.message : "Could not save window.");}
         finally {setBusy(false);}
     }
 
     return <section className="mt-6 rounded-xl border border-[#d8c9bd] p-4">
-        <h3 className="font-bold">Rider windows (IST)</h3>
-        <p className="mt-1 text-sm text-[#756763]">Configure each date explicitly. Pausing a window removes it from preview.</p>
+        <h3 className="font-bold">Delivery windows (IST)</h3>
+        <p className="mt-1 text-sm text-[#756763]">Choose a date, time and rider capacity. Open the window when dispatch can use it.</p>
         {error && <p role="alert" className="mt-2 text-red-800">{error}</p>}
         {notice && <p role="status" className="mt-2 text-[#17645b]">{notice}</p>}
         <div className="mt-3 flex flex-wrap gap-2">{windows.map(window => <button type="button" key={window.id}
@@ -59,7 +59,7 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={paused}
                 onChange={event => setPaused(event.target.checked)} />Paused</label>
             <button type="submit" disabled={busy} className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">
-                {busy ? "Saving..." : "Save rider window"}</button>
+                {busy ? "Saving..." : "Save delivery window"}</button>
         </form>
     </section>;
 }

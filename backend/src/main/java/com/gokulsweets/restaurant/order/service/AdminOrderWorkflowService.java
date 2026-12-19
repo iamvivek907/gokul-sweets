@@ -196,6 +196,37 @@ public class AdminOrderWorkflowService {
         }
     }
 
+    /**
+     * Applies the same custody effects as a web dispatch for an order already locked and verified
+     * as part of the device pickup transaction. The device's branch is checked again here.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void transitionDeviceGroupedDispatch(long orderId, long branchId, UUID tripId) {
+        final long started =
+                MethodTiming.start(
+                        AdminOrderWorkflowService.class,
+                        "transitionDeviceGroupedDispatch(long,long,UUID)");
+        try {
+            var order = orderRepository.findById(orderId).orElseThrow();
+            if (order.getBranch().getId() != branchId
+                    || order.getFulfillmentType() != FulfillmentType.DELIVERY)
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            dispatch.requireAssignment(orderId, tripId);
+            if (orderRepository.transitionStatus(
+                            orderId, OrderStatus.READY_FOR_DELIVERY, OrderStatus.OUT_FOR_DELIVERY)
+                    != 1)
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "The order is no longer ready.");
+            notifications.orderReady(orderId);
+            dispatch.recordTransition(orderId, "DISPATCHED");
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    AdminOrderWorkflowService.class,
+                    "transitionDeviceGroupedDispatch(long,long,UUID)");
+        }
+    }
+
     /** Applies one transition with an optional explicitly scoped grouped dispatch. */
     private AdminOrderDetailResponse transitionStatus(
             String orderNumber,

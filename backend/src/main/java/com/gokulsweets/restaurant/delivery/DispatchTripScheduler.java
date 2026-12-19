@@ -6,7 +6,6 @@ import jakarta.annotation.PreDestroy;
 
 import lombok.RequiredArgsConstructor;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -20,9 +19,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class DispatchTripScheduler {
     private final DeliveryTrips trips;
     private final JdbcTemplate jdbc;
-
-    @Value("${gokul.delivery.trips.auto-enabled:false}")
-    private boolean automatic;
 
     private final AtomicBoolean running = new AtomicBoolean();
     private final ExecutorService worker =
@@ -60,12 +56,10 @@ public class DispatchTripScheduler {
                                     } catch (RuntimeException unavailable) {
                                         /* Retain last known ETA. */
                                     }
-                                    if (automatic) {
-                                        try {
-                                            trips.offerBranch(branch);
-                                        } catch (RuntimeException unavailable) {
-                                            /* Operator preview reports unavailable routing or capacity. */
-                                        }
+                                    try {
+                                        trips.offerAutomatically(branch);
+                                    } catch (RuntimeException unavailable) {
+                                        /* Operator preview reports unavailable routing or capacity. */
                                     }
                                 }
                             } finally {

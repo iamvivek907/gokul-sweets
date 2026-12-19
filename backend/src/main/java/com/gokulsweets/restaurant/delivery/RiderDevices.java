@@ -151,7 +151,8 @@ AS presence, ARRAY(SELECT DISTINCT z.locality_key || ' (' || z.postal_code || ')
     FROM delivery_rider_availability v JOIN delivery_capacity_windows w ON w.id=v.window_id
     JOIN delivery_zones z ON z.id=w.zone_id
     WHERE v.rider_id=r.id AND v.available AND z.branch_id=r.branch_id
-    AND z.active AND NOT z.rider_paused AND NOT w.paused AND w.service_date>=(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+    AND z.active AND NOT z.rider_paused AND NOT w.paused
+    AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()
     ORDER BY 1) AS zones
 FROM delivery_pilot_riders r LEFT JOIN rider_devices d ON d.rider_id=r.id
 WHERE r.branch_id=? ORDER BY r.display_name,r.id

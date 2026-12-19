@@ -94,7 +94,19 @@ public class DeliveryTrips {
             String state,
             int sequence,
             long eta,
-            String address) {}
+            String address,
+            String customerPhone) {
+        /** Creates a stop summary with no rider contact information. */
+        public StopView(
+                long orderId,
+                String orderNumber,
+                String state,
+                int sequence,
+                long eta,
+                String address) {
+            this(orderId, orderNumber, state, sequence, eta, address, null);
+        }
+    }
 
     /** The rider's branch code and order labels physically checked by branch staff. */
     public record PickupManifest(String code, List<String> orderNumbers) {}
@@ -189,9 +201,107 @@ public class DeliveryTrips {
         }
     }
 
-    /** Computes outside database locks and commits only feasible still-current candidates. */
+    /** Branch offer mode and the shared scheduler prerequisite. */
+    public record OfferRollout(boolean automated, boolean schedulerEnabled) {}
+
+    @Value("${gokul.delivery.trips.auto-enabled:false}")
+    private boolean automatic;
+
+    /** Reads the branch rollout after verifying staff can view dispatch. */
+    public OfferRollout offerRollout(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "offerRollout(long)");
+        try {
+            authorize(branch, false);
+            return new OfferRollout(automatedAtBranch(branch), automatic);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerRollout(long)");
+        }
+    }
+
+    /**
+     * Records a branch supervisor's device and routing review or returns the branch to shadow.
+     * Under the same lock used for committing offers, refuses a reviewed mode that another
+     * supervisor has changed. Existing reservations and trips remain intact.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public OfferRollout changeOfferRollout(
+            long branch, boolean enabled, String reviewNote, Boolean expectedAutomated) {
+        long started =
+                MethodTiming.start(
+                        DeliveryTrips.class, "changeOfferRollout(long,boolean,String,Boolean)");
+        try {
+            authorize(branch, true);
+            staff.requirePermission(PermissionName.BRANCH_MANAGE);
+            String note = reviewNote == null ? "" : reviewNote.strip();
+            if (note.isEmpty() || note.length() > 240)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Enter a review or rollback reason.");
+            jdbc.query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                    rs -> {},
+                    "dispatch-trip:" + branch);
+            if (expectedAutomated != null && expectedAutomated != automatedAtBranch(branch))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Branch mode changed. Review the current mode.");
+            jdbc.update(
+                    """
+INSERT INTO delivery_branch_offer_rollout(branch_id,automated,review_note,updated_by)
+VALUES (?,?,?,?)
+ON CONFLICT(branch_id) DO UPDATE SET automated=excluded.automated,review_note=excluded.review_note,
+    updated_by=excluded.updated_by,updated_at=clock_timestamp()
+""",
+                    branch,
+                    enabled,
+                    note,
+                    staff.getCurrentStaff().getId());
+            return new OfferRollout(enabled, automatic);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTrips.class,
+                    "changeOfferRollout(long,boolean,String,Boolean)");
+        }
+    }
+
+    /** An unreviewed branch has no automation permission. Call under the branch lock for writes. */
+    private boolean automatedAtBranch(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "automatedAtBranch(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS (SELECT 1 FROM delivery_branch_offer_rollout WHERE branch_id=? AND automated)
+""",
+                            Boolean.class,
+                            branch));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "automatedAtBranch(long)");
+        }
+    }
+
+    /** Scheduler entry point. Shadow branches never reserve or revise trips. */
+    public void offerAutomatically(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "offerAutomatically(long)");
+        try {
+            if (automatic && automatedAtBranch(branch)) offerBranch(branch, true);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerAutomatically(long)");
+        }
+    }
+
+    /** Manually computes and offers eligible trips without enabling the scheduler. */
     public List<UUID> offerBranch(long branch) {
         final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long)");
+        try {
+            return offerBranch(branch, false);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
+        }
+    }
+
+    /** Computes outside database locks, and rechecks automatic rollout at commit. */
+    private List<UUID> offerBranch(long branch, boolean scheduled) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long,boolean)");
         try {
             requireEnabled();
             // A branch has one local cursor owner at a time. The DB advisory and row locks
@@ -199,7 +309,7 @@ public class DeliveryTrips {
             var lock = dispatchLocks[Math.floorMod(Long.hashCode(branch), dispatchLocks.length)];
             lock.lock();
             try {
-                var revisions = reviseBranch(branch);
+                var revisions = reviseBranch(branch, scheduled);
                 if (!revisions.isEmpty()) candidateOffsets.remove(branch);
                 int offset = candidateOffsets.getOrDefault(branch, 0);
                 var page = plan(branch, null, offset);
@@ -216,7 +326,8 @@ public class DeliveryTrips {
                                                 branch,
                                                 proposal.plan().trips(),
                                                 null,
-                                                page.positions()));
+                                                page.positions(),
+                                                scheduled));
                 // Successful reservations remove rows from this query. Restart from the earliest
                 // deadline rather than applying an offset to a shifted result set.
                 if (!offered.isEmpty()) candidateOffsets.remove(branch);
@@ -231,7 +342,7 @@ public class DeliveryTrips {
                 lock.unlock();
             }
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long,boolean)");
         }
     }
 
@@ -527,8 +638,8 @@ AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.activ
      * Considers expanding accepted, uncollected trips before assigning their compatible new orders
      * elsewhere.
      */
-    private List<UUID> reviseBranch(long branch) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "reviseBranch(long)");
+    private List<UUID> reviseBranch(long branch, boolean scheduled) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "reviseBranch(long,boolean)");
         try {
             var candidates =
                     jdbc.queryForList(
@@ -635,7 +746,12 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                                     // Reserve only the new stops. The original stays accepted until
                                     // consent.
                                     var offers =
-                                            reserve(branch, List.of(next), old, page.positions());
+                                            reserve(
+                                                    branch,
+                                                    List.of(next),
+                                                    old,
+                                                    page.positions(),
+                                                    scheduled);
                                     if (offers.isEmpty()) {
                                         status.setRollbackOnly();
                                         return List.<UUID>of();
@@ -652,7 +768,7 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
             }
             return List.copyOf(revisions);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "reviseBranch(long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "reviseBranch(long,boolean)");
         }
     }
 
@@ -661,11 +777,12 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
             long branch,
             List<TripOptimizer.Trip> plans,
             UUID original,
-            Map<Long, PickupPosition> positions) {
+            Map<Long, PickupPosition> positions,
+            boolean scheduled) {
         final long started =
                 MethodTiming.start(
                         DeliveryTrips.class,
-                        "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>)");
+                        "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
         try {
             List<UUID> offered = new ArrayList<>();
             // Serialize optimizers on the branch; order and rider locks protect manual and
@@ -674,6 +791,7 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                     "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
                     rs -> {},
                     "dispatch-trip:" + branch);
+            if (scheduled && !automatedAtBranch(branch)) return List.of();
             // Acquire all order locks before any rider locks across the entire plan.
             for (long id :
                     plans.stream()
@@ -803,7 +921,7 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
             MethodTiming.finish(
                     started,
                     DeliveryTrips.class,
-                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>)");
+                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
         }
     }
 
@@ -835,6 +953,20 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
                         DeliveryTrips.class, "lockForDispatch(long,UUID,PickupManifest)");
         try {
             authorize(branch, true);
+            return lockVerifiedDispatch(branch, trip, manifest);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockForDispatch(long,UUID,PickupManifest)");
+        }
+    }
+
+    /** The device controller has already verified the staff branch and dispatch permission. */
+    List<StopView> lockVerifiedDispatch(long branch, UUID trip, PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+        try {
+            requireEnabled();
             var ids =
                     jdbc.queryForList(
                             """
@@ -917,7 +1049,7 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
             return stops;
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTrips.class, "lockForDispatch(long,UUID,PickupManifest)");
+                    started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
         }
     }
 
@@ -977,7 +1109,12 @@ ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
                                     jdbc.query(
                                             """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint,
-CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END
+CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
+CASE WHEN t.rider_id=? AND t.state='IN_PROGRESS' AND o.order_status='OUT_FOR_DELIVERY'
+     AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops earlier JOIN orders open_order ON open_order.id=earlier.order_id
+                    WHERE earlier.trip_id=t.id AND earlier.sequence<s.sequence
+                    AND open_order.order_status='OUT_FOR_DELIVERY')
+     THEN o.customer_phone END
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
 WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
 """,
@@ -988,7 +1125,9 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getString(3),
                                                             stop.getInt(4),
                                                             stop.getLong(5),
-                                                            stop.getString(6)),
+                                                            stop.getString(6),
+                                                            stop.getString(7)),
+                                            rider,
                                             rider,
                                             rs.getObject(1, UUID.class),
                                             branch),
@@ -1432,8 +1571,10 @@ WHERE t.id=? AND t.branch_id=? ORDER BY s.order_id
                                     """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
    JOIN delivery_pilot_riders r ON r.id=t.rider_id WHERE t.id=? AND
-   ( (t.pending_revision AND NOT EXISTS(SELECT 1 FROM delivery_trips orig WHERE orig.id=t.revision_of AND orig.state='ACCEPTED')) OR NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.shift<>'ACTIVE' OR d.expires_at<=clock_timestamp()
-     OR d.last_seen<=clock_timestamp()-interval '2 minutes' OR d.location_at IS NULL OR d.location_at<=clock_timestamp()-interval '2 minutes'
+   ( (t.pending_revision AND NOT EXISTS(SELECT 1 FROM delivery_trips orig WHERE orig.id=t.revision_of AND orig.state='ACCEPTED')) OR NOT r.active OR d.rider_id IS NULL OR d.revoked OR d.expires_at<=clock_timestamp()
+     OR ((t.state='OFFERED' OR d.shift<>'PAUSED') AND
+         (d.shift<>'ACTIVE' OR d.last_seen<=clock_timestamp()-interval '2 minutes'
+          OR d.location_at IS NULL OR d.location_at<=clock_timestamp()-interval '2 minutes'))
      OR EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS'
         AND prev.return_at+make_interval(secs=>?)>t.depart_at)
      OR EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id

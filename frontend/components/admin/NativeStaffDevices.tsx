@@ -64,10 +64,11 @@ export default function NativeStaffDevices({branchId, authorization, canManage}:
 
     if (!available && !message) return null;
     return <section className="mb-4 rounded-xl border bg-white p-4">
-        <h2 className="text-lg font-bold">Staff app devices</h2>
-        <p className="my-2 text-sm">Approve a phone for this branch. Share the username and device password directly with the staff member. Revoke any lost phone.</p>
+        <h2 className="text-xl font-bold">Staff app devices</h2>
+        <p className="my-2 text-sm">Create or select the branch staff account in Staff administration. Sign in with that account to approve its phone here, then share the app username and device password directly.</p>
         {available && <button disabled={busy} onClick={() => void change()} className="min-h-11 rounded-lg border px-4">Approve staff phone</button>}
-        {credential && <div className="mt-3 rounded-lg border p-3">
+        {credential && <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-4">
+            <h3 className="mb-2 font-bold">Phone approved</h3>
             <p className="mb-2">Username <strong>{credential.username}</strong></p>
             <label htmlFor="staff-device-token">Device password</label>
             <input id="staff-device-token" className="my-2 block w-full rounded border p-2 font-mono" value={credential.token} readOnly autoComplete="off" />

@@ -48,6 +48,28 @@ public class DeliveryZoneService {
         }
     }
 
+    /** Minimal branch product information for the delivery zone selector. */
+    public record EligibleProduct(long productId, String productName) {}
+
+    /** Returns active branch products using the same eligibility criteria as zone saves. */
+    @Transactional(readOnly = true)
+    public List<EligibleProduct> eligibleProducts(long branchId) {
+        final long started =
+                MethodTiming.start(DeliveryZoneService.class, "eligibleProducts(long)");
+        try {
+            return jdbc.query(
+                    """
+SELECT p.id,p.name FROM branch_products bp JOIN products p ON p.id=bp.product_id
+JOIN categories c ON c.id=p.category_id
+WHERE bp.branch_id=? AND bp.available AND p.active AND c.active ORDER BY lower(p.name),p.id
+""",
+                    (rs, row) -> new EligibleProduct(rs.getLong(1), rs.getString(2)),
+                    branchId);
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneService.class, "eligibleProducts(long)");
+        }
+    }
+
     /**
      * Configures delivery zone data and returns the {@code Zone} result.
      *

@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 
 import jakarta.validation.Valid;
 
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 public class DeliveryBoundaryController {
 
     private final DeliveryBoundaryService boundaries;
+    private final StaffAuthorizationService authorization;
 
     /**
      * Handles {@code GET /api/admin/branches/{branchId}/delivery-zones/{zoneId}/boundary} for
@@ -33,6 +35,7 @@ public class DeliveryBoundaryController {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryBoundaryController.class, "get(long,long)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!boundaries.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(boundaries.get(branchId, zoneId));
         } finally {
@@ -61,6 +64,7 @@ public class DeliveryBoundaryController {
                         DeliveryBoundaryController.class,
                         "configure(long,long,DeliveryBoundaryService.Boundary)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!boundaries.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(boundaries.configure(branchId, zoneId, input));
         } finally {

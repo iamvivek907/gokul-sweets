@@ -16,7 +16,19 @@ struct StaffQueueView: View {
     @State private var updateAvailable = false
     @State private var orderSearch = ""
     @State private var activeSearch = ""
-    @State private var showHandled = false
+    @State private var queueScope = "pending"
+    @State private var tab = "Orders"
+    @State private var handover: PickupTrip?
+    @State private var labels: Set<Int64> = []
+    @State private var pickupCode = ""
+    @State private var handingOver = false
+    @State private var orderDetail: OrderDetail?
+    private struct OrderDetail: Decodable, Identifiable {
+        struct Item: Decodable { let name: String; let quantity: Int }
+        let number: String; let status: String; let fulfillment: String; let total: Decimal; let paid: Bool
+        let prepareBy: String?; let window: String?; let items: [Item]
+        var id: String { number }
+    }
     @State private var queuePage = 0
     @State private var queueCursors: [Int: String] = [:]
 
@@ -39,11 +51,14 @@ struct StaffQueueView: View {
     @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
     @State private var signOutConfirmation = false
+    private let accent = Color(red: 0.47, green: 0.12, blue: 0.22)
 
     var body: some View {
         NavigationStack {
             if scenePhase == .active {
                 List {
+                    WorkspaceBanner(title: "Staff order desk", detail: "Review paid orders and verify rider pickups.",
+                                    icon: "takeoutbag.and.cup.and.straw.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Staff") {
                             TextField("Username", text: $username)
@@ -56,10 +71,11 @@ struct StaffQueueView: View {
                                 .onSubmit(signIn)
                             Button("Sign in", action: signIn)
                                 .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
                                 .disabled(request != nil)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                    } else {
+                    } else if tab == "Orders" {
                         Section("Find an order") {
                             TextField("Order number", text: $orderSearch)
                                 .textInputAutocapitalization(.characters)
@@ -76,13 +92,14 @@ struct StaffQueueView: View {
                             }
                         }
                         if activeSearch.isEmpty {
-                            Picker("Queue view", selection: $showHandled) {
-                                Text("Needs a reply").tag(false)
-                                Text("Handled").tag(true)
+                            Picker("Order status", selection: $queueScope) {
+                                Text("Needs reply").tag("pending")
+                                Text("Preparing").tag("preparing")
+                                Text("Ready").tag("ready")
+                                Text("Handled").tag("handled")
                             }
-                            .pickerStyle(.segmented)
                             .disabled(request != nil)
-                            .onChange(of: showHandled) { _ in
+                            .onChange(of: queueScope) { _ in
                                 if !DeviceAccess.read().isEmpty { openQueuePage(0, search: "") }
                             }
                         }
@@ -91,19 +108,25 @@ struct StaffQueueView: View {
                     Text(status)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("staff.queue.status")
-                    if let queue, !queue.orders.isEmpty {
+                    if tab == "Orders", let queue, !queue.orders.isEmpty {
                         Section("Branch \(queue.branchId)") {
                             ForEach(queue.orders) { order in
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(order.orderNumber).font(.title3.bold())
+                                    Text(order.orderNumber).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                                     Text(order.state == "PENDING" ? "Needs a reply" : order.state.capitalized)
                                         .font(.subheadline.weight(.semibold))
-                                    if let deadline = order.responseDeadline {
+                                    if let details = queue.summaries?[order.id] {
+                                        Text("\(details.fulfillment == "DELIVERY" ? "Delivery" : "Store pickup") · \(details.items) items · \(details.total.formatted(.currency(code: "INR")))")
+                                            .font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    if order.state == "PENDING", let deadline = order.responseDeadline {
                                         Text("Reply by \(deadline)").foregroundStyle(.secondary)
                                     }
                                     if let handler = order.handler {
                                         Text("Handled by \(handler)")
                                     }
+                                    Button("View order details") { Task { await loadDetail(order.id) } }
+                                        .buttonStyle(.borderless)
                                     if order.state == "PENDING" {
                                         VStack(alignment: .leading, spacing: 8) {
                                             if let attempt = attempts[order.id] {
@@ -125,7 +148,7 @@ struct StaffQueueView: View {
                             }
                         }
                     }
-                    if let queue, let total = queue.total, (queue.page ?? 0) > 0 || queue.revision != nil {
+                    if tab == "Orders", let queue, let total = queue.total, (queue.page ?? 0) > 0 || queue.revision != nil {
                         let page = queue.page ?? 0
                         HStack {
                             Button("Previous") { openQueuePage(page - 1, search: activeSearch) }
@@ -138,19 +161,25 @@ struct StaffQueueView: View {
                                 .buttonStyle(.bordered).disabled(request != nil || queue.revision == nil)
                         }
                     }
-                    if !DeviceAccess.read().isEmpty && !pickupTrips.isEmpty {
-                        Section("Grouped delivery pickups") {
+                    if tab == "Pickups" && !credential.isEmpty {
+                        Section("Pickups") {
+                            if pickupTrips.isEmpty { Text("No scheduled pickups.") }
                             ForEach(pickupTrips) { trip in
                                 VStack(alignment:.leading,spacing:6) {
                                     Text("\(trip.rider) · \(trip.stops.count) stops").font(.headline)
                                     Text(trip.state.replacingOccurrences(of:"_",with:" ").capitalized).foregroundStyle(.secondary)
                                     ForEach(trip.stops) {stop in Text("\(stop.orderNumber) · \(stop.state.capitalized)").font(.subheadline)}
+                                    if trip.state == "ACCEPTED" && !trip.stops.isEmpty &&
+                                        trip.stops.allSatisfy({ $0.state == "READY_FOR_DELIVERY" }) {
+                                        Button("Verify handover") { labels = []; pickupCode = ""; handover = trip }
+                                            .buttonStyle(.borderedProminent)
+                                    }
                                 }
                             }
                         }
                     }
-                    if !DeviceAccess.read().isEmpty {
-                        DisclosureGroup("Device settings") {
+                    if tab == "Profile" && !credential.isEmpty {
+                        Section("Device settings") {
                             Button("Enable staff alerts") { Task { alertStatus = await push.enable() } }
                             Button("Send test alert") { Task { await pushAction(test: true) } }
                             Button("Check alert health") { Task { await pushAction(test: false) } }
@@ -161,14 +190,65 @@ struct StaffQueueView: View {
                         }
                     }
                 }
-                .navigationTitle("Paid order queue")
-                .tint(Color(red: 0.48, green: 0.09, blue: 0.15))
+                .safeAreaInset(edge: .bottom) {
+                    if !credential.isEmpty {
+                        Picker("Workspace", selection: $tab) {
+                            ForEach(["Orders", "Pickups", "Profile"], id: \.self) { Text($0).tag($0) }
+                        }.pickerStyle(.segmented).padding().background(.regularMaterial)
+                    }
+                }
+                .navigationTitle("Gokul Staff")
+                .navigationBarTitleDisplayMode(.inline)
+                .tint(accent)
             } else {
                 Text("Staff queue").accessibilityAddTraits(.isHeader)
             }
         }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { resetQueue() }
+            if phase != .active { resetQueue(); handover = nil; pickupCode = ""; orderDetail = nil }
+        }
+        .sheet(item: $orderDetail) { detail in
+            NavigationStack {
+                Form {
+                    Section("Order") {
+                        Text(detail.paid ? "Paid" : "Payment unavailable")
+                        Text(detail.fulfillment.capitalized)
+                        Text(detail.total.formatted(.currency(code: "INR")))
+                        if let prepare = detail.prepareBy { Text("Prepare by \(prepare) IST") }
+                        if let window = detail.window { Text("Delivery window \(window) IST") }
+                    }
+                    Section("Items") {
+                        ForEach(detail.items.indices, id: \.self) { index in
+                            let item = detail.items[index]
+                            Text("\(item.quantity) × \(item.name)")
+                        }
+                    }
+                }
+                .navigationTitle(detail.number)
+                .toolbar { Button("Close") { orderDetail = nil } }
+            }
+        }
+        .sheet(item: $handover) { trip in
+            NavigationStack {
+                Form {
+                    Section("Match package labels") {
+                        ForEach(trip.stops) { stop in
+                            Toggle(stop.orderNumber, isOn: Binding(
+                                get: { labels.contains(stop.orderId) },
+                                set: { selected in
+                                    if selected { labels.insert(stop.orderId) } else { labels.remove(stop.orderId) }
+                                }
+                            ))
+                        }
+                    }
+                    SecureField("Rider’s 6-digit pickup code", text: $pickupCode).keyboardType(.numberPad)
+                    Button("Confirm pickup") { Task { await confirmHandover(trip) } }
+                        .disabled(handingOver || labels.count != trip.stops.count
+                                  || pickupCode.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
+                }
+                .navigationTitle("Hand over to \(trip.rider)")
+                .toolbar { Button("Cancel") { handover = nil; pickupCode = "" } }
+            }
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -207,6 +287,38 @@ struct StaffQueueView: View {
                 declineOrder = nil
             }
         } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
+    }
+
+    private func loadDetail(_ order: String) async {
+        let token = credential
+        guard !token.isEmpty, token == DeviceAccess.read() else { return }
+        do {
+            let data = try await DeviceAPI.request("staff/order-acceptance/\(order)/details", token: token)
+            guard token == DeviceAccess.read(), scenePhase == .active, tab == "Orders" else { return }
+            orderDetail = try JSONDecoder().decode(OrderDetail.self, from: data)
+        } catch {
+            if token == DeviceAccess.read() { status = "Order details unavailable. Retry from the queue." }
+        }
+    }
+
+    private func confirmHandover(_ trip: PickupTrip) async {
+        let token = credential
+        guard !handingOver, !token.isEmpty, token == DeviceAccess.read() else { return }
+        handingOver = true
+        defer { handingOver = false }
+        let message: String
+        do {
+            _ = try await DeviceAPI.request("staff/trips/\(trip.id)/dispatch", method: "POST", token: token,
+                                            body: ["code": pickupCode], orderNumbers: trip.stops.map(\.orderNumber))
+            message = "Pickup confirmed."
+        } catch {
+            message = "Pickup could not be confirmed. Check the rider code and refresh before handing over packages."
+        }
+        guard token == DeviceAccess.read(), scenePhase == .active else { return }
+        handover = nil
+        pickupCode = ""
+        status = message
+        if request == nil { loadQueue() }
     }
 
     private func signIn() {
@@ -269,7 +381,7 @@ struct StaffQueueView: View {
         let requestedPage = queuePage
         let revision = queueCursors[requestedPage]
         let search = activeSearch
-        let scope = search.isEmpty ? (showHandled ? "handled" : "pending") : "all"
+        let scope = search.isEmpty ? queueScope : "all"
         if queue == nil { status = "Checking your assigned branch…" }
         request = Task {
             do {
@@ -344,7 +456,7 @@ struct StaffQueueView: View {
                 if result.state != "PENDING" {
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted)
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {
@@ -368,7 +480,8 @@ struct StaffQueueView: View {
         credential = ""
         orderSearch = ""
         activeSearch = ""
-        showHandled = false
+        queueScope = "pending"
+        tab = "Orders"
         queuePage = 0
         queueCursors = [:]
         alertStatus = ""
@@ -386,7 +499,8 @@ struct StaffQueueView: View {
         credential = ""
         orderSearch = ""
         activeSearch = ""
-        showHandled = false
+        queueScope = "pending"
+        tab = "Orders"
         queuePage = 0
         queueCursors = [:]
         attempts = [:]
@@ -432,6 +546,8 @@ private struct StaffQueue: Decodable {
     let total: Int?
     let revision: String?
     let restarted: Bool?
+    let summaries: [String: Summary]?
+    struct Summary: Decodable { let fulfillment: String; let total: Decimal; let items: Int }
     static let pageSize = 25
 
     struct Decision: Decodable, Identifiable {

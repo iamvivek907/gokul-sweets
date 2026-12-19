@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 
 import jakarta.validation.Valid;
 
@@ -18,6 +19,7 @@ import java.util.List;
 public class DeliveryCapacityController {
 
     private final DeliveryCapacityService capacity;
+    private final StaffAuthorizationService authorization;
 
     /**
      * Handles {@code GET /api/admin/branches/{branchId}/delivery-zones/{zoneId}/windows} for
@@ -34,6 +36,7 @@ public class DeliveryCapacityController {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryCapacityController.class, "list(long,long)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(capacity.list(branchId, zoneId));
         } finally {
@@ -62,6 +65,7 @@ public class DeliveryCapacityController {
                         DeliveryCapacityController.class,
                         "configure(long,long,DeliveryCapacityService.WindowConfiguration)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(capacity.configure(branchId, zoneId, input));
         } finally {

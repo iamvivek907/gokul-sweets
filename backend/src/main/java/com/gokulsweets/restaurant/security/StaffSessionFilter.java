@@ -108,6 +108,7 @@ public class StaffSessionFilter extends OncePerRequestFilter {
             if (changing
                     && (path.startsWith("/api/admin/staff")
                             || path.startsWith("/api/admin/payroll")
+                            || path.contains("/rider-payouts")
                             || path.contains("refund")
                             || path.startsWith("/api/admin/approvals"))) {
                 // Keep the previous administrator confirmation window separate from session expiry.

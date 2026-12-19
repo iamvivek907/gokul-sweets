@@ -246,12 +246,15 @@ ORDER BY w.service_date, w.starts_at, o.id
                     || jdbc.queryForObject(
                                     """
 SELECT count(*) FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
-WHERE w.id = ? AND z.branch_id = ? AND w.service_date >= ? AND NOT w.paused
+WHERE w.id = ? AND z.branch_id = ? AND (NOT ? OR (
+    z.active AND NOT z.rider_paused AND NOT w.paused
+    AND (w.service_date + w.ends_at) AT TIME ZONE 'Asia/Kolkata' > ?))
 """,
                                     Integer.class,
                                     windowId,
                                     branchId,
-                                    Date.valueOf(LocalDate.now(inventoryClock)))
+                                    available,
+                                    java.time.OffsetDateTime.now(inventoryClock))
                             != 1)
                 throw new IllegalArgumentException("Rider or branch window is unavailable.");
             if (!available

@@ -61,7 +61,7 @@ jobs:
           bash mobile/scripts/test-publish-dev-apks.sh
           python3 mobile/scripts/test-publish-github-dev-apks.py
           python3 mobile/scripts/test_dev_login_compatibility.py
-      - name: Verify DEV APK signing with a temporary test key
+      - name: Verify signing and launcher icons in both DEV APKs
         working-directory: mobile
         run: |
           set -euo pipefail
@@ -76,6 +76,19 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Gokul CI signing test'
           bash scripts/sign-dev-apks.sh "$test_dir/unsigned" "$test_dir/signed"
           python3 scripts/publish-github-dev-apks.py "$test_dir/signed" --verify-only
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          for role in staff rider; do
+            apk="$test_dir/signed/app-$role-dev.apk"
+            "$aapt" dump badging "$apk" > "$RUNNER_TEMP/gokul-$role-badging.txt"
+            grep -Fq "package: name='in.gokulsweets.$role.dev'" "$RUNNER_TEMP/gokul-$role-badging.txt"
+            grep -Eq "launchable-activity: name='in\.gokulsweets\.$role\.MainActivity'" "$RUNNER_TEMP/gokul-$role-badging.txt"
+            "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/gokul-$role-manifest.txt"
+            grep -Fq 'android:icon(' "$RUNNER_TEMP/gokul-$role-manifest.txt"
+            grep -Fq 'android:roundIcon(' "$RUNNER_TEMP/gokul-$role-manifest.txt"
+            "$aapt" dump resources "$apk" > "$RUNNER_TEMP/gokul-$role-resources.txt"
+            grep -Fq 'mipmap/ic_launcher' "$RUNNER_TEMP/gokul-$role-resources.txt"
+            grep -Fq 'drawable/launcher_foreground' "$RUNNER_TEMP/gokul-$role-resources.txt"
+          done
       - name: Stage unsigned DEV APKs
         if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         working-directory: mobile

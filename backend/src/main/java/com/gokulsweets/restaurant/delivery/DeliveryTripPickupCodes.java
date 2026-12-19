@@ -50,7 +50,7 @@ SELECT t.id FROM delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
 JOIN delivery_pilot_riders r ON r.id=t.rider_id
 WHERE t.id=? AND t.rider_id=? AND t.branch_id=? AND t.state='ACCEPTED'
   AND NOT t.pending_revision AND r.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
-  AND d.token_hash=? AND d.shift='ACTIVE' FOR UPDATE OF t
+  AND d.token_hash=? AND d.shift IN ('ACTIVE','PAUSED') FOR UPDATE OF t
 """,
                             UUID.class,
                             trip,
@@ -106,7 +106,7 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
 DELETE FROM delivery_trip_pickup_codes p
 USING delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
 WHERE p.trip_id=? AND t.id=p.trip_id AND d.token_hash=p.device_hash
-  AND NOT d.revoked AND d.shift='ACTIVE' AND d.expires_at>clock_timestamp()
+  AND NOT d.revoked AND d.shift IN ('ACTIVE','PAUSED') AND d.expires_at>clock_timestamp()
   AND p.expires_at>clock_timestamp() AND p.failed_attempts<5 AND p.code=?
 """,
                             trip,

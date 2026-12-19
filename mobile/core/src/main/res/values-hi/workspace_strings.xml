@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_brand">गोकुल स्वीट्स</string>
+    <string name="workspace_staff_title">ऑर्डर डेस्क</string>
+    <string name="workspace_staff_description">भुगतान वाले ऑर्डर देखें और राइडर पिकअप की पुष्टि करें।</string>
+    <string name="workspace_rider_title">राइडर डेस्क</string>
+    <string name="workspace_rider_description">शिफ्ट शुरू करें, ऑर्डर लें और डिलीवरी की पुष्टि करें।</string>
+    <string name="workspace_sign_in">साइन इन</string>
+    <string name="workspace_sign_in_help">शाखा सुपरवाइज़र से मिली जानकारी का इस्तेमाल करें।</string>
+    <string name="workspace_username">यूज़रनेम</string>
+    <string name="workspace_device_password">डिवाइस पासवर्ड</string>
+</resources>
