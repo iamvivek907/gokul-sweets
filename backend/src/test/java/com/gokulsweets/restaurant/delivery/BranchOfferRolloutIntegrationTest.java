@@ -46,7 +46,7 @@ SELECT ?, 'fixture-only','Drill supervisor',id FROM roles WHERE name='OWNER_ADMI
         long rider =
                 jdbc.queryForObject(
                         "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'Drill"
-                            + " rider') RETURNING id",
+                                + " rider') RETURNING id",
                         Long.class,
                         branch);
         UUID trip = UUID.randomUUID();
@@ -106,7 +106,7 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT review_note FROM delivery_branch_offer_rollout WHERE"
-                                    + " branch_id=?",
+                                        + " branch_id=?",
                                 String.class,
                                 branch))
                 .isEqualTo("Simulated GPS outage");
