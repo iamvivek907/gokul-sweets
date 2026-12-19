@@ -48,7 +48,7 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
         return () => request.abort();
     }, [path, authorization, version]);
 
-    async function send(suffix: string, body: object) {
+    async function send(suffix: string, body: object, onConflict?: () => void) {
         setBusy(true);
         setMessage("");
         try {
@@ -57,6 +57,7 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
             });
             setVersion(value => value + 1);
             if (!response.ok) {
+                if (response.status === 409) onConflict?.();
                 setMessage(response.status === 409
                     ? "This payout or transfer reference has already been handled. Check the refreshed list."
                     : "The change could not be saved. Check the details and retry.");
@@ -84,7 +85,10 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
             attempts.current.set(row.id, attempt);
             setLocalAttempts([...attempts.current.keys()]);
         }
-        if (!await send(`/${row.id}`, {action: "START", attempt})) return;
+        if (!await send(`/${row.id}`, {action: "START", attempt}, () => {
+            attempts.current.delete(row.id);
+            setLocalAttempts([...attempts.current.keys()]);
+        })) return;
         setSelected({...row, state: "PROCESSING", mine: true});
         if (row.method === "CASH") return;
         setBusy(true);

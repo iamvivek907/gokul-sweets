@@ -188,6 +188,7 @@ VALUES (?,?,?,34.50,60,'Test recovery')
                                 original, branch, "Original", "PAUSED", List.of(), "OFF_SHIFT"));
         var payouts = new RiderPayoutController(devices, auth, jdbc);
         ReflectionTestUtils.setField(payouts, "enabled", true);
+        ReflectionTestUtils.setField(payouts, "password", "");
 
         assertThatThrownBy(
                         () ->
