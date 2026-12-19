@@ -44,10 +44,11 @@ FROM rider_payout_requests WHERE rider_id=? AND branch_id=?
 SELECT t.id::text AS id, t.updated_at, t.estimated_payout, e.amount AS confirmed, r.display_name,
        (SELECT count(*) FROM delivery_trip_stops s JOIN delivery_custody_events ev
          ON ev.trip_id=s.trip_id AND ev.state='DELIVERED' AND ev.order_id=s.order_id
-         WHERE s.trip_id=t.id) AS deliveries
+         WHERE s.trip_id=t.id) AS deliveries, rescue.original_compensation AS rescue_amount
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
 LEFT JOIN rider_confirmed_earnings e ON e.trip_id=t.id
-WHERE t.state='COMPLETED'
+LEFT JOIN delivery_trip_rescues rescue ON rescue.original_trip_id=t.id
+WHERE (t.state='COMPLETED' OR (t.state='RESCUED' AND rescue.original_compensation>0))
 """;
 
     private final RiderDevices devices;
@@ -70,7 +71,7 @@ WHERE t.state='COMPLETED'
     public record Request(UUID id, BigDecimal amount, String method, UUID version) {}
 
     /** Manual payment action and external receipt or decline reason. */
-    public record Settlement(String action, String reference) {}
+    public record Settlement(String action, String reference, UUID attempt, String recoveryNote) {}
 
     /** Confirmed rupee amount for one completed trip. */
     public record Credit(BigDecimal amount) {}
@@ -118,7 +119,7 @@ FROM (
                                     + """
  AND t.rider_id=? AND t.branch_id=?
  UNION ALL
- SELECT 'manual-'||e.order_id, e.recorded_at, NULL::numeric, NULL::numeric, NULL::text, 1::bigint
+ SELECT 'manual-'||e.order_id, e.recorded_at, NULL::numeric, NULL::numeric, NULL::text, 1::bigint, NULL::numeric
  FROM delivery_custody_events e JOIN orders o ON o.id=e.order_id
  WHERE e.rider_id=? AND o.branch_id=? AND e.state='DELIVERED' AND e.trip_id IS NULL
 ) activity
@@ -316,7 +317,8 @@ VALUES(?,?,?,?,?,?,?,?)
                             jdbc.queryForList(
                                     """
 SELECT p.id,p.amount,p.method,p.state,p.destination_label,p.requested_at,p.resolved_at,p.reference,
-       p.processing_by=? AS mine,r.display_name
+       p.processing_by=? AS mine,r.display_name,
+       p.processing_at <= now() - interval '10 minutes' AS recoverable
 FROM rider_payout_requests p JOIN delivery_pilot_riders r ON p.rider_id=r.id
 WHERE p.branch_id=? ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN 0 ELSE 1 END,
     CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN p.requested_at END, p.requested_at DESC LIMIT 100
@@ -338,20 +340,28 @@ WHERE p.branch_id=? ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THE
         try {
             String actor = payer(branchId);
             BigDecimal amount = amount(credit.amount());
-            var riders =
+            var trips =
                     jdbc.queryForList(
                             """
-SELECT rider_id FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
+SELECT t.rider_id,rescue.original_compensation FROM delivery_trips t
+LEFT JOIN delivery_trip_rescues rescue ON rescue.original_trip_id=t.id
+WHERE t.id=? AND t.branch_id=? AND
+      (t.state='COMPLETED' OR (t.state='RESCUED' AND rescue.original_compensation>0))
 """,
-                            Long.class,
                             tripId,
                             branchId);
-            require(!riders.isEmpty(), HttpStatus.NOT_FOUND, "Completed trip unavailable.");
-            lockRoster(riders.getFirst());
+            require(!trips.isEmpty(), HttpStatus.NOT_FOUND, "Trip earnings unavailable.");
+            var trip = trips.getFirst();
+            var agreed = (BigDecimal) trip.get("original_compensation");
+            require(
+                    agreed == null || amount.compareTo(agreed) == 0,
+                    HttpStatus.CONFLICT,
+                    "Confirm the compensation already recorded for this rescue.");
+            lockRoster(((Number) trip.get("rider_id")).longValue());
             jdbc.update(
                     """
 INSERT INTO rider_confirmed_earnings(trip_id,amount,confirmed_by)
-SELECT id,?,? FROM delivery_trips WHERE id=? AND branch_id=? AND state='COMPLETED'
+SELECT id,?,? FROM delivery_trips WHERE id=? AND branch_id=? AND state IN ('COMPLETED','RESCUED')
 ON CONFLICT(trip_id) DO NOTHING
 """,
                     amount,
@@ -376,20 +386,28 @@ ON CONFLICT(trip_id) DO NOTHING
     /** Reveals the frozen destination only to the staff member responsible for this transfer. */
     @GetMapping(ADMIN + "/{id}/destination")
     @Transactional(readOnly = true)
-    public ResponseEntity<?> details(@PathVariable long branchId, @PathVariable UUID id) {
-        final long started = MethodTiming.start(RiderPayoutController.class, "details(long,UUID)");
+    public ResponseEntity<?> details(
+            @PathVariable long branchId,
+            @PathVariable UUID id,
+            @RequestHeader("X-Payout-Attempt") UUID attempt) {
+        final long started =
+                MethodTiming.start(RiderPayoutController.class, "details(long,UUID,UUID)");
         try {
             String actor = payer(branchId);
             var rows =
                     jdbc.queryForList(
                             """
-                            SELECT method,encrypted_details FROM rider_payout_requests
-                            WHERE id=? AND branch_id=? AND state='PROCESSING' AND processing_by=?
-                            """,
+SELECT method,encrypted_details FROM rider_payout_requests
+WHERE id=? AND branch_id=? AND state='PROCESSING' AND processing_by=? AND processing_attempt=?
+""",
                             id,
                             branchId,
-                            actor);
-            require(!rows.isEmpty(), HttpStatus.NOT_FOUND, "Start processing this payout first.");
+                            actor,
+                            attempt);
+            require(
+                    !rows.isEmpty(),
+                    HttpStatus.NOT_FOUND,
+                    "This payment attempt is no longer active.");
             var row = rows.getFirst();
             String ciphertext = (String) row.get("encrypted_details");
             return result(
@@ -399,13 +417,13 @@ ON CONFLICT(trip_id) DO NOTHING
                             "details",
                             ciphertext == null ? "" : decrypt(ciphertext)));
         } finally {
-            MethodTiming.finish(started, RiderPayoutController.class, "details(long,UUID)");
+            MethodTiming.finish(started, RiderPayoutController.class, "details(long,UUID,UUID)");
         }
     }
 
     /**
-     * The first payroll user to start a request owns the settlement. Only that user can record a
-     * completed transfer or close it after verifying that funds did not move.
+     * The first payment attempt owns settlement, even across tabs used by the same payroll user. A
+     * branch supervisor can reconcile a lost attempt after checking whether funds moved.
      */
     @PostMapping(ADMIN + "/{id}")
     @Transactional
@@ -418,7 +436,9 @@ ON CONFLICT(trip_id) DO NOTHING
             var rows =
                     jdbc.queryForList(
                             """
-SELECT state,method,processing_by,resolved_by,reference FROM rider_payout_requests
+SELECT state,processing_by,processing_attempt,resolved_by,reference,recovery_note,
+       processing_at <= now() - interval '10 minutes' AS recoverable
+FROM rider_payout_requests
 WHERE id=? AND branch_id=? FOR UPDATE
 """,
                             id,
@@ -426,9 +446,16 @@ WHERE id=? AND branch_id=? FOR UPDATE
             require(!rows.isEmpty(), HttpStatus.NOT_FOUND, "Payout request unavailable.");
             var row = rows.getFirst();
             String state = (String) row.get("state");
-            boolean owner = actor.equals(row.get("processing_by"));
+            boolean owner =
+                    actor.equals(row.get("processing_by"))
+                            && input.attempt() != null
+                            && input.attempt().equals(row.get("processing_attempt"));
             String action = clean(input.action());
             if ("START".equals(action)) {
+                require(
+                        input.attempt() != null,
+                        HttpStatus.BAD_REQUEST,
+                        "Payment attempt is required.");
                 if ("PROCESSING".equals(state) && owner) return empty();
                 require(
                         "REQUESTED".equals(state),
@@ -436,11 +463,24 @@ WHERE id=? AND branch_id=? FOR UPDATE
                         "This payout is already being handled.");
                 jdbc.update(
                         """
-UPDATE rider_payout_requests SET state='PROCESSING',processing_by=?,processing_at=now() WHERE id=?
+UPDATE rider_payout_requests SET state='PROCESSING',processing_by=?,processing_at=now(),processing_attempt=? WHERE id=?
 """,
                         actor,
+                        input.attempt(),
                         id);
                 return empty();
+            }
+            boolean recovering = action.equals("RECOVER_PAID") || action.equals("RECOVER_DECLINED");
+            String note = clean(input.recoveryNote());
+            if (recovering) {
+                authorization.requirePermission(PermissionName.BRANCH_MANAGE);
+                require(
+                        note.length() >= 10
+                                && note.length() <= 240
+                                && note.codePoints().noneMatch(Character::isISOControl),
+                        HttpStatus.BAD_REQUEST,
+                        "Explain how you verified the payment outcome.");
+                action = action.substring("RECOVER_".length());
             }
             String reference = clean(input.reference());
             require(
@@ -455,20 +495,28 @@ UPDATE rider_payout_requests SET state='PROCESSING',processing_by=?,processing_a
                     "Enter a payment reference or decline reason.");
             if (action.equals(state)
                     && actor.equals(row.get("resolved_by"))
-                    && reference.equals(row.get("reference"))) return empty();
+                    && reference.equals(row.get("reference"))
+                    && java.util.Objects.equals(recovering ? note : null, row.get("recovery_note")))
+                return empty();
             require(
-                    ("PROCESSING".equals(state) && owner)
-                            || ("REQUESTED".equals(state) && action.equals("DECLINED")),
+                    ("PROCESSING".equals(state)
+                                    && (recovering
+                                            ? Boolean.TRUE.equals(row.get("recoverable"))
+                                            : owner))
+                            || (!recovering
+                                    && "REQUESTED".equals(state)
+                                    && action.equals("DECLINED")),
                     HttpStatus.CONFLICT,
                     "Refresh to check the current payout status.");
             try {
                 jdbc.update(
                         """
-UPDATE rider_payout_requests SET state=?,resolved_by=?,resolved_at=now(),reference=? WHERE id=?
+UPDATE rider_payout_requests SET state=?,resolved_by=?,resolved_at=now(),reference=?,recovery_note=? WHERE id=?
 """,
                         action,
                         actor,
                         reference,
+                        recovering ? note : null,
                         id);
             } catch (DuplicateKeyException duplicate) {
                 throw new ResponseStatusException(

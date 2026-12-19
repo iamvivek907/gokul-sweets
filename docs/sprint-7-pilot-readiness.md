@@ -42,3 +42,9 @@ On the Staff device, match each package label and enter the Rider pickup code in
 In **Delivery dispatch → Rider payouts**, a staff member with payroll management access confirms actual earnings for a completed trip. An estimate never funds a payout. The rider can request cash or use the UPI ID or bank account saved in Profile. The first staff member to start a request records cash after handover or records the transfer reference after confirming settlement in the external bank or UPI app. Before a retry, verify the original transfer and refresh the payout queue.
 
 To test online details in DEV, configure a stable, high-entropy `GOKUL_RIDER_PAYOUT_DETAILS_PASSWORD` on the backend through Render and keep it available across restarts. Verify that UPI and bank details can be saved and that only the payroll user handling the request can open its saved destination. Cash is available without this secret. Use test destinations and references. Never enter real financial account details in CI fixtures.
+
+### Branch delivery setup and payout reconciliation
+
+Open **Delivery dispatch → Branch delivery setup** to create a zone, choose eligible products, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
+
+Begin a payout in one Admin tab. If the tab or approver is unavailable, a branch supervisor with payroll access can reconcile after ten minutes. Check the original bank, UPI, or cash records and record the payment reference or reason and verification note. The reconciliation screen does not authorize a new transfer. Confirm positive rescue compensation at the amount already recorded during the custody transfer.

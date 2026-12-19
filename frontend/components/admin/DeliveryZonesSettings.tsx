@@ -1,92 +1,146 @@
 "use client";
 
 import {useEffect, useState, type FormEvent} from "react";
-import {getAdminBranchMenu} from "@/services/adminMenuApi";
-import {listDeliveryZones, saveDeliveryZone, type DeliveryZone, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
-import type {AdminBranchProduct} from "@/types/adminMenu";
+import {listDeliveryZones, listEligibleDeliveryProducts, saveDeliveryZone, type DeliveryZone, type EligibleDeliveryProduct, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
 import {DeliveryCapacitySettings} from "@/components/admin/DeliveryCapacitySettings";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {DeliveryBoundarySettings} from "@/components/admin/DeliveryBoundarySettings";
 
 const empty: ZoneConfiguration = {locality: "", postalCode: "", opensAt: "10:00", closesAt: "20:00",
     active: false, riderPaused: true, productIds: []};
+const field = "mt-1 block min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-stone-900";
+const secondary = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
 
 export function DeliveryZonesSettings({branchId, authorization}: {branchId: number; authorization: string}) {
-    const capacityEnabled = useStorefrontFeatures()?.deliveryCapacity === true;
-    const boundariesEnabled = useStorefrontFeatures()?.deliveryAddressBoundaries === true;
+    const features = useStorefrontFeatures();
     const [zones, setZones] = useState<DeliveryZone[]>([]);
-    const [products, setProducts] = useState<AdminBranchProduct[]>([]);
+    const [products, setProducts] = useState<EligibleDeliveryProduct[]>([]);
     const [form, setForm] = useState<ZoneConfiguration>(empty);
+    const [zoneId, setZoneId] = useState<number>();
+    const [formOpen, setFormOpen] = useState(false);
+    const [productSearch, setProductSearch] = useState("");
     const [busy, setBusy] = useState(false);
+    const [loaded, setLoaded] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    const [reload, setReload] = useState(0);
 
     useEffect(() => {
         const controller = new AbortController();
         Promise.all([listDeliveryZones(branchId, authorization, controller.signal),
-            getAdminBranchMenu(branchId, authorization, controller.signal)])
-            .then(([nextZones, menu]) => {if (!controller.signal.aborted) {setZones(nextZones); setProducts(menu);}})
+            listEligibleDeliveryProducts(branchId, authorization, controller.signal)])
+            .then(([nextZones, menu]) => {
+                if (!controller.signal.aborted) {setZones(nextZones);setProducts(menu);setLoaded(true);}
+            })
             .catch(failure => {if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load delivery settings.");});
         return () => controller.abort();
-    }, [branchId, authorization]);
+    }, [branchId, authorization, reload]);
+
+    function edit(zone?: DeliveryZone) {
+        setZoneId(zone?.id);
+        setForm(zone ? {locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt.slice(0, 5),
+            closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds} : empty);
+        setFormOpen(true);
+        setProductSearch("");
+        setNotice("");
+        setError("");
+    }
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (busy) return;
-        setBusy(true); setError(""); setNotice("");
+        if (form.opensAt >= form.closesAt) {
+            setError("Closing time must be later than opening time.");
+            return;
+        }
+        setBusy(true);
+        setError("");
+        setNotice("");
         try {
-            const updated = await saveDeliveryZone(branchId, authorization, form);
+            const updated = await saveDeliveryZone(branchId, authorization, {
+                ...form, locality: form.locality.trim(), postalCode: form.postalCode.trim(),
+            });
             setZones(current => [...current.filter(zone => zone.id !== updated.id), updated]
                 .sort((a, b) => a.locality.localeCompare(b.locality)));
-            setNotice("Zone settings saved. Delivery orders remain unavailable until capacity and checkout are ready.");
-        } catch (failure) {setError(failure instanceof Error ? failure.message : "Could not save delivery settings.");}
-        finally {setBusy(false);}
+            edit(updated);
+            setNotice("Zone saved. Add a delivery window below, then assign a rider in Rider onboarding.");
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : "Could not save the delivery zone.");
+        } finally {setBusy(false);}
     }
 
-    const field = "mt-1 min-h-11 w-full rounded-lg border border-[#d8c9bd] bg-white p-2 text-[#241715]";
-    const choices = products.filter(product => product.available && product.productActive && product.categoryActive);
-    const selectedZone = zones.find(zone => zone.locality === form.locality.trim().toLowerCase()
-        && zone.postalCode === form.postalCode);
-
-    return <section className="mt-8 rounded-2xl border border-[#eadfd6] bg-white p-5">
-        <p className="text-xs font-bold uppercase tracking-widest text-[#a56e2e]">Delivery configuration</p>
-        <h2 className="mt-1 text-xl font-bold">Coverage zones</h2>
-        <p className="mt-2 text-sm text-[#756763]">Exact locality and PIN coverage only. A zone does not enable delivery checkout or promise a rider.</p>
-        {error && <p role="alert" className="mt-3 text-red-800">{error}</p>}
-        {notice && <p role="status" className="mt-3 text-[#17645b]">{notice}</p>}
-        <div className="mt-4 flex flex-wrap gap-2">{zones.map(zone => <button type="button" key={zone.id}
-            className="min-h-11 rounded-lg border border-[#d8c9bd] px-3 text-sm"
-            onClick={() => {setForm({locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt,
-                closesAt: zone.closesAt, active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds}); setNotice("");}}>
-            {zone.locality} · {zone.postalCode} · {zone.active && !zone.riderPaused ? "Configured" : "Paused"}
-        </button>)}</div>
-        <form onSubmit={save} className="mt-5 grid gap-4 md:grid-cols-2">
+    const choices = products;
+    const visible = choices.filter(product => product.productName.toLowerCase().includes(productSearch.trim().toLowerCase()));
+    const retired = form.productIds.filter(id => !choices.some(product => product.productId === id));
+    const selectedZone = zones.find(zone => zone.id === zoneId);
+    return <section className="mt-4 space-y-4 rounded-xl border border-stone-200 bg-white p-4 sm:p-5" aria-label="Delivery zones">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+            <div><h3 className="text-xl font-bold text-stone-900">Delivery zones</h3>
+                <p className="mt-1 text-sm text-stone-700">Choose the localities, PIN codes and branch products eligible for delivery.</p>
+            </div>
+            {loaded && <button type="button" className={secondary} disabled={busy} onClick={() => edit()}>New zone</button>}
+        </div>
+        {!loaded && !error && <p role="status" className="text-sm">Loading delivery zones…</p>}
+        {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}{" "}
+            {!loaded && <button type="button" className="font-semibold underline" onClick={() => {setError("");setReload(value => value + 1);}}>Retry</button>}
+        </p>}
+        {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+        {loaded && zones.length === 0 && !formOpen && <p className="rounded-lg border border-dashed p-4 text-sm text-stone-700">This branch has no delivery zones. Select New zone to add one.</p>}
+        {zones.length > 0 && <ul className="grid gap-2 sm:grid-cols-2">{zones.map(zone => <li key={zone.id}>
+            <button type="button" aria-pressed={zone.id === zoneId} disabled={busy} onClick={() => edit(zone)}
+                className={`min-h-14 w-full rounded-lg border p-3 text-left ${zone.id === zoneId ? "border-[#7a1625] bg-[#fff7f2]" : "border-stone-200 bg-white"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="break-words capitalize">{zone.locality} · {zone.postalCode}</strong>
+                    <span className={`rounded-full px-2 py-1 text-xs font-semibold ${zone.active && !zone.riderPaused ? "bg-emerald-100 text-emerald-900" : "bg-stone-100 text-stone-800"}`}>
+                        {!zone.active ? "Disabled" : zone.riderPaused ? "Riders paused" : "Accepting riders"}
+                    </span>
+                </div>
+                <p className="mt-1 text-sm text-stone-700">{zone.opensAt.slice(0, 5)}–{zone.closesAt.slice(0, 5)} IST · {zone.productIds.length} products</p>
+            </button>
+        </li>)}</ul>}
+        {formOpen && <form onSubmit={save} className="grid gap-4 rounded-xl bg-stone-50 p-4 sm:grid-cols-2">
+            <h4 className="text-lg font-bold sm:col-span-2">{selectedZone ? "Edit delivery zone" : "New delivery zone"}</h4>
             <label className="text-sm font-semibold">Locality<input className={field} required minLength={2} maxLength={120}
-                value={form.locality} onChange={event => setForm(current => ({...current, locality: event.target.value}))} /></label>
+                value={form.locality} readOnly={Boolean(selectedZone)}
+                onChange={event => setForm(current => ({...current, locality: event.target.value}))} /></label>
             <label className="text-sm font-semibold">Six-digit PIN<input className={field} required pattern="[0-9]{6}" inputMode="numeric"
-                value={form.postalCode} onChange={event => setForm(current => ({...current, postalCode: event.target.value}))} /></label>
+                value={form.postalCode} readOnly={Boolean(selectedZone)}
+                onChange={event => setForm(current => ({...current, postalCode: event.target.value}))} /></label>
             <label className="text-sm font-semibold">Opens (IST)<input className={field} required type="time" value={form.opensAt}
                 onChange={event => setForm(current => ({...current, opensAt: event.target.value}))} /></label>
             <label className="text-sm font-semibold">Closes (IST)<input className={field} required type="time" value={form.closesAt}
                 onChange={event => setForm(current => ({...current, closesAt: event.target.value}))} /></label>
-            <fieldset className="md:col-span-2"><legend className="text-sm font-semibold">Eligible branch products</legend>
-                <div className="mt-2 grid max-h-48 gap-2 overflow-auto rounded-lg border p-3 sm:grid-cols-2">{choices.map(product => <label key={product.productId} className="flex gap-2 text-sm">
-                    <input type="checkbox" checked={form.productIds.includes(product.productId)} onChange={event =>
-                        setForm(current => ({...current, productIds: event.target.checked
-                            ? [...current.productIds, product.productId]
-                            : current.productIds.filter(id => id !== product.productId)}))} />{product.productName}
-                </label>)}</div></fieldset>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.active}
-                onChange={event => setForm(current => ({...current, active: event.target.checked}))} />Area enabled</label>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.riderPaused}
-                onChange={event => setForm(current => ({...current, riderPaused: event.target.checked}))} />Rider paused</label>
-            <div className="md:col-span-2 flex flex-wrap gap-3"><button type="submit" disabled={busy || form.productIds.length === 0}
-                className="min-h-11 rounded-lg bg-[#7a1625] px-5 font-semibold text-white disabled:opacity-50">{busy ? "Saving..." : "Save zone"}</button>
-                <button type="button" className="min-h-11 rounded-lg border px-4" onClick={() => {setForm(empty); setNotice("");}}>New zone</button></div>
-        </form>
-        {capacityEnabled && selectedZone && <DeliveryCapacitySettings key={selectedZone.id}
+            <fieldset className="min-w-0 sm:col-span-2"><legend className="text-sm font-semibold">Eligible products · {form.productIds.length} selected</legend>
+                <label className="block text-sm">Find a product
+                    <input className={field} type="search" value={productSearch} onChange={event => setProductSearch(event.target.value)} />
+                </label>
+                <div className="mt-2 grid max-h-48 gap-1 overflow-auto rounded-lg border bg-white p-2 sm:grid-cols-2">
+                    {visible.length === 0 && <p className="p-2 text-sm text-stone-700">{choices.length === 0 ? "No active branch products are available." : "No products match your search."}</p>}
+                    {visible.map(product => <label key={product.productId} className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm">
+                        <input type="checkbox" checked={form.productIds.includes(product.productId)} onChange={event =>
+                            setForm(current => ({...current, productIds: event.target.checked
+                                ? [...current.productIds, product.productId] : current.productIds.filter(id => id !== product.productId)}))} />
+                        <span className="min-w-0 break-words">{product.productName}</span>
+                    </label>)}
+                </div>
+                {retired.length > 0 && <div className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-950">
+                    <p>{retired.length} selected products are no longer available at this branch.</p>
+                    <button type="button" className="min-h-11 font-semibold underline" onClick={() =>
+                        setForm(current => ({...current, productIds: current.productIds.filter(id => !retired.includes(id))}))}>Remove unavailable products</button>
+                </div>}
+            </fieldset>
+            <label className="flex min-h-11 items-center gap-2 rounded-lg bg-white px-3 text-sm font-semibold"><input type="checkbox" checked={form.active}
+                onChange={event => setForm(current => ({...current, active: event.target.checked}))} />Enable this delivery zone</label>
+            <label className="flex min-h-11 items-center gap-2 rounded-lg bg-white px-3 text-sm font-semibold"><input type="checkbox" checked={!form.riderPaused}
+                onChange={event => setForm(current => ({...current, riderPaused: !event.target.checked}))} />Allow rider dispatch</label>
+            <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || form.productIds.length === 0 || retired.length > 0}
+                className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">{busy ? "Saving…" : "Save zone"}</button>
+                <button type="button" className={secondary} disabled={busy} onClick={() => {setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
+            </div>
+        </form>}
+        {features?.deliveryCapacity === true && selectedZone && <DeliveryCapacitySettings key={selectedZone.id}
             branchId={branchId} zoneId={selectedZone.id} authorization={authorization} />}
-        {boundariesEnabled && selectedZone && <DeliveryBoundarySettings key={`boundary-${selectedZone.id}`}
+        {features?.deliveryAddressBoundaries === true && selectedZone && <DeliveryBoundarySettings key={`boundary-${selectedZone.id}`}
             branchId={branchId} zoneId={selectedZone.id} authorization={authorization} />}
     </section>;
 }

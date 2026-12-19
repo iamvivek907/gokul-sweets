@@ -178,7 +178,7 @@ SELECT o.id,o.order_number,o.order_status,o.fulfillment_type,o.total_amount,
        left(w.starts_at::text,5)||'–'||left(w.ends_at::text,5) AS customer_window
 FROM orders o LEFT JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 WHERE o.branch_id=? AND o.order_number=?
-  AND EXISTS(SELECT 1 FROM paid_order_acceptance a WHERE a.order_id=o.id AND a.branch_id=o.branch_id)
+  AND EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID')
 """,
                             (rs, row) ->
                                     new DeviceOrder(
@@ -440,12 +440,15 @@ ON CONFLICT(order_id) DO NOTHING
                     };
             String filter =
                     """
-FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+FROM orders o
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id AND a.branch_id=o.branch_id
 LEFT JOIN staff_users u ON u.id=a.handler_id
-WHERE a.branch_id=? AND o.branch_id=a.branch_id
-  AND strpos(lower(o.order_number),?)>0
+WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
+  AND (a.order_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID'))
 """
                             + stateFilter;
+            String queueDeadline = "coalesce(a.deadline,o.created_at AT TIME ZONE 'Asia/Kolkata')";
             long total =
                     jdbc.queryForObject(
                             "SELECT count(*) " + filter, Long.class, device.branchId(), search);
@@ -473,15 +476,20 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id
                     jdbc.query(
                             "SELECT o.order_number,CASE WHEN o.order_status IN"
                                     + " ('PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP') THEN"
-                                    + " o.order_status ELSE a.state END AS"
-                                    + " state,a.deadline,a.stage,u.full_name,a.order_id,"
-                                    + " o.fulfillment_type,o.total_amount,(SELECT"
+                                    + " o.order_status ELSE coalesce(a.state,o.order_status) END AS"
+                                    + " state,"
+                                    + queueDeadline
+                                    + " AS deadline,coalesce(a.stage,0) AS stage,u.full_name,o.id"
+                                    + " AS order_id, o.fulfillment_type,o.total_amount,(SELECT"
                                     + " coalesce(sum(i.quantity),0) FROM order_items i WHERE"
                                     + " i.order_id=o.id) AS item_count "
                                     + filter
                                     + " AND (CAST(? AS timestamptz) IS NULL OR"
-                                    + " (a.deadline,a.order_id)>(?,?)) ORDER BY"
-                                    + " a.deadline,a.order_id LIMIT ?",
+                                    + " ("
+                                    + queueDeadline
+                                    + ",o.id)>(?,?)) ORDER BY "
+                                    + queueDeadline
+                                    + ",o.id LIMIT ?",
                             (rs, row) ->
                                     new QueueRow(
                                             decision(rs),

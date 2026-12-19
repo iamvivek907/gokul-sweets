@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -23,6 +24,7 @@ import java.util.List;
 public class DeliveryZoneController {
 
     private final DeliveryZoneService service;
+    private final StaffAuthorizationService authorization;
 
     /**
      * Handles {@code GET /api/admin/branches/{branchId}/delivery-zones} for delivery zone.
@@ -38,6 +40,7 @@ public class DeliveryZoneController {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryZoneController.class, "list(long)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!service.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(service.list(branchId));
         } finally {
@@ -65,6 +68,7 @@ public class DeliveryZoneController {
                         DeliveryZoneController.class,
                         "configure(long,DeliveryZoneService.Configuration)");
         try {
+            authorization.requireBranchAccess(branchId);
             if (!service.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(service.configure(branchId, request));
         } finally {
@@ -72,6 +76,21 @@ public class DeliveryZoneController {
                     __gokulMethodStartedNanos,
                     DeliveryZoneController.class,
                     "configure(long,DeliveryZoneService.Configuration)");
+        }
+    }
+
+    /** Lists only the product names and IDs that can be selected for this branch's zones. */
+    @GetMapping("/api/admin/branches/{branchId}/delivery-zones/products")
+    @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
+    public ResponseEntity<List<DeliveryZoneService.EligibleProduct>> products(
+            @PathVariable long branchId) {
+        final long started = MethodTiming.start(DeliveryZoneController.class, "products(long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            if (!service.enabled()) return ResponseEntity.notFound().build();
+            return ResponseEntity.ok(service.eligibleProducts(branchId));
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneController.class, "products(long)");
         }
     }
 

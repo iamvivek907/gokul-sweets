@@ -31,3 +31,11 @@ export async function saveDeliveryZone(branchId: number, auth: string, zone: Zon
         {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(zone)}));
     return response.json() as Promise<DeliveryZone>;
 }
+
+
+export type EligibleDeliveryProduct = {productId: number; productName: string};
+
+export async function listEligibleDeliveryProducts(branchId: number, auth: string, signal?: AbortSignal) {
+    const response = await checked(await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/products`, auth, {signal}));
+    return response.json() as Promise<EligibleDeliveryProduct[]>;
+}
