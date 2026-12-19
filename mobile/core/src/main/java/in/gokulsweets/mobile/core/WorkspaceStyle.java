@@ -102,6 +102,19 @@ public final class WorkspaceStyle {
         button.setStateListAnimator(null);
     }
 
+    /** Applies a compact icon and label while keeping a full-width bottom navigation target. */
+    public static void tab(Button button, int accent, int icon, boolean selected) {
+        button(button, accent, selected);
+        var drawable = button.getContext().getDrawable(icon);
+        if (drawable != null) {
+            drawable = drawable.mutate();
+            drawable.setTint(selected ? Color.WHITE : accent);
+            button.setCompoundDrawablesWithIntrinsicBounds(null, drawable, null, null);
+        }
+        button.setCompoundDrawablePadding(dp(button.getContext(), 3));
+        button.setTextSize(13);
+    }
+
     private static GradientDrawable shape(Context context, int color, int radius, int stroke) {
         var background = new GradientDrawable();
         background.setColor(color);

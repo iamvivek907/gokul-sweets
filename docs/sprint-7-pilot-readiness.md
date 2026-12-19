@@ -32,3 +32,13 @@ Record each result with timestamp and time zone, branch, operator role, network 
 - For a DEV recovery rehearsal use a new isolated restore database, a redacted snapshot and a disposable service. Keep provider sends and automatic offers disabled on the recovered service. Start the backend, confirm migrations and readiness, then reconnect the supported mobile builds and verify sessions, active trips, queue contents and payment recovery against the DEV evidence. Record elapsed time and oldest missing data, if any.
 - Rehearse pausing and restoring service on the disposable instance. Confirm the old app can read the compatible backend after restart, a fresh app can sign in, and ambiguous actions recover from the authoritative state. During an incident the branch supervisor handles manual assignment and custody, the DEV release operator owns rollback and schema compatibility, and support owns customer communication.
 - Record the tested frontend, backend and APK/TestFlight revisions, effective rollout controls, remaining gaps and incident contacts. Use references and timestamps in diagnostics. Keep passwords, customer contact data, tokens and verification codes out of evidence and screenshots.
+
+### Native handover and rider payouts
+
+In DEV, the native acceptance queue, approved devices, grouped trips and rider payouts default on. Automatic offers still require a branch rollout approval and usable routing. A Rider who switches offline stops receiving new offers and keeps custody of accepted work until normal dispatch eligibility or timing rules require a supervisor to intervene.
+
+On the Staff device, match each package label and enter the Rider pickup code in Pickups. Only branch staff with delivery dispatch permission can complete the handover. The Rider still uses the customer's separate delivery code at drop-off.
+
+In **Delivery dispatch → Rider payouts**, a staff member with payroll management access confirms actual earnings for a completed trip. An estimate never funds a payout. The rider can request cash or use the UPI ID or bank account saved in Profile. The first staff member to start a request records cash after handover or records the transfer reference after confirming settlement in the external bank or UPI app. Before a retry, verify the original transfer and refresh the payout queue.
+
+To test online details in DEV, configure a stable, high-entropy `GOKUL_RIDER_PAYOUT_DETAILS_PASSWORD` on the backend through Render and keep it available across restarts. Verify that UPI and bank details can be saved and that only the payroll user handling the request can open its saved destination. Cash is available without this secret. Use test destinations and references. Never enter real financial account details in CI fixtures.

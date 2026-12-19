@@ -54,6 +54,23 @@ public class StaffDeviceOrderQueueController {
         }
     }
 
+    /** Returns an individual order's packing and fulfilment details for branch staff. */
+    @GetMapping("/api/mobile/v1/staff/order-acceptance/{number}/details")
+    public ResponseEntity<OrderAcceptance.DeviceOrder> details(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable String number) {
+        final long started =
+                MethodTiming.start(StaffDeviceOrderQueueController.class, "details(String,String)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(acceptance.deviceOrder(bearer, number));
+        } finally {
+            MethodTiming.finish(
+                    started, StaffDeviceOrderQueueController.class, "details(String,String)");
+        }
+    }
+
     /** Reconciles a previously submitted decision for the device's branch. */
     @GetMapping("/api/mobile/v1/staff/order-acceptance/{number}")
     public ResponseEntity<OrderAcceptance.Decision> decision(

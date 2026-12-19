@@ -148,6 +148,64 @@ ORDER BY u.full_name,u.id
     public record Decision(
             String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
 
+    /** Label and quantity shown to branch staff before accepting or packing an order. */
+    public record DeviceItem(String name, int quantity) {}
+
+    /** Operational order detail without customer contact or address information. */
+    public record DeviceOrder(
+            String number,
+            String status,
+            String fulfillment,
+            java.math.BigDecimal total,
+            boolean paid,
+            String prepareBy,
+            String window,
+            List<DeviceItem> items) {}
+
+    /** Loads order details on demand, within the branch bound to the current device credential. */
+    @Transactional(readOnly = true)
+    public DeviceOrder deviceOrder(String bearer, String number) {
+        final long started =
+                MethodTiming.start(OrderAcceptance.class, "deviceOrder(String,String)");
+        try {
+            var device = devices.verify(bearer);
+            return jdbc
+                    .query(
+                            """
+SELECT o.id,o.order_number,o.order_status,o.fulfillment_type,o.total_amount,
+       EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID') AS paid,
+       to_char(o.estimated_ready_at,'DD Mon HH24:MI') AS prepare_by,
+       left(w.starts_at::text,5)||'–'||left(w.ends_at::text,5) AS customer_window
+FROM orders o LEFT JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+WHERE o.branch_id=? AND o.order_number=?
+  AND EXISTS(SELECT 1 FROM paid_order_acceptance a WHERE a.order_id=o.id AND a.branch_id=o.branch_id)
+""",
+                            (rs, row) ->
+                                    new DeviceOrder(
+                                            rs.getString("order_number"),
+                                            rs.getString("order_status"),
+                                            rs.getString("fulfillment_type"),
+                                            rs.getBigDecimal("total_amount"),
+                                            rs.getBoolean("paid"),
+                                            rs.getString("prepare_by"),
+                                            rs.getString("customer_window"),
+                                            jdbc.query(
+                                                    "SELECT product_name,quantity FROM order_items WHERE order_id=? ORDER BY id",
+                                                    (item, position) ->
+                                                            new DeviceItem(
+                                                                    item.getString(1),
+                                                                    item.getInt(2)),
+                                                    rs.getLong("id"))),
+                            device.branchId(),
+                            number)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        } finally {
+            MethodTiming.finish(started, OrderAcceptance.class, "deviceOrder(String,String)");
+        }
+    }
+
     /**
      * A version-one mobile queue with its server-assigned branch.
      *
@@ -157,6 +215,7 @@ ORDER BY u.full_name,u.id
      * @param total orders matching the current search
      * @param revision cursor for the next page, or null on the last page
      * @param restarted whether an invalid or missing cursor required restarting
+     * @param summaries packing counts and totals for orders on this page
      */
     public record DeviceQueue(
             long branchId,
@@ -164,10 +223,14 @@ ORDER BY u.full_name,u.id
             int page,
             long total,
             String revision,
-            boolean restarted) {}
+            boolean restarted,
+            java.util.Map<String, DeviceSummary> summaries) {}
+
+    /** Concise packing data shown on a branch queue row. */
+    public record DeviceSummary(String fulfillment, java.math.BigDecimal total, long items) {}
 
     /** Queue entry with its immutable tie-breaker for pagination. */
-    private record QueueRow(Decision decision, long orderId) {}
+    private record QueueRow(Decision decision, long orderId, DeviceSummary summary) {}
 
     private static final int DEVICE_QUEUE_PAGE_SIZE = 25;
 
@@ -347,7 +410,14 @@ ON CONFLICT(order_id) DO NOTHING
             var device = devices.verify(bearer);
             if (page == null) {
                 var orders = readBranchQueue(device.branchId());
-                return new DeviceQueue(device.branchId(), orders, 0, orders.size(), null, false);
+                return new DeviceQueue(
+                        device.branchId(),
+                        orders,
+                        0,
+                        orders.size(),
+                        null,
+                        false,
+                        java.util.Map.of());
             }
             String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
             if (page < 0 || search.length() > 40)
@@ -355,9 +425,13 @@ ON CONFLICT(order_id) DO NOTHING
                         HttpStatus.BAD_REQUEST, "Check the order search or page.");
             String stateFilter =
                     switch (scope) {
-                        case "pending" -> " AND a.state='PENDING'";
-                        case "handled" -> " AND a.state<>'PENDING'";
-                        case "all" -> "";
+                        case "pending" -> " AND a.state='PENDING' AND o.order_status='CONFIRMED'";
+                        case "handled" -> " AND a.state<>'PENDING' AND o.order_status='CONFIRMED'";
+                        case "preparing" -> " AND o.order_status='PREPARING'";
+                        case "ready" ->
+                                " AND o.order_status IN ('READY_FOR_DELIVERY','READY_FOR_PICKUP')";
+                        case "all" ->
+                                " AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP')";
                         default ->
                                 throw new ResponseStatusException(
                                         HttpStatus.BAD_REQUEST, "Choose a queue view.");
@@ -366,7 +440,7 @@ ON CONFLICT(order_id) DO NOTHING
                     """
 FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
 LEFT JOIN staff_users u ON u.id=a.handler_id
-WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
+WHERE a.branch_id=? AND o.branch_id=a.branch_id
   AND strpos(lower(o.order_number),?)>0
 """
                             + stateFilter;
@@ -396,13 +470,21 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
             var rows =
                     jdbc.query(
                             "SELECT"
-                                + " o.order_number,a.state,a.deadline,a.stage,u.full_name,a.order_id"
-                                + " "
+                                    + " o.order_number,CASE WHEN o.order_status IN ('PREPARING','READY_FOR_DELIVERY','READY_FOR_PICKUP') THEN o.order_status ELSE a.state END AS state,a.deadline,a.stage,u.full_name,a.order_id,"
+                                    + " o.fulfillment_type,o.total_amount,(SELECT coalesce(sum(i.quantity),0)"
+                                    + " FROM order_items i WHERE i.order_id=o.id) AS item_count "
                                     + filter
                                     + " AND (CAST(? AS timestamptz) IS NULL OR"
                                     + " (a.deadline,a.order_id)>(?,?)) ORDER BY"
                                     + " a.deadline,a.order_id LIMIT ?",
-                            (rs, row) -> new QueueRow(decision(rs), rs.getLong("order_id")),
+                            (rs, row) ->
+                                    new QueueRow(
+                                            decision(rs),
+                                            rs.getLong("order_id"),
+                                            new DeviceSummary(
+                                                    rs.getString("fulfillment_type"),
+                                                    rs.getBigDecimal("total_amount"),
+                                                    rs.getLong("item_count"))),
                             device.branchId(),
                             search,
                             deadline,
@@ -421,7 +503,12 @@ WHERE a.branch_id=? AND o.branch_id=a.branch_id AND o.order_status='CONFIRMED'
                     restarted ? 0 : page,
                     total,
                     next,
-                    restarted);
+                    restarted,
+                    visible.stream()
+                            .collect(
+                                    java.util.stream.Collectors.toMap(
+                                            row -> row.decision().orderNumber(),
+                                            QueueRow::summary)));
         } finally {
             MethodTiming.finish(
                     started,
@@ -585,8 +672,8 @@ WHERE a.order_id=? AND a.state='PENDING' AND a.deadline>clock_timestamp()
                     != 1) return load(id);
             jdbc.update(
                     "INSERT INTO"
-                        + " paid_order_acceptance_decisions(order_id,request_key,actor_id,action,reason)"
-                        + " VALUES (?,?,?,?,?)",
+                            + " paid_order_acceptance_decisions(order_id,request_key,actor_id,action,reason)"
+                            + " VALUES (?,?,?,?,?)",
                     id,
                     requestKey,
                     actor,
@@ -696,8 +783,8 @@ ORDER BY a.next_action_at,a.order_id LIMIT 50
                     Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM paid_order_acceptance WHERE"
-                                        + " order_id=? AND state='TIMED_OUT' AND reconciled_at IS"
-                                        + " NULL AND next_action_at<=clock_timestamp())",
+                                            + " order_id=? AND state='TIMED_OUT' AND reconciled_at IS"
+                                            + " NULL AND next_action_at<=clock_timestamp())",
                                     Boolean.class,
                                     id));
             if (timedOut) {
@@ -714,8 +801,8 @@ ORDER BY a.next_action_at,a.order_id LIMIT 50
             if (!"CONFIRMED".equals(order.getOrderStatus().name())) {
                 jdbc.update(
                         "UPDATE paid_order_acceptance SET"
-                            + " state='CANCELLED',decided_at=clock_timestamp() WHERE order_id=? AND"
-                            + " state='PENDING'",
+                                + " state='CANCELLED',decided_at=clock_timestamp() WHERE order_id=? AND"
+                                + " state='PENDING'",
                         id);
                 return;
             }

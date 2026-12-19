@@ -154,6 +154,40 @@ public class DeliveryTripController {
         }
     }
 
+    /**
+     * Verifies branch staff, the full package manifest and the rider's code before handing over.
+     */
+    @PostMapping("/api/mobile/v1/staff/trips/{tripId}/dispatch")
+    @Transactional(
+            noRollbackFor =
+                    com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public ResponseEntity<Void> staffDispatch(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable UUID tripId,
+            @RequestBody DeliveryTrips.PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTripController.class,
+                        "staffDispatch(String,UUID,DeliveryTrips.PickupManifest)");
+        try {
+            var actor =
+                    staffDevices.verify(
+                            bearer,
+                            com.gokulsweets.restaurant.staff.PermissionName
+                                    .ORDER_DISPATCH_DELIVERY);
+            var stops = trips.lockVerifiedDispatch(actor.branchId(), tripId, manifest);
+            for (var stop : stops) {
+                workflow.transitionDeviceGroupedDispatch(stop.orderId(), actor.branchId(), tripId);
+            }
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTripController.class,
+                    "staffDispatch(String,UUID,DeliveryTrips.PickupManifest)");
+        }
+    }
+
     /** Shows the assigned rider the expiring code to present to branch staff in person. */
     @PostMapping("/api/mobile/v1/rider/trips/{tripId}/pickup-code")
     public ResponseEntity<DeliveryTripPickupCodes.PickupCode> pickupCode(
