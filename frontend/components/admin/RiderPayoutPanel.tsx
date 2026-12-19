@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useRef, useState} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Trip = {id: string; display_name: string; estimated_payout: number; deliveries: number; updated_at: string; rescue_amount: number | null};
@@ -24,6 +24,7 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
     const [busy, setBusy] = useState(false);
     const [selected, setSelected] = useState<Request>();
     const [destination, setDestination] = useState("");
+    const [verified, setVerified] = useState(false);
     const [reference, setReference] = useState("");
     const [recoveryNote, setRecoveryNote] = useState("");
     const [reconciling, setReconciling] = useState(false);
@@ -32,21 +33,82 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
     const [localAttempts, setLocalAttempts] = useState<string[]>([]);
     const path = `/api/admin/branches/${branchId}/rider-payouts`;
 
+    const close = useCallback(() => {
+        setSelected(undefined);
+        setDestination("");
+        setVerified(false);
+        setReference("");
+        setRecoveryNote("");
+    }, []);
+
+    const selectedId = selected?.id;
     useEffect(() => {
-        const request = new AbortController();
-        void adminFetch(path, authorization, {signal: request.signal}).then(async response => {
-            if (response.status === 404) {
-                setHidden(true);
-                return;
+        const controller = new AbortController();
+        let loading = false;
+        async function refresh() {
+            if (loading || document.visibilityState !== "visible") return;
+            loading = true;
+            try {
+                const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]);
+                const response = await adminFetch(path, authorization, {signal});
+                if (response.status === 404) {
+                    if (!controller.signal.aborted) {close(); setHidden(true);}
+                    return;
+                }
+                if (!response.ok) throw new Error();
+                const data = await response.json() as Queue;
+                if (controller.signal.aborted) return;
+                setQueue(data);
+                setHidden(false);
+                if (!selectedId) return;
+                const current = data.requests.find(row => row.id === selectedId);
+                const attempt = attempts.current.get(selectedId);
+                if (current?.state !== "PROCESSING"
+                    || (reconciling ? !current.recoverable : !current.mine || !attempt)) {
+                    attempts.current.delete(selectedId);
+                    setLocalAttempts([...attempts.current.keys()]);
+                    close();
+                    setMessage("This payout changed. Review its current status before moving any money.");
+                    return;
+                }
+                if (!reconciling && attempt) {
+                    const details = await adminFetch(`${path}/${selectedId}/destination`, authorization, {
+                        signal, headers: {"X-Payout-Attempt": attempt},
+                    });
+                    if (!details.ok) throw new Error();
+                    const body = await details.json() as {details: string};
+                    if (controller.signal.aborted) return;
+                    setDestination(body.details);
+                }
+                setVerified(true);
+            } catch {
+                if (controller.signal.aborted) return;
+                if (selectedId) {
+                    close();
+                    setMessage("Could not verify the active payout. Reopen it and check the existing payment before moving any money.");
+                } else {
+                    setMessage("Could not load rider payouts. Refresh to retry.");
+                }
+            } finally {
+                loading = false;
             }
-            if (!response.ok) throw new Error();
-            const data = await response.json() as Queue;
-            if (!request.signal.aborted) setQueue(data);
-        }).catch(() => {
-            if (!request.signal.aborted) setMessage("Could not load rider payouts. Refresh to retry.");
-        });
-        return () => request.abort();
-    }, [path, authorization, version]);
+        }
+        function onVisibility() {
+            if (document.visibilityState === "visible") void refresh();
+            else if (selectedId) {
+                controller.abort();
+                close();
+            }
+        }
+        void refresh();
+        const timer = selectedId ? window.setInterval(() => void refresh(), 4000) : undefined;
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            controller.abort();
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, [path, authorization, version, selectedId, reconciling, close]);
 
     async function send(suffix: string, body: object, onConflict?: () => void) {
         setBusy(true);
@@ -74,9 +136,7 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
     }
 
     async function open(row: Request) {
-        setDestination("");
-        setReference("");
-        setRecoveryNote("");
+        close();
         setReconciling(false);
         let attempt = attempts.current.get(row.id);
         setResuming(Boolean(attempt));
@@ -90,37 +150,17 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
             setLocalAttempts([...attempts.current.keys()]);
         })) return;
         setSelected({...row, state: "PROCESSING", mine: true});
-        if (row.method === "CASH") return;
-        setBusy(true);
-        try {
-            const response = await adminFetch(`${path}/${row.id}/destination`, authorization, {headers: {"X-Payout-Attempt": attempt}});
-            if (!response.ok) throw new Error();
-            setDestination((await response.json() as {details: string}).details);
-        } catch {
-            setMessage("Could not load the saved payment details. Reopen the payout to try again.");
-        } finally {
-            setBusy(false);
-        }
-    }
-
-    function close() {
-        setSelected(undefined);
-        setDestination("");
-        setReference("");
-        setRecoveryNote("");
     }
 
     function reconcile(row: Request) {
-        setDestination("");
-        setReference("");
-        setRecoveryNote("");
+        close();
         setResuming(false);
         setReconciling(true);
         setSelected(row);
     }
 
     async function resolve(action: "PAID" | "DECLINED") {
-        if (!selected) return;
+        if (!selected || !verified) return;
         const question = action === "PAID" ? "Confirm you verified that the rider received the money?"
             : "Confirm you verified that no payment is pending or completed?";
         if (!window.confirm(question)) return;
@@ -137,18 +177,19 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
     return <section className="space-y-4 rounded-xl border bg-white p-4" aria-labelledby="rider-payout-title">
         <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-bold" id="rider-payout-title">Rider payouts</h2>
-            <button className={button} disabled={busy} onClick={() => setVersion(value => value + 1)}>Refresh payouts</button>
+            <button className={button} disabled={busy} onClick={() => {setDestination("");setVerified(false);setVersion(value => value + 1);}}>Refresh payouts</button>
         </div>
         {message && <p role="alert">{message}</p>}
         {!queue && !message && <p role="status">Loading rider payouts…</p>}
         {selected && <section className="space-y-3 rounded-lg border border-emerald-800 bg-emerald-50 p-4">
             <h3 className="font-bold">{selected.display_name} · {rupees.format(selected.amount)}</h3>
-            {reconciling ? <p>Verify the original payment in the bank, UPI or cash records. Record what happened here.</p>
+            {!verified ? <p role="status">Checking the current payment status…</p>
+                : reconciling ? <p>Verify the original payment in the bank, UPI or cash records. Record what happened here.</p>
                 : resuming ? <p>Check the original payment before sending any money. Record an existing payment using its reference.</p>
                 : selected.method === "CASH" ? <p>Hand the rider the cash before recording payment.</p>
                 : <><p>Send the amount through your bank or UPI app. Enter the verified transfer reference after it settles.</p>
                 </>}
-            {!reconciling && destination && <dl className="rounded border bg-white p-2">
+            {verified && !reconciling && destination && <dl className="rounded border bg-white p-2">
                         {destination.split("\n").map((value, index) => <div key={index}>
                             <dt className="font-semibold">{selected.method === "UPI" ? "UPI ID" : ["Account holder", "Account number", "IFSC"][index]}</dt>
                             <dd className="break-all">{value}</dd>
@@ -161,10 +202,10 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
                 <input className={`${field} block w-full`} value={reference} onChange={event => setReference(event.target.value)} maxLength={120}/>
             </label>
             <div className="flex flex-wrap gap-2">
-                <button className={button} disabled={busy || reference.trim().length < 3 ||
+                <button className={button} disabled={busy || !verified || reference.trim().length < 3 ||
                     (reconciling ? recoveryNote.trim().length < 10 : selected.method !== "CASH" && !destination)}
                     onClick={() => void resolve("PAID")}>Record as paid</button>
-                <button className={button} disabled={busy || reference.trim().length < 3 || (reconciling && recoveryNote.trim().length < 10)}
+                <button className={button} disabled={busy || !verified || reference.trim().length < 3 || (reconciling && recoveryNote.trim().length < 10)}
                     onClick={() => void resolve("DECLINED")}>Decline and release funds</button>
                 <button className={button} disabled={busy} onClick={close}>Close</button>
             </div>

@@ -4,7 +4,6 @@ import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 import {listDeliveryZones, type DeliveryZone} from "@/services/adminDeliveryZonesApi";
 import {listDeliveryWindows, type DeliveryWindow} from "@/services/adminDeliveryCapacityApi";
-import {businessDateOffset} from "@/lib/businessTime";
 
 type Rider = {riderId: number; name: string; active: boolean; presence: string; zones: string[]};
 type Approval = {name: string; username: string; token: string};
@@ -205,6 +204,11 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     </section>;
 }
 
+function isOpenWindow(window: DeliveryWindow) {
+    const ends = new Date(`${window.serviceDate}T${window.endsAt}+05:30`);
+    return !window.paused && ends.getTime() > Date.now();
+}
+
 function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; path: string; branchId: number; authorization: string}) {
     const [open, setOpen] = useState(false);
     const [zones, setZones] = useState<DeliveryZone[]>();
@@ -228,7 +232,7 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
         if (!open || !zoneId) return;
         const request = new AbortController();
         void listDeliveryWindows(branchId, Number(zoneId), authorization, request.signal).then(rows => {
-            if (!request.signal.aborted) setWindows(rows.filter(window => !window.paused && window.serviceDate >= businessDateOffset(0)));
+            if (!request.signal.aborted) setWindows(rows.filter(isOpenWindow));
         }).catch(() => {if (!request.signal.aborted) setError("Could not load delivery windows.");});
         return () => request.abort();
     }, [open, zoneId, branchId, authorization]);
@@ -236,6 +240,14 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!windowId || busy) return;
+        const window = windows?.find(item => String(item.id) === windowId);
+        if (!window || !isOpenWindow(window)) {
+            setWindows(items => items?.filter(isOpenWindow));
+            setWindowId("");
+            setMessage("");
+            setError("That delivery window has ended. Choose a later window.");
+            return;
+        }
         setBusy(true);
         setError("");
         setMessage("");
