@@ -2,6 +2,7 @@ package com.gokulsweets.restaurant.customer.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,21 +26,20 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
-@SpringBootTest(
-        properties = {
-            "gokul.environment-isolation.environment=DEV",
-            "gokul.features.staff-order-alerts=true"
-        })
+@SpringBootTest
 @Transactional
 class CustomerSupportIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CustomerSupportService service;
     @Autowired PlatformTransactionManager transactions;
-    @Autowired StaffOrderAlerts alerts;
+    @MockitoSpyBean StaffOrderAlerts alerts;
     @MockitoBean StaffAuthorizationService authorization;
 
     @Test
     void ownedOrderRetriesRecoverOneCaseAndHideInternalNotesAndOtherAccounts() {
+        // CI disables the transport's environment gates. Keep the real inbox and recipient SQL.
+        doReturn(true).when(alerts).enabled();
+        doReturn("DEV").when(alerts).scope();
         Subject owner = subject("+919989100101");
         Subject other = subject("+919989100102");
         String number =
