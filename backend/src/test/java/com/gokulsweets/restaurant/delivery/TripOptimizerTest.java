@@ -131,6 +131,22 @@ class TripOptimizerTest {
     }
 
     @Test
+    void equallyUrgentOrdersUseDispatchCostBeforeOrderId() {
+        var expensive = new TripOptimizer.Order(1, now, now + 3000, 300, 1, 1);
+        var cheaper = new TripOptimizer.Order(2, now, now + 3000, 300, 1, 2);
+        var rider = new TripOptimizer.Rider(1, now, 0, 1, Set.of(1L, 2L), 0);
+        var distances = new long[][] {{0, 8000, 600}, {8000, 0, 8600}, {600, 8600, 0}};
+        var seconds = new long[][] {{0, 300, 45}, {300, 0, 310}, {45, 310, 0}};
+        var travel = new TripOptimizer.Matrix(seconds, distances);
+
+        var plan = optimizer.optimize(List.of(expensive, cheaper), List.of(rider), travel, now);
+
+        assertThat(plan.unserved()).containsExactly(1L);
+        assertThat(optimizer.optimize(List.of(cheaper, expensive), List.of(rider), travel, now))
+                .isEqualTo(plan);
+    }
+
+    @Test
     void staggeredArrivalRequiresPreviouslyAcceptedOrderInRevisedOffer() {
         var initial =
                 optimizer.optimize(

@@ -7,9 +7,10 @@ It keeps prior commitments mandatory for replacement offers, and continues to re
 declines, locks, loading limits, prep times, food holds and customer windows.
 
 The solver chooses the most feasible orders first. When two sets serve the same number of
-orders, it protects the earliest safe pickup cutoff first. The estimate uses the tighter of
+orders, it protects the earliest safe pickup cutoff first. Orders with the same cutoff and deadline
+share an urgency group. The estimate uses the tighter of
 the food hold limit and promise deadline less a direct travel and handover allowance. Each
-group still has to pass actual route timing. For the same set, the solver compares
+group still has to pass actual route timing. For equally urgent assignments, the solver compares
 incremental cost, then recent estimated payout, then reliance on forecast rider availability.
 Order IDs, rider IDs and stable subset order settle remaining ties. The branch-wide road
 routing confidence still controls whether estimates can be used for offers.
@@ -18,15 +19,16 @@ routing confidence still controls whether estimates can be used for offers.
 
 Delivery Dispatch shows the daily report to staff with report access to the selected branch.
 Promise and contribution rows are grouped by the promised day in Asia/Kolkata. Completed
-rider trips belong to the day of their last recorded delivery. Jobs and estimated net per
-active hour use the interval between recorded pickup and last delivery. Rider wait,
-deadhead and return are included in the payout model. Time rates use observed custody
-time, and net earnings deduct the configured vehicle cost from planned distance.
+rider trips belong to the day of their last recorded delivery. Jobs and actual time include
+grouped and manual assignments with custody records. Forecast and net rates cover grouped
+trips with planned payout and distance. Rider wait, deadhead and return are included in the
+payout model, and net earnings deduct the configured vehicle cost from planned distance.
 
 `gokul.delivery.economics.rider-vehicle-cost-per-km` defaults to INR 3. Estimates are
 for pilot comparison and are separate from payroll. Contribution uses the quote cost
 snapshot, a recorded journey cost when available and the provider-confirmed refunded
-amount. Partner deliveries appear separately. When actual partner journey cost is absent,
+amount. Paid cancellations with cost snapshots contribute to financial totals. Delivery and
+promise counts exclude cancellations. Partner deliveries appear separately. When actual partner journey cost is absent,
 the quote estimate is used. Missing timestamps and missing cost snapshots are surfaced,
 and missing observations yield an unavailable rate.
 
@@ -41,7 +43,9 @@ points and closes case APIs without removing history. The feature defaults off.
   opening or linking a case. Urgent branch calling stays available. The order page
   uses the existing reorder dialog and rechecks the current branch, menu, stock and price
   before continuing to checkout.
-- The browser retains the create attempt key per verified account in session storage.
+- The browser retains the create attempt key and a fingerprint of the submitted fields per
+  verified account in session storage. Recovering the matching case through its history clears
+  that attempt. A changed submission starts a new attempt.
   The server serializes attempts under that verified subject and remembers attempts that
   recovered an existing case. A duplicate request returns the same case reference.
 - The Admin inbox scopes order cases to their branch. The owner can route general cases

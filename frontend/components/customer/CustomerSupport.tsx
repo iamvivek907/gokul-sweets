@@ -11,6 +11,7 @@ import {apiClient} from "@/services/apiClient";
 
 export type SupportCase = {
     reference: string;
+    creationRequestKey?: string;
     orderNumber: string | null;
     category: string;
     state: string;
@@ -44,6 +45,20 @@ const events: Record<string, string> = {
 };
 const path = "/api/customer/identity/support";
 const button = "min-h-11 rounded-xl border border-[#7a1625] px-4 py-2 font-semibold text-[#7a1625] disabled:opacity-50";
+
+type CreateAttempt = {key: string; fingerprint: string};
+
+function readAttempt(storageKey: string): CreateAttempt | null {
+    if (!storageKey) return null;
+    try {
+        const attempt: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
+        if (attempt && typeof attempt === "object" && "key" in attempt && "fingerprint" in attempt
+            && typeof attempt.key === "string" && typeof attempt.fingerprint === "string") {
+            return {key: attempt.key, fingerprint: attempt.fingerprint};
+        }
+    } catch { /* A browser without session storage can retry the current draft in memory. */ }
+    return null;
+}
 
 export default function CustomerSupport() {
     const {features, error, retry} = useStorefrontConfiguration();
@@ -88,7 +103,7 @@ function Issues({orderNumber, reference, accountScope}: {
     const details = current?.detail;
     const existing = current?.cases.find(item => item.orderNumber === orderNumber && item.state !== "RESOLVED");
     const storageKey = accountScope ? `gokul-support-attempt:${accountScope}:${orderNumber}` : "";
-    const volatileAttempt = useRef<string | null>(null);
+    const volatileAttempt = useRef<CreateAttempt | null>(null);
     const readCase = reference ? `${path}/${encodeURIComponent(reference)}` : "";
 
     useEffect(() => {
@@ -98,12 +113,21 @@ function Issues({orderNumber, reference, accountScope}: {
             apiClient<SupportCase[]>(`${path}?offset=${offset}`, options),
             readCase ? apiClient<SupportDetails>(readCase, options) : Promise.resolve(null),
         ]).then(([cases, detail]) => {
-            if (!controller.signal.aborted) setData({key: request, cases, detail});
+            if (controller.signal.aborted) return;
+            const recovered = detail?.case;
+            if (recovered?.creationRequestKey) {
+                const recoveredKey = accountScope ? `gokul-support-attempt:${accountScope}:${recovered.orderNumber ?? ""}` : "";
+                if (readAttempt(recoveredKey)?.key === recovered.creationRequestKey) {
+                    try { sessionStorage.removeItem(recoveredKey); } catch { /* Storage is optional. */ }
+                }
+                if (volatileAttempt.current?.key === recovered.creationRequestKey) volatileAttempt.current = null;
+            }
+            setData({key: request, cases, detail});
         }).catch(() => {
             if (!controller.signal.aborted) setFailure("Could not load your support cases.");
         });
         return () => controller.abort();
-    }, [offset, readCase, request]);
+    }, [accountScope, offset, readCase, request]);
 
     useEffect(() => () => action.current?.abort(), []);
 
@@ -130,17 +154,20 @@ function Issues({orderNumber, reference, accountScope}: {
                     setReply("");
                 }
             } else if (!isReply) {
-                let key = volatileAttempt.current;
-                if (!key && storageKey) {
-                    try { key = sessionStorage.getItem(storageKey); } catch { /* optional browser storage */ }
-                }
-                key ??= crypto.randomUUID();
-                volatileAttempt.current = key;
+                const payload = {orderNumber: orderNumber || null, category, message: text.trim()};
+                const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(payload)));
+                if (controller.signal.aborted) return;
+                const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+                const previous = volatileAttempt.current ?? readAttempt(storageKey);
+                const attempt = previous?.fingerprint === fingerprint
+                    ? previous
+                    : {key: crypto.randomUUID(), fingerprint};
+                volatileAttempt.current = attempt;
                 if (storageKey) {
-                    try { sessionStorage.setItem(storageKey, key); } catch { /* in-memory retry remains available */ }
+                    try { sessionStorage.setItem(storageKey, JSON.stringify(attempt)); } catch { /* In-memory retry remains available. */ }
                 }
                 const item = await apiClient<{reference: string}>(path, {...options, body: JSON.stringify({
-                    requestKey: key, orderNumber: orderNumber || null, category, message: text,
+                    requestKey: attempt.key, ...payload,
                 })});
                 if (!controller.signal.aborted) {
                     if (storageKey) {

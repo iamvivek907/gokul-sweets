@@ -142,13 +142,11 @@ public class TripOptimizer {
                 if (mandatory.contains(orders.get(i).id())) required |= 1 << i;
             if (Integer.bitCount(required) != mandatory.size())
                 return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
+            var priorityGroups = pickupGroups(orders, matrix);
             int best = -1;
             for (int mask : solutions.keySet()) {
                 if ((mask & required) != required) continue;
-                if (best < 0
-                        || Integer.bitCount(mask) > Integer.bitCount(best)
-                        || (Integer.bitCount(mask) == Integer.bitCount(best)
-                                && (mask & Integer.lowestOneBit(mask ^ best)) != 0)) best = mask;
+                if (best < 0 || preferred(mask, best, priorityGroups, solutions)) best = mask;
             }
             if (best < 0)
                 return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
@@ -164,6 +162,68 @@ public class TripOptimizer {
         }
     }
 
+    /** Compares feasible plans by coverage, pickup urgency, cost, fairness and stable order. */
+    private boolean preferred(
+            int candidate,
+            int current,
+            List<Integer> priorityGroups,
+            Map<Integer, Solution> plans) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "preferred(int,int,List<Integer>,Map<Integer,Solution>)");
+        try {
+            int coverage = Integer.bitCount(candidate) - Integer.bitCount(current);
+            if (coverage != 0) return coverage > 0;
+            for (int group : priorityGroups) {
+                int urgency =
+                        Integer.bitCount(candidate & group) - Integer.bitCount(current & group);
+                if (urgency != 0) return urgency > 0;
+            }
+            Solution next = plans.get(candidate);
+            Solution best = plans.get(current);
+            double cost = next.cost() - best.cost();
+            if (Math.abs(cost) >= 0.000001) return cost < 0;
+            int fairness = Double.compare(next.recentPayout(), best.recentPayout());
+            if (fairness != 0) return fairness < 0;
+            if (next.forecastRiders() != best.forecastRiders())
+                return next.forecastRiders() < best.forecastRiders();
+            return (candidate & Integer.lowestOneBit(candidate ^ current)) != 0;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "preferred(int,int,List<Integer>,Map<Integer,Solution>)");
+        }
+    }
+
+    /** Groups equally urgent orders so their IDs cannot take precedence over plan cost. */
+    private List<Integer> pickupGroups(List<Order> orders, Matrix matrix) {
+        final long started =
+                MethodTiming.start(TripOptimizer.class, "pickupGroups(List<Order>,Matrix)");
+        try {
+            var groups = new ArrayList<Integer>();
+            int mask = 0;
+            long cutoff = 0;
+            long deadline = 0;
+            for (int i = 0; i < orders.size(); i++) {
+                var order = orders.get(i);
+                long nextCutoff = pickupCutoff(order, matrix);
+                if (mask != 0 && (nextCutoff != cutoff || order.deadline() != deadline)) {
+                    groups.add(mask);
+                    mask = 0;
+                }
+                mask |= 1 << i;
+                cutoff = nextCutoff;
+                deadline = order.deadline();
+            }
+            if (mask != 0) groups.add(mask);
+            return groups;
+        } finally {
+            MethodTiming.finish(started, TripOptimizer.class, "pickupGroups(List<Order>,Matrix)");
+        }
+    }
+
     /**
      * Ranks orders by their safe pickup cutoff. The direct trip estimates urgency only, since each
      * actual route must independently satisfy holding limits and every delivery window.
@@ -174,21 +234,26 @@ public class TripOptimizer {
         try {
             return orders.stream()
                     .sorted(
-                            Comparator.comparingLong(
-                                            (Order o) ->
-                                                    Math.min(
-                                                            o.ready() + o.holdSeconds(),
-                                                            o.deadline()
-                                                                    - Math.max(
-                                                                            0,
-                                                                            matrix.seconds()[0][
-                                                                                    o.point()])
-                                                                    - 90))
+                            Comparator.comparingLong((Order o) -> pickupCutoff(o, matrix))
                                     .thenComparingLong(Order::deadline)
                                     .thenComparingLong(Order::id))
                     .toList();
         } finally {
             MethodTiming.finish(started, TripOptimizer.class, "pickupPriority(List<Order>,Matrix)");
+        }
+    }
+
+    /**
+     * Estimates the latest departure that respects both holding and the direct delivery promise.
+     */
+    private long pickupCutoff(Order order, Matrix matrix) {
+        final long started = MethodTiming.start(TripOptimizer.class, "pickupCutoff(Order,Matrix)");
+        try {
+            return Math.min(
+                    order.ready() + order.holdSeconds(),
+                    order.deadline() - Math.max(0, matrix.seconds()[0][order.point()]) - 90);
+        } finally {
+            MethodTiming.finish(started, TripOptimizer.class, "pickupCutoff(Order,Matrix)");
         }
     }
 

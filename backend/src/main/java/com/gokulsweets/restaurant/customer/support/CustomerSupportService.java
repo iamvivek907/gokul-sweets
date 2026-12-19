@@ -27,7 +27,7 @@ import java.util.UUID;
 public class CustomerSupportService {
     private static final String SNAPSHOT =
             """
-SELECT c.id AS "reference", c.category, c.state, c.priority, c.version,
+SELECT c.id AS "reference", c.request_key AS "creationRequestKey", c.category, c.state, c.priority, c.version,
        c.created_at AS "createdAt", c.updated_at AS "updatedAt", o.order_number AS "orderNumber"
 FROM customer_support_cases c LEFT JOIN orders o ON o.id=c.order_id
 """;

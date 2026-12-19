@@ -8,6 +8,7 @@ type DailyReport = {
     branch: {
         orders: number;
         ordersWithCostSnapshot: number;
+        cancelledWithCostSnapshot: number;
         missedPromises: number;
         deliveredWithoutTimestamp: number;
         partnerDeliveries: number;
@@ -18,7 +19,7 @@ type DailyReport = {
         riderName: string;
         jobs: number;
         averageActualMinutes: number;
-        averageEstimatedMinutes: number;
+        averageEstimatedMinutes: number | null;
         jobsPerActiveHour: number | null;
         estimatedNetPerActiveHour: number | null;
     }[];
@@ -83,6 +84,7 @@ export default function DeliveryEconomicsPanel({branchId, authorization}: {
                 </dd></div>
             </dl>
             <p className="text-sm">Contribution covers {total.ordersWithCostSnapshot} orders with cost snapshots.
+                {total.cancelledWithCostSnapshot > 0 && ` Includes ${total.cancelledWithCostSnapshot} paid cancellations.`}
                 {total.deliveredWithoutTimestamp > 0 && ` Delivery time is unavailable for ${total.deliveredWithoutTimestamp} orders.`}
             </p>
             {report.riders.length ? <div className="overflow-x-auto">
@@ -98,13 +100,15 @@ export default function DeliveryEconomicsPanel({branchId, authorization}: {
                         <td className="p-2">{rider.jobsPerActiveHour ?? "Unavailable"}</td>
                         <td className="p-2">{rider.estimatedNetPerActiveHour === null
                             ? "Unavailable" : currency.format(rider.estimatedNetPerActiveHour)}</td>
-                        <td className="p-2">{rider.averageEstimatedMinutes} min</td>
+                        <td className="p-2">{rider.averageEstimatedMinutes === null
+                            ? "Unavailable" : `${rider.averageEstimatedMinutes} min`}</td>
                         <td className="p-2">{rider.averageActualMinutes} min</td>
                     </tr>)}</tbody>
                 </table>
             </div> : <p>No completed rider trips with recorded pickup and delivery times.</p>}
-            <p className="text-sm">Active time runs from pickup to last delivery. Estimated net uses planned payout
-                and deducts {currency.format(report.estimatedVehicleCostPerKm)} per planned kilometre.</p>
+            <p className="text-sm">Jobs and actual time include manual and planned deliveries. Estimates cover
+                planned trips only. Estimated net deducts {currency.format(report.estimatedVehicleCostPerKm)}
+                per planned kilometre.</p>
         </>}
     </section>;
 }

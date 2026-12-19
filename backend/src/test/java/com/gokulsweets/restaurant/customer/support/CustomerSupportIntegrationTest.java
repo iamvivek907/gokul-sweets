@@ -78,6 +78,8 @@ VALUES (?,?,?,'Customer','9989100101','9989100101','NORMAL','CONFIRMED',
         assertThat(service.create(owner, request)).isEqualTo(reference);
         assertThat(service.create(owner, secondTab)).isEqualTo(reference);
         assertThat(service.customerCases(owner, 0)).hasSize(1);
+        var caseSnapshot = (java.util.Map<?, ?>) service.customerCase(owner, reference).get("case");
+        assertThat(caseSnapshot.get("creationRequestKey")).isEqualTo(request.requestKey());
         assertThat(service.customerCases(other, 0)).isEmpty();
         assertThatThrownBy(() -> service.create(other, request))
                 .isInstanceOf(ResponseStatusException.class)

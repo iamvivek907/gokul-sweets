@@ -64,8 +64,10 @@ The dedicated DEV page is **https://dev.gokulsweets.in/downloads/apps** after th
 ### Android — signed release publication
 
 The signing job checks the deployed DEV compatibility endpoint and requires both approved sign-in
-flows to be enabled. If the check fails, deploy the backend, enable secure staff sessions and both device flags, then
-rerun **Verify Android apps** on DEV.
+flows. With `GOKUL_DEPLOYMENT_ENVIRONMENT=DEV`, both device flags default to enabled when omitted.
+`GOKUL_FEATURES_SECURE_STAFF_SESSIONS` also defaults to enabled and is required for Staff sign-in.
+An explicit `false` override still disables the relevant flow. If publishing stops at the compatibility
+check, deploy the DEV backend, verify that both login fields are true, then rerun **Verify Android apps**.
 
 The public GitHub repository is the default APK host. No extra bucket, web-server token or frontend redeployment is needed for each update. Configure the protected **android-dev-signing** environment with the two persistent signing secrets above, merge the reviewed change to DEV, and run **Verify Android apps** on DEV. The first successfully signed publication appears on the DEV installation centre within its five-minute refresh interval.
 
