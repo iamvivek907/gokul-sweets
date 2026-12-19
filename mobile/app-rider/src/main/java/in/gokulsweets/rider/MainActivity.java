@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -25,6 +23,7 @@ import android.widget.TextView;
 
 import in.gokulsweets.mobile.core.DeviceCredential;
 import in.gokulsweets.mobile.core.PrivateApi;
+import in.gokulsweets.mobile.core.WorkspaceStyle;
 
 import org.json.JSONObject;
 
@@ -35,6 +34,7 @@ public final class MainActivity extends Activity {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private DeviceCredential vault;
+    private LinearLayout loginPanel;
     private EditText username;
     private EditText password;
     private boolean signingIn;
@@ -47,6 +47,10 @@ public final class MainActivity extends Activity {
     private Button settingsButton;
     private Button installLink;
     private LinearLayout shiftControls;
+    private Button startShift;
+    private Button pauseShift;
+    private Button endShift;
+    private String confirmedShift = "";
     private LinearLayout settings;
     private boolean settingsOpen;
     private long sessionGeneration;
@@ -118,32 +122,66 @@ public final class MainActivity extends Activity {
                     }
                     return insets;
                 });
-        var title = new TextView(this);
-        title.setText("Rider workspace");
-        title.setTextSize(26);
-        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        content.addView(title);
+        content.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setFillViewport(true);
+        WorkspaceStyle.add(
+                content,
+                WorkspaceStyle.banner(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_rider_title),
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_rider_description),
+                        WorkspaceStyle.RIDER),
+                0);
+        loginPanel = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 20);
+        WorkspaceStyle.add(content, loginPanel, 16);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in),
+                        22,
+                        WorkspaceStyle.INK,
+                        true),
+                0);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in_help),
+                        15,
+                        WorkspaceStyle.MUTED,
+                        false),
+                4);
         username = new EditText(this);
-        username.setHint("Username");
+        username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         username.setSingleLine(true);
-        content.addView(username);
+        WorkspaceStyle.field(username, WorkspaceStyle.RIDER);
+        WorkspaceStyle.add(loginPanel, username, 12);
         password = new EditText(this);
-        password.setHint("Device password");
+        password.setHint(in.gokulsweets.mobile.core.R.string.workspace_device_password);
         password.setSingleLine(true);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false);
         password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        content.addView(password);
+        WorkspaceStyle.field(password, WorkspaceStyle.RIDER);
+        WorkspaceStyle.add(loginPanel, password, 8);
 
-        refreshButton = action(content, "Sign in", () -> {
-            if (vault.read().isEmpty()) signIn();
-            else refresh(null);
-        });
+        refreshButton =
+                action(
+                        content,
+                        "Sign in",
+                        () -> {
+                            if (vault.read().isEmpty()) signIn();
+                            else refresh(null);
+                        });
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText("Enter the username and device password from your branch supervisor.");
-        content.addView(status);
+        status.setTextColor(WorkspaceStyle.MUTED);
+        status.setTextSize(15);
+        WorkspaceStyle.add(content, status, 12);
         tripRecovery = new TextView(this);
         tripRecovery.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         if (!vault.read().isEmpty()
@@ -167,14 +205,13 @@ public final class MainActivity extends Activity {
         tripCards.setOrientation(LinearLayout.VERTICAL);
         content.addView(tripCards);
 
-        shiftControls = new LinearLayout(this);
-        shiftControls.setOrientation(LinearLayout.VERTICAL);
-        content.addView(shiftControls);
+        shiftControls = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, shiftControls, 12);
         locationHealth = new TextView(this);
         shiftControls.addView(locationHealth);
-        action(shiftControls, "Start shift", () -> refresh("ACTIVE"));
-        action(shiftControls, "Pause shift", () -> requestShiftStop("PAUSED"));
-        action(shiftControls, "End shift", () -> requestShiftStop("OFF_DUTY"));
+        startShift = action(shiftControls, "Start shift", () -> refresh("ACTIVE"));
+        pauseShift = action(shiftControls, "Pause shift", () -> requestShiftStop("PAUSED"));
+        endShift = action(shiftControls, "End shift", () -> requestShiftStop("OFF_DUTY"));
 
         settingsButton =
                 action(
@@ -184,9 +221,8 @@ public final class MainActivity extends Activity {
                             settingsOpen = !settingsOpen;
                             renderAccess();
                         });
-        settings = new LinearLayout(this);
-        settings.setOrientation(LinearLayout.VERTICAL);
-        content.addView(settings);
+        settings = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, settings, 8);
         action(settings, "Enable location for matching", this::enableLocation);
         action(settings, "Enable delivery alerts", this::enableAlerts);
         alertHealth = new TextView(this);
@@ -231,46 +267,59 @@ public final class MainActivity extends Activity {
         signingIn = true;
         refreshButton.setEnabled(false);
         status.setText("Signing in…");
-        worker.execute(() -> {
-            String session = "";
-            String feedback = "Could not sign in. Check your connection and retry.";
-            try {
-                session = PrivateApi.signIn("rider", name, secret, vault.installationId());
-            } catch (PrivateApi.Rejected rejected) {
-                if (rejected.status == 401) {
-                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
-                }
-            } catch (Exception ignored) {
-                // Credentials and session responses stay out of logs.
-            }
-            String token = session;
-            String message = feedback;
-            runOnUiThread(() -> {
-                signingIn = false;
-                refreshButton.setEnabled(true);
-                if (isDestroyed() || !foreground) return;
-                if (token.isEmpty()) {
-                    status.setText(message);
-                    return;
-                }
-                vault.save(token);
-                password.setText("");
-                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
-                renderAccess();
+        worker.execute(
+                () -> {
+                    String session = "";
+                    String feedback = "Could not sign in. Check your connection and retry.";
+                    try {
+                        session = PrivateApi.signIn("rider", name, secret, vault.installationId());
+                    } catch (PrivateApi.Rejected rejected) {
+                        if (rejected.status == 401) {
+                            feedback =
+                                    "Check your username and device password, or ask your"
+                                            + " supervisor for a new approval.";
+                        }
+                    } catch (Exception ignored) {
+                        // Credentials and session responses stay out of logs.
+                    }
+                    String token = session;
+                    String message = feedback;
+                    runOnUiThread(
+                            () -> {
+                                signingIn = false;
+                                refreshButton.setEnabled(true);
+                                if (isDestroyed() || !foreground) return;
+                                if (token.isEmpty()) {
+                                    status.setText(message);
+                                    return;
+                                }
+                                vault.save(token);
+                                password.setText("");
+                                ((android.view.inputmethod.InputMethodManager)
+                                                getSystemService(INPUT_METHOD_SERVICE))
+                                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                                renderAccess();
 
-                refresh(null);
-            });
-        });
+                                refresh(null);
+                            });
+                });
     }
 
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
-        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        loginPanel.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        refreshButton.setText(signedIn ? "Refresh trips" : "Sign in");
+        refreshButton.setText(
+                signedIn
+                        ? "Refresh trips"
+                        : getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in));
         shiftControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        boolean active = "ACTIVE".equals(confirmedShift) || "STALE".equals(confirmedShift);
+        startShift.setVisibility(active ? View.GONE : View.VISIBLE);
+        startShift.setText("PAUSED".equals(confirmedShift) ? "Resume shift" : "Start shift");
+        pauseShift.setVisibility(active ? View.VISIBLE : View.GONE);
+        endShift.setVisibility(
+                active || "PAUSED".equals(confirmedShift) ? View.VISIBLE : View.GONE);
         settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
         settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
         settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
@@ -285,7 +334,15 @@ public final class MainActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
-        content.addView(button);
+        WorkspaceStyle.button(
+                button,
+                WorkspaceStyle.RIDER,
+                label.equals("Sign in")
+                        || label.equals("Start shift")
+                        || label.equals("Accept trip")
+                        || label.equals("Show branch pickup code")
+                        || label.equals("Confirm delivered"));
+        WorkspaceStyle.add(content, button, 8);
         return button;
     }
 
@@ -367,8 +424,7 @@ public final class MainActivity extends Activity {
                                 if (isDestroyed()
                                         || !foreground
                                         || requestRevision != revision
-                                        || !token.equals(vault.read()))
-                                    return;
+                                        || !token.equals(vault.read())) return;
                                 if (acknowledged
                                         && requestedStopRevision == shiftStopRevision
                                         && pendingShiftStop != null
@@ -402,8 +458,9 @@ public final class MainActivity extends Activity {
                                                     + " before taking a job.");
                                 } else {
                                     if (!token.equals(vault.read())) vault.save(token);
-                                    renderAccess();
                                     String shift = workspace.optString("shift");
+                                    confirmedShift = shift;
+                                    renderAccess();
                                     onShift = "ACTIVE".equals(shift) || "STALE".equals(shift);
                                     if (System.currentTimeMillis() - lastPushSync > 60_000) {
                                         lastPushSync = System.currentTimeMillis();
@@ -673,18 +730,10 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < trips.length(); i++) {
             JSONObject trip = trips.optJSONObject(i);
             if (trip == null) continue;
-            var card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            int padding = Math.round(16 * getResources().getDisplayMetrics().density);
-            card.setPadding(padding, padding, padding, padding);
-            var background = new GradientDrawable();
-            background.setColor(Color.rgb(255, 249, 241));
-            background.setCornerRadius(padding);
-            card.setBackground(background);
-            tripCards.addView(card);
-            var title = new TextView(this);
-            title.setTextColor(Color.rgb(122, 22, 37));
-            title.setTextSize(20);
+            var card = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+            WorkspaceStyle.add(tripCards, card, 12);
+            var title = WorkspaceStyle.text(this, "", 23, WorkspaceStyle.RIDER, true);
+            if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
             var stops = trip.optJSONArray("stops");
             String state = trip.optString("state"), id = trip.optString("id");
             String heading =
@@ -742,12 +791,16 @@ public final class MainActivity extends Activity {
                 for (int j = 0; j < stops.length(); j++) {
                     JSONObject stop = stops.optJSONObject(j);
                     if (stop == null) continue;
-                    var row = new TextView(this);
-                    row.setTextSize(16);
-                    row.setPadding(0, padding / 2, 0, padding / 2);
                     boolean actionable =
                             "IN_PROGRESS".equals(state)
                                     && "OUT_FOR_DELIVERY".equals(stop.optString("state"));
+                    var stopPanel =
+                            WorkspaceStyle.surface(
+                                    this,
+                                    actionable && nextStop ? 0xffe7f3ef : WorkspaceStyle.PAPER,
+                                    14);
+                    WorkspaceStyle.add(card, stopPanel, 10);
+                    var row = WorkspaceStyle.text(this, "", 16, WorkspaceStyle.INK, false);
                     row.setText(
                             (actionable && nextStop ? "Next stop\n" : "")
                                     + stop.optInt("sequence")
@@ -757,14 +810,14 @@ public final class MainActivity extends Activity {
                                     + stop.optString("state").replace('_', ' ')
                                     + "\n"
                                     + stop.optString("address"));
-                    card.addView(row);
+                    WorkspaceStyle.add(stopPanel, row, 0);
                     if (actionable) {
                         nextStop = false;
                         String address = stop.optString("address", "");
                         if (!address.trim().isEmpty())
-                            action(card, "Get directions", () -> navigateTo(address));
+                            action(stopPanel, "Get directions", () -> navigateTo(address));
                         action(
-                                card,
+                                stopPanel,
                                 "Confirm delivered",
                                 () -> {
                                     var code = new EditText(this);

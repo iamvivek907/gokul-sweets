@@ -189,9 +189,99 @@ public class DeliveryTrips {
         }
     }
 
-    /** Computes outside database locks and commits only feasible still-current candidates. */
+    /** Branch offer mode and the shared scheduler prerequisite. */
+    public record OfferRollout(boolean automated, boolean schedulerEnabled) {}
+
+    @Value("${gokul.delivery.trips.auto-enabled:false}")
+    private boolean automatic;
+
+    /** Reads the branch rollout after verifying staff can view dispatch. */
+    public OfferRollout offerRollout(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "offerRollout(long)");
+        try {
+            authorize(branch, false);
+            return new OfferRollout(automatedAtBranch(branch), automatic);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerRollout(long)");
+        }
+    }
+
+    /**
+     * Records a branch supervisor's device and routing review or returns the branch to shadow.
+     * Serializes with offer commits and leaves existing reservations and trips intact.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public OfferRollout changeOfferRollout(long branch, boolean enabled, String reviewNote) {
+        long started =
+                MethodTiming.start(DeliveryTrips.class, "changeOfferRollout(long,boolean,String)");
+        try {
+            authorize(branch, true);
+            staff.requirePermission(PermissionName.BRANCH_MANAGE);
+            String note = reviewNote == null ? "" : reviewNote.strip();
+            if (note.isEmpty() || note.length() > 240)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Enter a review or rollback reason.");
+            jdbc.query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                    rs -> {},
+                    "dispatch-trip:" + branch);
+            jdbc.update(
+                    """
+INSERT INTO delivery_branch_offer_rollout(branch_id,automated,review_note,updated_by)
+VALUES (?,?,?,?)
+ON CONFLICT(branch_id) DO UPDATE SET automated=excluded.automated,review_note=excluded.review_note,
+    updated_by=excluded.updated_by,updated_at=clock_timestamp()
+""",
+                    branch,
+                    enabled,
+                    note,
+                    staff.getCurrentStaff().getId());
+            return new OfferRollout(enabled, automatic);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "changeOfferRollout(long,boolean,String)");
+        }
+    }
+
+    /** An unreviewed branch has no automation permission. Call under the branch lock for writes. */
+    private boolean automatedAtBranch(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "automatedAtBranch(long)");
+        try {
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS (SELECT 1 FROM delivery_branch_offer_rollout WHERE branch_id=? AND automated)
+""",
+                            Boolean.class,
+                            branch));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "automatedAtBranch(long)");
+        }
+    }
+
+    /** Scheduler entry point. Shadow branches never reserve or revise trips. */
+    public void offerAutomatically(long branch) {
+        long started = MethodTiming.start(DeliveryTrips.class, "offerAutomatically(long)");
+        try {
+            if (automatic && automatedAtBranch(branch)) offerBranch(branch, true);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerAutomatically(long)");
+        }
+    }
+
+    /** Manually computes and offers eligible trips without enabling the scheduler. */
     public List<UUID> offerBranch(long branch) {
         final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long)");
+        try {
+            return offerBranch(branch, false);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
+        }
+    }
+
+    /** Computes outside database locks, and rechecks automatic rollout at commit. */
+    private List<UUID> offerBranch(long branch, boolean scheduled) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "offerBranch(long,boolean)");
         try {
             requireEnabled();
             // A branch has one local cursor owner at a time. The DB advisory and row locks
@@ -199,7 +289,7 @@ public class DeliveryTrips {
             var lock = dispatchLocks[Math.floorMod(Long.hashCode(branch), dispatchLocks.length)];
             lock.lock();
             try {
-                var revisions = reviseBranch(branch);
+                var revisions = reviseBranch(branch, scheduled);
                 if (!revisions.isEmpty()) candidateOffsets.remove(branch);
                 int offset = candidateOffsets.getOrDefault(branch, 0);
                 var page = plan(branch, null, offset);
@@ -216,7 +306,8 @@ public class DeliveryTrips {
                                                 branch,
                                                 proposal.plan().trips(),
                                                 null,
-                                                page.positions()));
+                                                page.positions(),
+                                                scheduled));
                 // Successful reservations remove rows from this query. Restart from the earliest
                 // deadline rather than applying an offset to a shifted result set.
                 if (!offered.isEmpty()) candidateOffsets.remove(branch);
@@ -231,7 +322,7 @@ public class DeliveryTrips {
                 lock.unlock();
             }
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "offerBranch(long,boolean)");
         }
     }
 
@@ -527,8 +618,8 @@ AND (SELECT count(*) FROM delivery_trip_stops s WHERE s.trip_id=t.id AND s.activ
      * Considers expanding accepted, uncollected trips before assigning their compatible new orders
      * elsewhere.
      */
-    private List<UUID> reviseBranch(long branch) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "reviseBranch(long)");
+    private List<UUID> reviseBranch(long branch, boolean scheduled) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "reviseBranch(long,boolean)");
         try {
             var candidates =
                     jdbc.queryForList(
@@ -635,7 +726,12 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                                     // Reserve only the new stops. The original stays accepted until
                                     // consent.
                                     var offers =
-                                            reserve(branch, List.of(next), old, page.positions());
+                                            reserve(
+                                                    branch,
+                                                    List.of(next),
+                                                    old,
+                                                    page.positions(),
+                                                    scheduled);
                                     if (offers.isEmpty()) {
                                         status.setRollbackOnly();
                                         return List.<UUID>of();
@@ -652,7 +748,7 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
             }
             return List.copyOf(revisions);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "reviseBranch(long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "reviseBranch(long,boolean)");
         }
     }
 
@@ -661,11 +757,12 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
             long branch,
             List<TripOptimizer.Trip> plans,
             UUID original,
-            Map<Long, PickupPosition> positions) {
+            Map<Long, PickupPosition> positions,
+            boolean scheduled) {
         final long started =
                 MethodTiming.start(
                         DeliveryTrips.class,
-                        "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>)");
+                        "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
         try {
             List<UUID> offered = new ArrayList<>();
             // Serialize optimizers on the branch; order and rider locks protect manual and
@@ -674,6 +771,7 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                     "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
                     rs -> {},
                     "dispatch-trip:" + branch);
+            if (scheduled && !automatedAtBranch(branch)) return List.of();
             // Acquire all order locks before any rider locks across the entire plan.
             for (long id :
                     plans.stream()
@@ -803,7 +901,7 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
             MethodTiming.finish(
                     started,
                     DeliveryTrips.class,
-                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>)");
+                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
         }
     }
 

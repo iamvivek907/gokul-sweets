@@ -39,11 +39,14 @@ struct StaffQueueView: View {
     @State private var status = StaffQueueView.credentialPrompt
     @State private var request: Task<Void, Never>?
     @State private var signOutConfirmation = false
+    private let accent = Color(red: 0.47, green: 0.12, blue: 0.22)
 
     var body: some View {
         NavigationStack {
             if scenePhase == .active {
                 List {
+                    WorkspaceBanner(title: "Staff order desk", detail: "Review paid orders and verify rider pickups.",
+                                    icon: "takeoutbag.and.cup.and.straw.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Staff") {
                             TextField("Username", text: $username)
@@ -56,6 +59,7 @@ struct StaffQueueView: View {
                                 .onSubmit(signIn)
                             Button("Sign in", action: signIn)
                                 .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
                                 .disabled(request != nil)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
@@ -95,7 +99,7 @@ struct StaffQueueView: View {
                         Section("Branch \(queue.branchId)") {
                             ForEach(queue.orders) { order in
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(order.orderNumber).font(.title3.bold())
+                                    Text(order.orderNumber).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                                     Text(order.state == "PENDING" ? "Needs a reply" : order.state.capitalized)
                                         .font(.subheadline.weight(.semibold))
                                     if let deadline = order.responseDeadline {
@@ -161,8 +165,9 @@ struct StaffQueueView: View {
                         }
                     }
                 }
-                .navigationTitle("Paid order queue")
-                .tint(Color(red: 0.48, green: 0.09, blue: 0.15))
+                .navigationTitle("Gokul Staff")
+                .navigationBarTitleDisplayMode(.inline)
+                .tint(accent)
             } else {
                 Text("Staff queue").accessibilityAddTraits(.isHeader)
             }

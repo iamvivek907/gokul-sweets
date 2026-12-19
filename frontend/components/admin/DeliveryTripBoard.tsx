@@ -5,6 +5,7 @@ import {adminFetch} from "@/services/adminApi";
 
 type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
 type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; liveRoadForecast?: boolean; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
+type Rollout = {automated: boolean; schedulerEnabled: boolean};
 type Proposal = {roadBased: boolean; canOffer: boolean; deferred: number[]; attention: number[]; revisionPossible?: boolean; plan: {
     trips: {riderId: number; stops: {orderId: number; eta: number}[]; departure: number; returnAt: number; metres: number; cost: number; payout: number}[];
     unserved: number[]; candidates: number;
@@ -17,6 +18,8 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
     const [trips,setTrips]=useState<Trip[]|null>(null);
     const [proposal,setProposal]=useState<Proposal|null>(null);
     const [message,setMessage]=useState("");
+    const [rollout,setRollout]=useState<Rollout>();
+    const [reviewNote,setReviewNote]=useState("");
     const [busy,setBusy]=useState(false);
     const [rescueTrip,setRescueTrip]=useState<string|null>(null);
     const [tripSearch,setTripSearch]=useState("");
@@ -39,6 +42,12 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             }catch{if(!c.signal.aborted)setMessage("Trip updates are unavailable. Check the connection.");}
             finally{loading=false;}
         }
+        void adminFetch(endpoint+"/rollout",authorization,{signal:c.signal})
+            .then(async response => {
+                if (!response.ok) return;
+                const value = await response.json() as Rollout;
+                if (typeof value.automated === "boolean" && !c.signal.aborted) setRollout(value);
+            }).catch(() => {});
         void refresh();const timer=window.setInterval(()=>void refresh(),6000);
         return()=>{c.abort();window.clearInterval(timer);};
     },[endpoint,authorization]);
@@ -69,6 +78,33 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
         }catch(error){if(!c.signal.aborted)setMessage(error instanceof Error?error.message:"Could not update trips.");}
         finally{if(!c.signal.aborted)setBusy(false);}
     }
+    async function changeRollout(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const c = scope.current;
+        if (!c || c.signal.aborted || busy || !rollout || !reviewNote.trim()) return;
+        setBusy(true);
+        setMessage("");
+        try {
+            const response = await adminFetch(endpoint + "/rollout", authorization, {
+                method: "PUT",
+                signal: c.signal,
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({automated: !rollout.automated, reviewNote: reviewNote.trim()}),
+            });
+            if (!response.ok) throw new Error("Could not confirm the branch mode. Reload the board before retrying.");
+            const changed = await response.json() as Rollout;
+            if (!c.signal.aborted) {
+                setRollout(changed);
+                setReviewNote("");
+                setMessage(changed.automated ? "Branch approval recorded." : "Shadow mode restored.");
+            }
+        } catch (error) {
+            if (!c.signal.aborted) setMessage(error instanceof Error ? error.message : "Could not update dispatch mode.");
+        } finally {
+            if (!c.signal.aborted) setBusy(false);
+        }
+    }
+
     function confirmPickup(event:FormEvent<HTMLFormElement>,trip:Trip){
         event.preventDefault();
         const form=event.currentTarget;
@@ -103,6 +139,24 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             <div><h2 className="text-xl font-bold text-[#7a1625]">Delivery trips</h2><p className="text-sm text-stone-700">Group nearby orders by readiness, road distance and rider availability.</p></div>
             <button disabled={busy} onClick={()=>void action("preview")} className="min-h-12 rounded-xl bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">Optimize trips</button>
         </div>
+        {rollout && <div className="space-y-3 rounded-xl border bg-white p-4">
+            <h3 className="font-semibold">{rollout.automated && rollout.schedulerEnabled
+                ? "Automatic offers active" : "Shadow mode"}</h3>
+            <p className="text-sm text-stone-700">{rollout.automated && !rollout.schedulerEnabled
+                ? "This branch is approved. The scheduler switch is off."
+                : "Compare the recommendations with the trips and manual assignments on this board."}</p>
+            {canRescue && <form className="flex flex-wrap items-end gap-2" onSubmit={changeRollout}>
+                <label className="grow text-sm font-medium">{rollout.automated
+                    ? "Reason for returning to shadow" : "Device and route review evidence"}
+                    <input required maxLength={240} value={reviewNote} onChange={event => setReviewNote(event.target.value)}
+                        className="mt-1 block min-h-11 w-full rounded-lg border px-3" />
+                </label>
+                <button type="submit" disabled={busy || !reviewNote.trim()}
+                    className="min-h-11 rounded-lg border border-[#7a1625] px-3 font-semibold text-[#7a1625] disabled:opacity-50">
+                    {rollout.automated ? "Return to shadow" : "Approve automatic offers"}
+                </button>
+            </form>}
+        </div>}
         {message&&<p role="status" className="rounded-lg bg-white p-3 text-sm">{message}</p>}
         <label className="block text-sm font-semibold">Find a rider or order
             <input type="search" value={tripSearch} onChange={event=>{setTripSearch(event.target.value);setTripPage(0);}}

@@ -1,0 +1,34 @@
+# Sprint 7 DEV pilot readiness
+
+| Story | Change and evidence |
+| --- | --- |
+| GET-27 | Native Staff and Rider workspaces use a shared accessible shell with distinct Gokul palettes, sign-in guidance, Android launcher artwork, and readable order and trip cards. Existing queue pagination, secure device sign-in, pickup confirmation and customer delivery verification remain the source of truth. |
+| GET-35 | Delivery Dispatch shows read-only recommendations and a branch rollout control. The scheduler may create offers only after a supervisor records reviewed device and route evidence for that branch. |
+| GET-41 | Use the scenario matrix below for the sandbox payment, kitchen and real-phone dress rehearsal. Record evidence for every scenario before opening paid pilot capacity. |
+| GET-43 | The backend workflow runs a disposable database restore. Use the handoff and paused-service recovery steps below for DEV. |
+
+## Dispatch rehearsal
+
+1. Keep the branch in Shadow mode. In Delivery Dispatch select **Optimize trips**. Record branch, server time, suggested stops and rider IDs, route confidence, and the dispatcher’s eventual selection. Compare pickup ETA and returned orders with physical observations. Preview does not reserve trips or message riders.
+2. Include a declined or expired offer, stale GPS, slow routing, different preparation times, a revised trip, and a rider already delivering. Confirm the next preview recomputes eligibility from live data and an accepted trip stays visible until the rider accepts a revision.
+3. Record the build numbers, device receipt and road ETA observations in **Device and route review evidence** before selecting **Approve automatic offers**. The existing deployment-level scheduler setting must also be enabled for automated offers. Approval is per branch.
+4. Select **Return to shadow** and record the reason during a simulated outage. Verify no new scheduler offers or revisions, the existing trip remains assigned, and a dispatcher can still offer or assign manually. Check the second branch remains in its own mode.
+
+## Real-device and sandbox matrix
+
+| Scenario | Capture in GET-27 or GET-41 |
+| --- | --- |
+| Signed Staff and Rider apps | Exact merge SHA, Android or iOS build and OS, in-place install, distinct launcher icons, username/password device approval, sign-out and reconnect, and lock-screen alerts. Use synthetic accounts. |
+| Accessibility | TalkBack and VoiceOver, 200% text, English and Hindi, keyboard focus, offline and error messages, and no clipped actions. Capture web at 320, 390, 768 and 1280 CSS px. Review contrast and actual device screenshots. |
+| Busy queue | Load at least 100 synthetic orders into one DEV branch. Verify first-page deadline ordering, search for a late-page order, handled filter, pagination, and recovery after a device loses signal while accepting. |
+| Payment and kitchen | Test a successful sandbox payment, Staff accept and kitchen ticket, rejection, no-response escalation/refund and staff takeover. Record provider confirmation and printer receipts without customer data. |
+| Rider pickup and delivery | Record fresh/stale GPS, offer expiry/decline, wrong package and wrong code rejected, successful branch pickup with every stop checked, offline delivery update, and a customer code that confirms exactly one stop. Verify manual dispatch and supervisor handover during the incident. |
+
+Record each result with timestamp and time zone, branch, operator role, network conditions, expected outcome, observed outcome and follow-up owner. Code and CI checks do not provide provider or physical-phone delivery evidence.
+
+## Restore and handoff
+
+- CI runs [the restore script](../backend/scripts/drill-test-database-restore.sh) against its disposable PostgreSQL container after tests. It creates a separate database, restores a logical archive, checks migration history and operational row counts, and removes the temporary database and archive.
+- For a DEV recovery rehearsal use a new isolated restore database, a redacted snapshot and a disposable service. Keep provider sends and automatic offers disabled on the recovered service. Start the backend, confirm migrations and readiness, then reconnect the supported mobile builds and verify sessions, active trips, queue contents and payment recovery against the DEV evidence. Record elapsed time and oldest missing data, if any.
+- Rehearse pausing and restoring service on the disposable instance. Confirm the old app can read the compatible backend after restart, a fresh app can sign in, and ambiguous actions recover from the authoritative state. During an incident the branch supervisor handles manual assignment and custody, the DEV release operator owns rollback and schema compatibility, and support owns customer communication.
+- Record the tested frontend, backend and APK/TestFlight revisions, effective rollout controls, remaining gaps and incident contacts. Use references and timestamps in diagnostics. Keep passwords, customer contact data, tokens and verification codes out of evidence and screenshots.

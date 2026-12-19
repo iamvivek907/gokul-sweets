@@ -23,6 +23,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 
 import in.gokulsweets.mobile.core.DeviceCredential;
 import in.gokulsweets.mobile.core.PrivateApi;
+import in.gokulsweets.mobile.core.WorkspaceStyle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -54,6 +55,7 @@ public final class MainActivity extends Activity {
             "Enter the username and device password shown when this phone was approved.";
     // A new read must be able to start while a cancelled connection unwinds.
     private final ExecutorService worker = Executors.newCachedThreadPool();
+    private LinearLayout loginPanel;
     private EditText username;
     private EditText password;
     private boolean signingIn;
@@ -71,7 +73,7 @@ public final class MainActivity extends Activity {
     private int queuePage;
     private final java.util.Map<Integer, String> queueCursors = new java.util.HashMap<>();
     private String activeSearch = "";
-        private LinearLayout settings;
+    private LinearLayout settings;
     private Button settingsButton;
     private Button installLink;
     private boolean settingsOpen;
@@ -88,8 +90,7 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (!foreground) return;
-                    if (!deciding && activeRequest == null && !vault.read().isEmpty())
-                        loadQueue();
+                    if (!deciding && activeRequest == null && !vault.read().isEmpty()) loadQueue();
                     timer.postDelayed(this, 12_000);
                 }
             };
@@ -120,39 +121,68 @@ public final class MainActivity extends Activity {
                     return insets;
                 });
 
-        TextView title = new TextView(this);
-        title.setText("Paid order queue");
-        title.setTextSize(26);
-        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        content.addView(title);
-
+        content.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setFillViewport(true);
+        WorkspaceStyle.add(
+                content,
+                WorkspaceStyle.banner(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_staff_title),
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_staff_description),
+                        WorkspaceStyle.STAFF),
+                0);
+        loginPanel = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 20);
+        WorkspaceStyle.add(content, loginPanel, 16);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in),
+                        22,
+                        WorkspaceStyle.INK,
+                        true),
+                0);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in_help),
+                        15,
+                        WorkspaceStyle.MUTED,
+                        false),
+                4);
         username = new EditText(this);
-        username.setHint("Username");
+        username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         username.setSingleLine(true);
-        content.addView(username);
+        WorkspaceStyle.field(username, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(loginPanel, username, 12);
         password = new EditText(this);
-        password.setHint("Device password");
+        password.setHint(in.gokulsweets.mobile.core.R.string.workspace_device_password);
         password.setSingleLine(true);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false);
         password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        content.addView(password);
-
+        WorkspaceStyle.field(password, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(loginPanel, password, 8);
 
         refresh = new Button(this);
-        refresh.setOnClickListener(view -> {
-            if (vault.read().isEmpty()) signIn();
-            else openQueuePage(0, activeSearch);
-        });
-        content.addView(refresh);
+        refresh.setOnClickListener(
+                view -> {
+                    if (vault.read().isEmpty()) signIn();
+                    else openQueuePage(0, activeSearch);
+                });
+        WorkspaceStyle.button(refresh, WorkspaceStyle.STAFF, true);
+        WorkspaceStyle.add(content, refresh, 12);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText(CREDENTIAL_PROMPT);
-        content.addView(status);
-        queueControls = new LinearLayout(this);
-        queueControls.setOrientation(LinearLayout.VERTICAL);
-        content.addView(queueControls);
+        status.setTextColor(WorkspaceStyle.MUTED);
+        status.setTextSize(15);
+        WorkspaceStyle.add(content, status, 12);
+        queueControls = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, queueControls, 12);
         orderSearch = new EditText(this);
         orderSearch.setHint("Find order number");
         orderSearch.setSingleLine(true);
@@ -166,13 +196,21 @@ public final class MainActivity extends Activity {
                     openQueuePage(0, orderSearch.getText().toString());
                     return true;
                 });
-        queueViewToggle = action(queueControls, "View handled orders", () -> {
-            if (deciding || vault.read().isEmpty()) return;
-            showHandled = !showHandled;
-            queueViewToggle.setText(showHandled ? "View orders needing a reply" : "View handled orders");
-            openQueuePage(0, activeSearch);
-        });
-        queueControls.addView(orderSearch);
+        WorkspaceStyle.field(orderSearch, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(queueControls, orderSearch, 0);
+        queueViewToggle =
+                action(
+                        queueControls,
+                        "View handled orders",
+                        () -> {
+                            if (deciding || vault.read().isEmpty()) return;
+                            showHandled = !showHandled;
+                            queueViewToggle.setText(
+                                    showHandled
+                                            ? "View orders needing a reply"
+                                            : "View handled orders");
+                            openQueuePage(0, activeSearch);
+                        });
         action(
                 queueControls,
                 "Search orders",
@@ -209,10 +247,10 @@ public final class MainActivity extends Activity {
                     settingsOpen = !settingsOpen;
                     renderAccess();
                 });
-        content.addView(settingsButton);
-        settings = new LinearLayout(this);
-        settings.setOrientation(LinearLayout.VERTICAL);
-        content.addView(settings);
+        WorkspaceStyle.button(settingsButton, WorkspaceStyle.STAFF, false);
+        WorkspaceStyle.add(content, settingsButton, 14);
+        settings = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, settings, 8);
         action(
                 settings,
                 "Enable staff alerts",
@@ -244,8 +282,6 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
 
-
-
         scroll.addView(content);
         setContentView(scroll);
         renderAccess();
@@ -269,48 +305,55 @@ public final class MainActivity extends Activity {
         signingIn = true;
         refresh.setEnabled(false);
         status.setText("Signing in…");
-        worker.execute(() -> {
-            String session = "";
-            String feedback = "Could not sign in. Check your connection and retry.";
-            try {
-                session = PrivateApi.signIn("staff", name, secret, vault.installationId());
-            } catch (PrivateApi.Rejected rejected) {
-                if (rejected.status == 401) {
-                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
-                }
-            } catch (Exception ignored) {
-                // Credentials and session responses stay out of logs.
-            }
-            String token = session;
-            String message = feedback;
-            runOnUiThread(() -> {
-                signingIn = false;
-                refresh.setEnabled(true);
-                if (isDestroyed() || !foreground) return;
-                if (token.isEmpty()) {
-                    status.setText(message);
-                    return;
-                }
-                vault.save(token);
-                password.setText("");
-                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
-                renderAccess();
-                registerPush(false);
-                loadQueue();
-            });
-        });
+        worker.execute(
+                () -> {
+                    String session = "";
+                    String feedback = "Could not sign in. Check your connection and retry.";
+                    try {
+                        session = PrivateApi.signIn("staff", name, secret, vault.installationId());
+                    } catch (PrivateApi.Rejected rejected) {
+                        if (rejected.status == 401) {
+                            feedback =
+                                    "Check your username and device password, or ask your"
+                                        + " supervisor for a new approval.";
+                        }
+                    } catch (Exception ignored) {
+                        // Credentials and session responses stay out of logs.
+                    }
+                    String token = session;
+                    String message = feedback;
+                    runOnUiThread(
+                            () -> {
+                                signingIn = false;
+                                refresh.setEnabled(true);
+                                if (isDestroyed() || !foreground) return;
+                                if (token.isEmpty()) {
+                                    status.setText(message);
+                                    return;
+                                }
+                                vault.save(token);
+                                password.setText("");
+                                ((android.view.inputmethod.InputMethodManager)
+                                                getSystemService(INPUT_METHOD_SERVICE))
+                                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                                renderAccess();
+                                registerPush(false);
+                                loadQueue();
+                            });
+                });
     }
 
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
-        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        loginPanel.setVisibility(signedIn ? View.GONE : View.VISIBLE);
         queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
         queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
         if (!signedIn) pageControls.setVisibility(View.GONE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        refresh.setText(signedIn ? "Refresh queue" : "Sign in");
+        refresh.setText(
+                signedIn
+                        ? "Refresh queue"
+                        : getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in));
         settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
         settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
         settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
@@ -353,7 +396,13 @@ public final class MainActivity extends Activity {
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
                                 result =
-                                        fetchQueue(token, requestedPage, search, revision, scope, request);
+                                        fetchQueue(
+                                                token,
+                                                requestedPage,
+                                                search,
+                                                revision,
+                                                scope,
+                                                request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -417,7 +466,12 @@ public final class MainActivity extends Activity {
     }
 
     private JSONObject fetchQueue(
-            String token, int page, String search, String revision, String scope, QueueRequest request)
+            String token,
+            int page,
+            String search,
+            String revision,
+            String scope,
+            QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
@@ -427,7 +481,9 @@ public final class MainActivity extends Activity {
                                 + "&query="
                                 + Uri.encode(search)
                                 + "&revision="
-                                + Uri.encode(revision) + "&scope=" + scope);
+                                + Uri.encode(revision)
+                                + "&scope="
+                                + scope);
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -472,7 +528,9 @@ public final class MainActivity extends Activity {
             status.setText(
                     items.length() == 0
                             ? (activeSearch.isEmpty()
-                                    ? (showHandled ? "No handled orders." : "No orders need a reply.")
+                                    ? (showHandled
+                                            ? "No handled orders."
+                                            : "No orders need a reply.")
                                     : "No orders match that number.")
                             : "Branch " + branch + " · " + total + " orders");
             if (queue.optBoolean("restarted"))
@@ -490,20 +548,8 @@ public final class MainActivity extends Activity {
                         OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
                 String handler =
                         item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
-                var card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                int padding = Math.round(14 * getResources().getDisplayMetrics().density);
-                card.setPadding(padding, padding, padding, padding);
-                LinearLayout.LayoutParams position =
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT);
-                position.setMargins(0, padding, 0, 0);
-                var background = new android.graphics.drawable.GradientDrawable();
-                background.setColor(0xfffff8ef);
-                background.setCornerRadius(padding);
-                card.setBackground(background);
-                rows.addView(card, position);
+                var card = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+                WorkspaceStyle.add(rows, card, 12);
                 TextView heading = new TextView(this);
                 heading.setText(order);
                 heading.setTextColor(0xff2a191f);
@@ -614,7 +660,8 @@ public final class MainActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
-        parent.addView(button);
+        WorkspaceStyle.button(button, WorkspaceStyle.STAFF, label.equals("Accept order"));
+        WorkspaceStyle.add(parent, button, 8);
         return button;
     }
 
@@ -702,9 +749,7 @@ public final class MainActivity extends Activity {
                     runOnUiThread(
                             () -> {
                                 deciding = false;
-                                if (isDestroyed()
-                                        || !foreground
-                                        || !token.equals(vault.read()))
+                                if (isDestroyed() || !foreground || !token.equals(vault.read()))
                                     return;
                                 if (sessionExpired) {
                                     expireSession();

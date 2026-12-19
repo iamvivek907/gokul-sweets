@@ -64,6 +64,46 @@ public class DeliveryTripController {
         }
     }
 
+    /** A supervisor records the review evidence for the desired branch mode. */
+    public record RolloutChange(Boolean automated, String reviewNote) {}
+
+    /** Returns one authorized branch's scheduler mode without changing trips. */
+    @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/rollout")
+    public ResponseEntity<DeliveryTrips.OfferRollout> offerRollout(@PathVariable long branchId) {
+        long started = MethodTiming.start(DeliveryTripController.class, "offerRollout(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(trips.offerRollout(branchId));
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "offerRollout(long)");
+        }
+    }
+
+    /** Activates automation for a reviewed branch or switches it back to shadow. */
+    @PutMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/rollout")
+    public ResponseEntity<DeliveryTrips.OfferRollout> changeOfferRollout(
+            @PathVariable long branchId, @RequestBody RolloutChange change) {
+        long started =
+                MethodTiming.start(
+                        DeliveryTripController.class, "changeOfferRollout(long,RolloutChange)");
+        try {
+            if (change.automated() == null)
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(
+                            trips.changeOfferRollout(
+                                    branchId, change.automated(), change.reviewNote()));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTripController.class,
+                    "changeOfferRollout(long,RolloutChange)");
+        }
+    }
+
     /** Reads the active trip board. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips")
     public ResponseEntity<List<DeliveryTrips.TripView>> board(@PathVariable long branchId) {

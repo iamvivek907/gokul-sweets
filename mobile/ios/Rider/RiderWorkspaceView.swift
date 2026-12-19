@@ -75,7 +75,7 @@ struct RiderWorkspaceView: View {
         }
     }
     @State private var branchPickupCode: BranchPickupCode?
-    private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
+    private let accent = Color(red: 0.08, green: 0.34, blue: 0.29)
 
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
@@ -99,6 +99,8 @@ struct RiderWorkspaceView: View {
         NavigationStack {
             if phase == .active {
                 List {
+                    WorkspaceBanner(title: "Rider workspace", detail: "Start your shift, collect orders and confirm deliveries.",
+                                    icon: "shippingbox.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Rider") {
                             TextField("Username", text: $username)
@@ -111,6 +113,7 @@ struct RiderWorkspaceView: View {
                                 .onSubmit { Task { await signIn() } }
                             Button("Sign in") { Task { await signIn() } }
                                 .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
                                 .disabled(busy)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
@@ -157,12 +160,12 @@ struct RiderWorkspaceView: View {
                                 ForEach(trip.stops) { stop in
                                     HStack(alignment: .top, spacing: 12) {
                                         Text("\(stop.sequence)").font(.headline).foregroundStyle(.white)
-                                            .frame(width: 32,height: 32).background(accent).clipShape(Circle())
+                                            .padding(8).background(accent, in: Capsule()).accessibilityHidden(true)
                                         VStack(alignment: .leading,spacing: 5) {
                                             if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
                                                 Text("Next stop").font(.headline).foregroundStyle(accent)
                                             }
-                                            Text(stop.orderNumber).font(.headline)
+                                            Text(stop.orderNumber).font(.headline).accessibilityAddTraits(.isHeader)
                                             Text(stop.address).foregroundStyle(.secondary)
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
                                             if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
@@ -198,9 +201,16 @@ struct RiderWorkspaceView: View {
                                  ? "Location stopped on this phone. The shift change will sync when connected."
                                  : position.health(workspace.locationStatus, onDuty: activeShift))
                                 .foregroundStyle(.secondary)
-                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
-                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
-                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
+                            if activeShift {
+                                Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
+                            } else {
+                                Button(workspace.shift == "PAUSED" ? "Resume shift" : "Start shift") {
+                                    Task { await refresh("ACTIVE") }
+                                }.buttonStyle(.borderedProminent).disabled(busy)
+                            }
+                            if activeShift || workspace.shift == "PAUSED" {
+                                Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
+                            }
                         }
                         Section("My deliveries") {
                             if workspace.jobs.isEmpty { Text("No active assignments.") }
@@ -220,7 +230,8 @@ struct RiderWorkspaceView: View {
                         }
                     }
                 }
-                .navigationTitle("Rider workspace")
+                .navigationTitle("Gokul Rider")
+                .navigationBarTitleDisplayMode(.inline)
                 .tint(accent)
             } else {
                 Text("Gokul Rider").accessibilityAddTraits(.isHeader)
