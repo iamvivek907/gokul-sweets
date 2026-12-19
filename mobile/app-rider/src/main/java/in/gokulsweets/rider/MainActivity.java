@@ -433,6 +433,7 @@ public final class MainActivity extends Activity {
                                 if (invalid) {
                                     rememberShiftStop(null);
                                     vault.clear();
+                                    confirmedShift = "";
                                     ++sessionGeneration;
                                     markTripUpdatePending(false);
                                     tripRecovery.setText("");
@@ -1001,6 +1002,7 @@ public final class MainActivity extends Activity {
         rememberShiftStop(null);
         markTripUpdatePending(false);
         vault.clear();
+        confirmedShift = "";
         settingsOpen = false;
         renderAccess();
         lastPushSync = 0;
@@ -1011,7 +1013,7 @@ public final class MainActivity extends Activity {
         onShift = false;
         password.setText("");
         jobs.setText("");
-        tripCards.removeAllViews();
+        clearTrips();
         stopLocation();
         status.setText(
                 "Signed out. If you were offline, ask your supervisor to revoke the device.");

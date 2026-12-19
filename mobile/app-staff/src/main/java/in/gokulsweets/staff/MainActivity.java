@@ -71,6 +71,7 @@ public final class MainActivity extends Activity {
     private Button nextPage;
     private TextView pageSummary;
     private int queuePage;
+    private String renderedQueue;
     private final java.util.Map<Integer, String> queueCursors = new java.util.HashMap<>();
     private String activeSearch = "";
     private LinearLayout settings;
@@ -315,7 +316,7 @@ public final class MainActivity extends Activity {
                         if (rejected.status == 401) {
                             feedback =
                                     "Check your username and device password, or ask your"
-                                        + " supervisor for a new approval.";
+                                            + " supervisor for a new approval.";
                         }
                     } catch (Exception ignored) {
                         // Credentials and session responses stay out of logs.
@@ -366,7 +367,7 @@ public final class MainActivity extends Activity {
         if (queuePage == 0) queueCursors.clear();
         activeSearch = search.trim();
         queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
-        rows.removeAllViews();
+        clearQueueRows();
         pageControls.setVisibility(View.GONE);
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(orderSearch.getWindowToken(), 0);
@@ -445,7 +446,7 @@ public final class MainActivity extends Activity {
                                         activeRequest = null;
                                         refresh.setEnabled(true);
                                         if (queue == null) {
-                                            rows.removeAllViews();
+                                            clearQueueRows();
                                             if (SESSION_EXPIRED.equals(message)) expireSession();
                                             status.setText(message);
                                             return;
@@ -456,11 +457,19 @@ public final class MainActivity extends Activity {
                                             renderAccess();
                                             registerPush(false);
                                         }
-                                        showQueue(queue);
-                                        showPickupTrips(pickupTrips);
-                                        if (updateAvailable)
-                                            status.append(
-                                                    "\nA newer Gokul Staff build is available.");
+                                        String snapshot =
+                                                queue + "\n" + pickupTrips + "\n" + updateAvailable;
+                                        if (!snapshot.equals(renderedQueue)) {
+                                            if (showQueue(queue)) {
+                                                showPickupTrips(pickupTrips);
+                                                if (updateAvailable)
+                                                    status.append(
+                                                            "\n"
+                                                                + "A newer Gokul Staff build is"
+                                                                + " available.");
+                                                renderedQueue = snapshot;
+                                            }
+                                        }
                                     });
                         }));
     }
@@ -515,8 +524,13 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showQueue(JSONObject queue) {
+    private void clearQueueRows() {
         rows.removeAllViews();
+        renderedQueue = null;
+    }
+
+    private boolean showQueue(JSONObject queue) {
+        clearQueueRows();
         try {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
@@ -582,9 +596,11 @@ public final class MainActivity extends Activity {
                     attempts.remove(order);
                 }
             }
+            return true;
         } catch (JSONException | java.time.DateTimeException invalid) {
-            rows.removeAllViews();
+            clearQueueRows();
             status.setText("The queue response was incomplete. Refresh to try again.");
+            return false;
         }
     }
 
@@ -627,7 +643,7 @@ public final class MainActivity extends Activity {
     private void resetQueue() {
         cancelRequest();
         refresh.setEnabled(true);
-        rows.removeAllViews();
+        clearQueueRows();
         pageControls.setVisibility(View.GONE);
         status.setText(CREDENTIAL_PROMPT);
     }
@@ -692,6 +708,7 @@ public final class MainActivity extends Activity {
                         order,
                         ignored ->
                                 new DecisionAttempt(action, reason, UUID.randomUUID().toString()));
+        renderedQueue = null;
         deciding = true;
         cancelRequest();
         refresh.setEnabled(false);
@@ -762,7 +779,7 @@ public final class MainActivity extends Activity {
                                 else {
                                     status.setText(feedback);
                                     if (!rejected) {
-                                        rows.removeAllViews();
+                                        clearQueueRows();
                                         action(
                                                 rows,
                                                 "Check or retry " + order,
