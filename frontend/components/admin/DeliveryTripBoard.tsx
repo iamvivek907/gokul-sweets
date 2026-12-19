@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useRef, useState, type FormEvent} from "react";
+import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
@@ -19,6 +19,10 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
     const [proposal,setProposal]=useState<Proposal|null>(null);
     const [message,setMessage]=useState("");
     const [rollout,setRollout]=useState<Rollout>();
+    const [rolloutUnavailable,setRolloutUnavailable]=useState(false);
+    const rolloutSnapshot=useRef<Rollout | undefined>(undefined);
+    const rolloutRead=useRef(0);
+    const rolloutWrite=useRef(false);
     const [reviewNote,setReviewNote]=useState("");
     const [busy,setBusy]=useState(false);
     const [rescueTrip,setRescueTrip]=useState<string|null>(null);
@@ -27,12 +31,34 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
     const scope=useRef<AbortController|null>(null);
     const endpoint=path+"/trips";
 
+    const applyRollout=useCallback((value: Rollout) => {
+        if (rolloutSnapshot.current?.automated !== value.automated) setReviewNote("");
+        rolloutSnapshot.current=value;
+        setRollout(value);
+        setRolloutUnavailable(false);
+    }, []);
+
+    const refreshRollout=useCallback(async (signal: AbortSignal) => {
+        if (rolloutWrite.current || signal.aborted) return;
+        const read=++rolloutRead.current;
+        try {
+            const response=await adminFetch(endpoint+"/rollout",authorization,{signal});
+            if (!response.ok) throw new Error();
+            const value=await response.json() as Rollout;
+            if (typeof value.automated !== "boolean" || typeof value.schedulerEnabled !== "boolean") throw new Error();
+            if (!signal.aborted && rolloutRead.current===read) applyRollout(value);
+        } catch {
+            if (!signal.aborted && rolloutRead.current===read) setRolloutUnavailable(true);
+        }
+    }, [applyRollout, authorization, endpoint]);
+
     useEffect(()=>{
         const c=new AbortController();scope.current=c;
         let loading=false;
         async function refresh(){
             if(loading||document.visibilityState!=="visible")return;
             loading=true;
+            void refreshRollout(c.signal);
             try{
                 const response=await adminFetch(endpoint,authorization,{signal:c.signal});
                 if(response.status===404)return;
@@ -42,15 +68,11 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             }catch{if(!c.signal.aborted)setMessage("Trip updates are unavailable. Check the connection.");}
             finally{loading=false;}
         }
-        void adminFetch(endpoint+"/rollout",authorization,{signal:c.signal})
-            .then(async response => {
-                if (!response.ok) return;
-                const value = await response.json() as Rollout;
-                if (typeof value.automated === "boolean" && !c.signal.aborted) setRollout(value);
-            }).catch(() => {});
         void refresh();const timer=window.setInterval(()=>void refresh(),6000);
-        return()=>{c.abort();window.clearInterval(timer);};
-    },[endpoint,authorization]);
+        const onVisibility=()=>{if(document.visibilityState==="visible")void refresh();};
+        document.addEventListener("visibilitychange",onVisibility);
+        return()=>{c.abort();window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisibility);};
+    },[endpoint,authorization,refreshRollout]);
 
     async function action(kind:"preview"|"offer"|"dispatch"|"cancel",id?:string,manifest?:{code:string;orderNumbers:string[]}){
         const c=scope.current;if(!c||c.signal.aborted||busy)return;
@@ -81,7 +103,9 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
     async function changeRollout(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const c = scope.current;
-        if (!c || c.signal.aborted || busy || !rollout || !reviewNote.trim()) return;
+        if (!c || c.signal.aborted || busy || rolloutWrite.current || !rollout || rolloutUnavailable || !reviewNote.trim()) return;
+        rolloutWrite.current=true;
+        ++rolloutRead.current;
         setBusy(true);
         setMessage("");
         try {
@@ -89,19 +113,27 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
                 method: "PUT",
                 signal: c.signal,
                 headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({automated: !rollout.automated, reviewNote: reviewNote.trim()}),
+                body: JSON.stringify({automated: !rollout.automated, reviewNote: reviewNote.trim(), expectedAutomated: rollout.automated}),
             });
-            if (!response.ok) throw new Error("Could not confirm the branch mode. Reload the board before retrying.");
+            if (response.status===409) throw new Error("Another supervisor changed the branch mode. Review the refreshed mode before retrying.");
+            if (!response.ok) throw new Error("Could not confirm the branch mode. Check the current mode before retrying.");
             const changed = await response.json() as Rollout;
             if (!c.signal.aborted) {
-                setRollout(changed);
+                applyRollout(changed);
                 setReviewNote("");
                 setMessage(changed.automated ? "Branch approval recorded." : "Shadow mode restored.");
             }
         } catch (error) {
-            if (!c.signal.aborted) setMessage(error instanceof Error ? error.message : "Could not update dispatch mode.");
+            if (!c.signal.aborted) {
+                setRolloutUnavailable(true);
+                setMessage(error instanceof Error ? error.message : "Could not update dispatch mode.");
+            }
         } finally {
-            if (!c.signal.aborted) setBusy(false);
+            rolloutWrite.current=false;
+            if (!c.signal.aborted) {
+                setBusy(false);
+                void refreshRollout(c.signal);
+            }
         }
     }
 
@@ -145,13 +177,14 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             <p className="text-sm text-stone-700">{rollout.automated && !rollout.schedulerEnabled
                 ? "This branch is approved. The scheduler switch is off."
                 : "Compare the recommendations with the trips and manual assignments on this board."}</p>
+            {rolloutUnavailable && <p role="status">Current branch mode could not be verified. Reconnect to refresh.</p>}
             {canRescue && <form className="flex flex-wrap items-end gap-2" onSubmit={changeRollout}>
                 <label className="grow text-sm font-medium">{rollout.automated
                     ? "Reason for returning to shadow" : "Device and route review evidence"}
                     <input required maxLength={240} value={reviewNote} onChange={event => setReviewNote(event.target.value)}
                         className="mt-1 block min-h-11 w-full rounded-lg border px-3" />
                 </label>
-                <button type="submit" disabled={busy || !reviewNote.trim()}
+                <button type="submit" disabled={busy || rolloutUnavailable || !reviewNote.trim()}
                     className="min-h-11 rounded-lg border border-[#7a1625] px-3 font-semibold text-[#7a1625] disabled:opacity-50">
                     {rollout.automated ? "Return to shadow" : "Approve automatic offers"}
                 </button>

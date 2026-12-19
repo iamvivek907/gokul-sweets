@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -91,12 +92,17 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
 
         assertThat(
                         service.changeOfferRollout(
-                                        branch, true, "Reviewed test device and route ETA")
+                                        branch, true, "Reviewed test device and route ETA", false)
                                 .automated())
                 .isTrue();
         verify(auth).requirePermission(PermissionName.BRANCH_MANAGE);
 
-        assertThat(service.changeOfferRollout(branch, false, "Simulated GPS outage").automated())
+        assertThatThrownBy(() -> service.changeOfferRollout(branch, true, "Stale approval", false))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("Branch mode changed");
+        assertThat(
+                        service.changeOfferRollout(branch, false, "Simulated GPS outage", true)
+                                .automated())
                 .isFalse();
         service.offerAutomatically(branch);
         assertThat(

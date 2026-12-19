@@ -220,12 +220,15 @@ public class DeliveryTrips {
 
     /**
      * Records a branch supervisor's device and routing review or returns the branch to shadow.
-     * Serializes with offer commits and leaves existing reservations and trips intact.
+     * Under the same lock used for committing offers, refuses a reviewed mode that another
+     * supervisor has changed. Existing reservations and trips remain intact.
      */
     @org.springframework.transaction.annotation.Transactional
-    public OfferRollout changeOfferRollout(long branch, boolean enabled, String reviewNote) {
+    public OfferRollout changeOfferRollout(
+            long branch, boolean enabled, String reviewNote, Boolean expectedAutomated) {
         long started =
-                MethodTiming.start(DeliveryTrips.class, "changeOfferRollout(long,boolean,String)");
+                MethodTiming.start(
+                        DeliveryTrips.class, "changeOfferRollout(long,boolean,String,Boolean)");
         try {
             authorize(branch, true);
             staff.requirePermission(PermissionName.BRANCH_MANAGE);
@@ -237,6 +240,9 @@ public class DeliveryTrips {
                     "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
                     rs -> {},
                     "dispatch-trip:" + branch);
+            if (expectedAutomated != null && expectedAutomated != automatedAtBranch(branch))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Branch mode changed. Review the current mode.");
             jdbc.update(
                     """
 INSERT INTO delivery_branch_offer_rollout(branch_id,automated,review_note,updated_by)
@@ -251,7 +257,9 @@ ON CONFLICT(branch_id) DO UPDATE SET automated=excluded.automated,review_note=ex
             return new OfferRollout(enabled, automatic);
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTrips.class, "changeOfferRollout(long,boolean,String)");
+                    started,
+                    DeliveryTrips.class,
+                    "changeOfferRollout(long,boolean,String,Boolean)");
         }
     }
 

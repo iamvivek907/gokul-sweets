@@ -65,7 +65,7 @@ public class DeliveryTripController {
     }
 
     /** A supervisor records the review evidence for the desired branch mode. */
-    public record RolloutChange(Boolean automated, String reviewNote) {}
+    public record RolloutChange(Boolean automated, String reviewNote, Boolean expectedAutomated) {}
 
     /** Returns one authorized branch's scheduler mode without changing trips. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/rollout")
@@ -95,7 +95,10 @@ public class DeliveryTripController {
                     .cacheControl(CacheControl.noStore())
                     .body(
                             trips.changeOfferRollout(
-                                    branchId, change.automated(), change.reviewNote()));
+                                    branchId,
+                                    change.automated(),
+                                    change.reviewNote(),
+                                    change.expectedAutomated()));
         } finally {
             MethodTiming.finish(
                     started,
