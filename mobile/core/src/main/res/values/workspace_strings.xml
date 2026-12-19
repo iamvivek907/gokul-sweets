@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_brand">Gokul Sweets</string>
+    <string name="workspace_staff_title">Staff order desk</string>
+    <string name="workspace_staff_description">Review paid orders and verify rider pickups.</string>
+    <string name="workspace_rider_title">Rider workspace</string>
+    <string name="workspace_rider_description">Start your shift, collect orders and confirm deliveries.</string>
+    <string name="workspace_sign_in">Sign in</string>
+    <string name="workspace_sign_in_help">Use the details from your branch supervisor.</string>
+    <string name="workspace_username">Username</string>
+    <string name="workspace_device_password">Device password</string>
+</resources>

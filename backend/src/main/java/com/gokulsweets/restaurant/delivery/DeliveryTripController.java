@@ -64,6 +64,46 @@ public class DeliveryTripController {
         }
     }
 
+    /** A supervisor records the review evidence for the desired branch mode. */
+    public record RolloutChange(Boolean automated, String reviewNote) {}
+
+    /** Returns one authorized branch's scheduler mode without changing trips. */
+    @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/rollout")
+    public ResponseEntity<DeliveryTrips.OfferRollout> offerRollout(@PathVariable long branchId) {
+        long started = MethodTiming.start(DeliveryTripController.class, "offerRollout(long)");
+        try {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(trips.offerRollout(branchId));
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "offerRollout(long)");
+        }
+    }
+
+    /** Activates automation for a reviewed branch or switches it back to shadow. */
+    @PutMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/rollout")
+    public ResponseEntity<DeliveryTrips.OfferRollout> changeOfferRollout(
+            @PathVariable long branchId, @RequestBody RolloutChange change) {
+        long started =
+                MethodTiming.start(
+                        DeliveryTripController.class, "changeOfferRollout(long,RolloutChange)");
+        try {
+            if (change.automated() == null)
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(
+                            trips.changeOfferRollout(
+                                    branchId, change.automated(), change.reviewNote()));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTripController.class,
+                    "changeOfferRollout(long,RolloutChange)");
+        }
+    }
+
     /** Reads the active trip board. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips")
     public ResponseEntity<List<DeliveryTrips.TripView>> board(@PathVariable long branchId) {
@@ -111,6 +151,40 @@ public class DeliveryTripController {
                     started,
                     DeliveryTripController.class,
                     "dispatch(long,UUID,DeliveryTrips.PickupManifest)");
+        }
+    }
+
+    /**
+     * Verifies branch staff, the full package manifest and the rider's code before handing over.
+     */
+    @PostMapping("/api/mobile/v1/staff/trips/{tripId}/dispatch")
+    @Transactional(
+            noRollbackFor =
+                    com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public ResponseEntity<Void> staffDispatch(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable UUID tripId,
+            @RequestBody DeliveryTrips.PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTripController.class,
+                        "staffDispatch(String,UUID,DeliveryTrips.PickupManifest)");
+        try {
+            var actor =
+                    staffDevices.verify(
+                            bearer,
+                            com.gokulsweets.restaurant.staff.PermissionName
+                                    .ORDER_DISPATCH_DELIVERY);
+            var stops = trips.lockVerifiedDispatch(actor.branchId(), tripId, manifest);
+            for (var stop : stops) {
+                workflow.transitionDeviceGroupedDispatch(stop.orderId(), actor.branchId(), tripId);
+            }
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTripController.class,
+                    "staffDispatch(String,UUID,DeliveryTrips.PickupManifest)");
         }
     }
 

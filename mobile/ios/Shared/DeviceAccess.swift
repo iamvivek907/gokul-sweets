@@ -91,6 +91,7 @@ enum DeviceAPI {
         method: String = "GET",
         token: String? = nil,
         body: [String: String]? = nil,
+        orderNumbers: [String]? = nil,
         key: UUID? = nil,
         query: [URLQueryItem] = []
     ) async throws -> Data {
@@ -113,7 +114,13 @@ enum DeviceAPI {
         if let key { request.setValue(key.uuidString, forHTTPHeaderField: "Idempotency-Key") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            if let orderNumbers {
+                var payload: [String: Any] = body
+                payload["orderNumbers"] = orderNumbers
+                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            } else {
+                request.httpBody = try JSONEncoder().encode(body)
+            }
         }
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

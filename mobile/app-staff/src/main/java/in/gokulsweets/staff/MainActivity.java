@@ -23,6 +23,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 
 import in.gokulsweets.mobile.core.DeviceCredential;
 import in.gokulsweets.mobile.core.PrivateApi;
+import in.gokulsweets.mobile.core.WorkspaceStyle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -54,6 +55,9 @@ public final class MainActivity extends Activity {
             "Enter the username and device password shown when this phone was approved.";
     // A new read must be able to start while a cancelled connection unwinds.
     private final ExecutorService worker = Executors.newCachedThreadPool();
+    private LinearLayout loginPanel;
+    private View loginBanner;
+    private TextView workspaceHeading;
     private EditText username;
     private EditText password;
     private boolean signingIn;
@@ -61,20 +65,30 @@ public final class MainActivity extends Activity {
     private TextView status;
     private LinearLayout rows;
     private LinearLayout queueControls;
-    private Button queueViewToggle;
-    private boolean showHandled;
+    private LinearLayout queueFilter;
+    private int filterIndex;
+    private final String[] queueScopes = {"pending", "preparing", "ready", "handled"};
+    private LinearLayout pickupRows;
+    private LinearLayout navigation;
+    private static final int[] TAB_ICONS = {
+        in.gokulsweets.mobile.core.R.drawable.workspace_tab_orders,
+        in.gokulsweets.mobile.core.R.drawable.workspace_tab_pickups,
+        in.gokulsweets.mobile.core.R.drawable.workspace_tab_profile,
+    };
+    private int tab;
+    private boolean handingOver;
+    private android.app.Dialog handover;
     private LinearLayout pageControls;
     private EditText orderSearch;
     private Button previousPage;
     private Button nextPage;
     private TextView pageSummary;
     private int queuePage;
+    private String renderedQueue;
     private final java.util.Map<Integer, String> queueCursors = new java.util.HashMap<>();
     private String activeSearch = "";
-        private LinearLayout settings;
-    private Button settingsButton;
+    private LinearLayout settings;
     private Button installLink;
-    private boolean settingsOpen;
     private QueueRequest activeRequest;
     private DeviceCredential vault;
     private final Handler timer = new Handler(Looper.getMainLooper());
@@ -88,8 +102,7 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (!foreground) return;
-                    if (!deciding && activeRequest == null && !vault.read().isEmpty())
-                        loadQueue();
+                    if (!deciding && activeRequest == null && !vault.read().isEmpty()) loadQueue();
                     timer.postDelayed(this, 12_000);
                 }
             };
@@ -103,12 +116,15 @@ public final class MainActivity extends Activity {
         StaffNotifications.channels(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
+        var root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(WorkspaceStyle.PAPER);
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(24 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
-        scroll.setOnApplyWindowInsetsListener(
+        root.setOnApplyWindowInsetsListener(
                 (view, insets) -> {
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         android.graphics.Insets safe =
@@ -120,39 +136,70 @@ public final class MainActivity extends Activity {
                     return insets;
                 });
 
-        TextView title = new TextView(this);
-        title.setText("Paid order queue");
-        title.setTextSize(26);
-        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        content.addView(title);
-
+        content.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setBackgroundColor(WorkspaceStyle.PAPER);
+        scroll.setFillViewport(true);
+        loginBanner =
+                WorkspaceStyle.banner(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_staff_title),
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_staff_description),
+                        WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(content, loginBanner, 0);
+        workspaceHeading = WorkspaceStyle.text(this, "Gokul Staff", 25, WorkspaceStyle.STAFF, true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) workspaceHeading.setAccessibilityHeading(true);
+        WorkspaceStyle.add(content, workspaceHeading, 0);
+        loginPanel = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 20);
+        WorkspaceStyle.add(content, loginPanel, 16);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in),
+                        22,
+                        WorkspaceStyle.INK,
+                        true),
+                0);
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in_help),
+                        15,
+                        WorkspaceStyle.MUTED,
+                        false),
+                4);
         username = new EditText(this);
-        username.setHint("Username");
+        username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         username.setSingleLine(true);
-        content.addView(username);
+        WorkspaceStyle.field(username, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(loginPanel, username, 12);
         password = new EditText(this);
-        password.setHint("Device password");
+        password.setHint(in.gokulsweets.mobile.core.R.string.workspace_device_password);
         password.setSingleLine(true);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false);
         password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        content.addView(password);
-
+        WorkspaceStyle.field(password, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(loginPanel, password, 8);
 
         refresh = new Button(this);
-        refresh.setOnClickListener(view -> {
-            if (vault.read().isEmpty()) signIn();
-            else openQueuePage(0, activeSearch);
-        });
-        content.addView(refresh);
+        refresh.setOnClickListener(
+                view -> {
+                    if (vault.read().isEmpty()) signIn();
+                    else openQueuePage(0, activeSearch);
+                });
+        WorkspaceStyle.button(refresh, WorkspaceStyle.STAFF, true);
+        WorkspaceStyle.add(content, refresh, 12);
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText(CREDENTIAL_PROMPT);
-        content.addView(status);
-        queueControls = new LinearLayout(this);
-        queueControls.setOrientation(LinearLayout.VERTICAL);
-        content.addView(queueControls);
+        status.setTextColor(WorkspaceStyle.MUTED);
+        status.setTextSize(15);
+        WorkspaceStyle.add(content, status, 12);
+        queueControls = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, queueControls, 12);
         orderSearch = new EditText(this);
         orderSearch.setHint("Find order number");
         orderSearch.setSingleLine(true);
@@ -166,13 +213,30 @@ public final class MainActivity extends Activity {
                     openQueuePage(0, orderSearch.getText().toString());
                     return true;
                 });
-        queueViewToggle = action(queueControls, "View handled orders", () -> {
-            if (deciding || vault.read().isEmpty()) return;
-            showHandled = !showHandled;
-            queueViewToggle.setText(showHandled ? "View orders needing a reply" : "View handled orders");
-            openQueuePage(0, activeSearch);
-        });
-        queueControls.addView(orderSearch);
+        WorkspaceStyle.field(orderSearch, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(queueControls, orderSearch, 0);
+        var filterScroll = new android.widget.HorizontalScrollView(this);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        queueFilter = new LinearLayout(this);
+        filterScroll.addView(queueFilter);
+        for (String label : new String[] {"Needs reply", "Preparing", "Ready", "Handled"}) {
+            int index = queueFilter.getChildCount();
+            var chip = new Button(this);
+            chip.setText(label);
+            chip.setOnClickListener(
+                    view -> {
+                        if (deciding) return;
+                        filterIndex = index;
+                        orderSearch.setText("");
+                        renderFilters();
+                        openQueuePage(0, "");
+                    });
+            var params = new LinearLayout.LayoutParams(-2, -2);
+            params.rightMargin = WorkspaceStyle.dp(this, 4);
+            queueFilter.addView(chip, params);
+        }
+        WorkspaceStyle.add(queueControls, filterScroll, 6);
+        renderFilters();
         action(
                 queueControls,
                 "Search orders",
@@ -203,16 +267,13 @@ public final class MainActivity extends Activity {
                         pageControls,
                         "Next orders",
                         () -> openQueuePage(queuePage + 1, activeSearch));
-        settingsButton = new Button(this);
-        settingsButton.setOnClickListener(
-                view -> {
-                    settingsOpen = !settingsOpen;
-                    renderAccess();
-                });
-        content.addView(settingsButton);
-        settings = new LinearLayout(this);
-        settings.setOrientation(LinearLayout.VERTICAL);
-        content.addView(settings);
+        pickupRows = new LinearLayout(this);
+        pickupRows.setOrientation(LinearLayout.VERTICAL);
+        content.addView(pickupRows);
+        settings = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+        WorkspaceStyle.add(content, settings, 8);
+        WorkspaceStyle.add(
+                settings, WorkspaceStyle.text(this, "Profile", 24, WorkspaceStyle.INK, true), 0);
         action(
                 settings,
                 "Enable staff alerts",
@@ -244,10 +305,24 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
 
-
-
+        navigation = new LinearLayout(this);
+        for (String name : new String[] {"Orders", "Pickups", "Profile"}) {
+            int index = navigation.getChildCount();
+            var button = new Button(this);
+            button.setText(name);
+            button.setOnClickListener(
+                    view -> {
+                        tab = index;
+                        scroll.scrollTo(0, 0);
+                        renderAccess();
+                        if (tab == 1) loadQueue();
+                    });
+            navigation.addView(button, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
         scroll.addView(content);
-        setContentView(scroll);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(navigation);
+        setContentView(root);
         renderAccess();
     }
 
@@ -269,51 +344,79 @@ public final class MainActivity extends Activity {
         signingIn = true;
         refresh.setEnabled(false);
         status.setText("Signing in…");
-        worker.execute(() -> {
-            String session = "";
-            String feedback = "Could not sign in. Check your connection and retry.";
-            try {
-                session = PrivateApi.signIn("staff", name, secret, vault.installationId());
-            } catch (PrivateApi.Rejected rejected) {
-                if (rejected.status == 401) {
-                    feedback = "Check your username and device password, or ask your supervisor for a new approval.";
-                }
-            } catch (Exception ignored) {
-                // Credentials and session responses stay out of logs.
-            }
-            String token = session;
-            String message = feedback;
-            runOnUiThread(() -> {
-                signingIn = false;
-                refresh.setEnabled(true);
-                if (isDestroyed() || !foreground) return;
-                if (token.isEmpty()) {
-                    status.setText(message);
-                    return;
-                }
-                vault.save(token);
-                password.setText("");
-                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
-                renderAccess();
-                registerPush(false);
-                loadQueue();
-            });
-        });
+        worker.execute(
+                () -> {
+                    String session = "";
+                    String feedback = "Could not sign in. Check your connection and retry.";
+                    try {
+                        session = PrivateApi.signIn("staff", name, secret, vault.installationId());
+                    } catch (PrivateApi.Rejected rejected) {
+                        if (rejected.status == 401) {
+                            feedback =
+                                    "Check your username and device password, or ask your"
+                                            + " supervisor for a new approval.";
+                        }
+                    } catch (Exception ignored) {
+                        // Credentials and session responses stay out of logs.
+                    }
+                    String token = session;
+                    String message = feedback;
+                    runOnUiThread(
+                            () -> {
+                                signingIn = false;
+                                refresh.setEnabled(true);
+                                if (isDestroyed() || !foreground) return;
+                                if (token.isEmpty()) {
+                                    status.setText(message);
+                                    return;
+                                }
+                                vault.save(token);
+                                password.setText("");
+                                ((android.view.inputmethod.InputMethodManager)
+                                                getSystemService(INPUT_METHOD_SERVICE))
+                                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                                renderAccess();
+                                registerPush(false);
+                                loadQueue();
+                            });
+                });
     }
 
     private void renderAccess() {
         boolean signedIn = !vault.read().isEmpty();
-        username.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        password.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        queueControls.setVisibility(signedIn ? View.VISIBLE : View.GONE);
-        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
-        if (!signedIn) pageControls.setVisibility(View.GONE);
+        loginPanel.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        loginBanner.setVisibility(signedIn ? View.GONE : View.VISIBLE);
+        workspaceHeading.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        queueControls.setVisibility(signedIn && tab == 0 ? View.VISIBLE : View.GONE);
+        rows.setVisibility(signedIn && tab == 0 ? View.VISIBLE : View.GONE);
+        pickupRows.setVisibility(signedIn && tab == 1 ? View.VISIBLE : View.GONE);
+        navigation.setVisibility(signedIn ? View.VISIBLE : View.GONE);
+        pageControls.setVisibility(
+                signedIn && tab == 0 && (queuePage > 0 || queueCursors.containsKey(queuePage + 1))
+                        ? View.VISIBLE
+                        : View.GONE);
         installLink.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        refresh.setText(signedIn ? "Refresh queue" : "Sign in");
-        settingsButton.setVisibility(signedIn ? View.VISIBLE : View.GONE);
-        settingsButton.setText(settingsOpen ? "Hide device settings" : "Device settings");
-        settings.setVisibility(signedIn && settingsOpen ? View.VISIBLE : View.GONE);
+        refresh.setText(
+                signedIn
+                        ? "Refresh queue"
+                        : getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in));
+        refresh.setVisibility(!signedIn || tab == 0 ? View.VISIBLE : View.GONE);
+        settings.setVisibility(signedIn && tab == 2 ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < navigation.getChildCount(); i++) {
+            var button = (Button) navigation.getChildAt(i);
+            button.setSelected(i == tab);
+            WorkspaceStyle.tab(button, WorkspaceStyle.STAFF, TAB_ICONS[i], i == tab);
+        }
+    }
+
+    private void renderFilters() {
+        for (int i = 0; i < queueFilter.getChildCount(); i++) {
+            var chip = (Button) queueFilter.getChildAt(i);
+            chip.setSelected(filterIndex == i);
+            WorkspaceStyle.button(chip, WorkspaceStyle.STAFF, filterIndex == i);
+            chip.setTextSize(13);
+            chip.setMinHeight(WorkspaceStyle.dp(this, 48));
+        }
     }
 
     private void openQueuePage(int page, String search) {
@@ -322,8 +425,8 @@ public final class MainActivity extends Activity {
         queuePage = Math.max(0, page);
         if (queuePage == 0) queueCursors.clear();
         activeSearch = search.trim();
-        queueViewToggle.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
-        rows.removeAllViews();
+        queueFilter.setVisibility(activeSearch.isEmpty() ? View.VISIBLE : View.GONE);
+        clearQueueRows();
         pageControls.setVisibility(View.GONE);
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(orderSearch.getWindowToken(), 0);
@@ -340,7 +443,7 @@ public final class MainActivity extends Activity {
         int requestedPage = queuePage;
         String revision = queueCursors.getOrDefault(requestedPage, "");
         String search = activeSearch;
-        String scope = search.isEmpty() ? (showHandled ? "handled" : "pending") : "all";
+        String scope = search.isEmpty() ? queueScopes[filterIndex] : "all";
         QueueRequest request = new QueueRequest();
         activeRequest = request;
         refresh.setEnabled(false);
@@ -353,7 +456,13 @@ public final class MainActivity extends Activity {
                                     "Could not refresh the queue. Check your connection and retry.";
                             try {
                                 result =
-                                        fetchQueue(token, requestedPage, search, revision, scope, request);
+                                        fetchQueue(
+                                                token,
+                                                requestedPage,
+                                                search,
+                                                revision,
+                                                scope,
+                                                request);
                             } catch (QueueUnavailable error) {
                                 failure = error.getMessage();
                             } catch (IOException | JSONException ignored) {
@@ -396,7 +505,7 @@ public final class MainActivity extends Activity {
                                         activeRequest = null;
                                         refresh.setEnabled(true);
                                         if (queue == null) {
-                                            rows.removeAllViews();
+                                            clearQueueRows();
                                             if (SESSION_EXPIRED.equals(message)) expireSession();
                                             status.setText(message);
                                             return;
@@ -407,17 +516,30 @@ public final class MainActivity extends Activity {
                                             renderAccess();
                                             registerPush(false);
                                         }
-                                        showQueue(queue);
-                                        showPickupTrips(pickupTrips);
-                                        if (updateAvailable)
-                                            status.append(
-                                                    "\nA newer Gokul Staff build is available.");
+                                        String snapshot =
+                                                queue + "\n" + pickupTrips + "\n" + updateAvailable;
+                                        if (!snapshot.equals(renderedQueue)) {
+                                            if (showQueue(queue)) {
+                                                showPickupTrips(pickupTrips);
+                                                if (updateAvailable)
+                                                    status.append(
+                                                            "\n"
+                                                                    + "A newer Gokul Staff build is"
+                                                                    + " available.");
+                                                renderedQueue = snapshot;
+                                            }
+                                        }
                                     });
                         }));
     }
 
     private JSONObject fetchQueue(
-            String token, int page, String search, String revision, String scope, QueueRequest request)
+            String token,
+            int page,
+            String search,
+            String revision,
+            String scope,
+            QueueRequest request)
             throws IOException, JSONException {
         URL endpoint =
                 new URL(
@@ -427,7 +549,9 @@ public final class MainActivity extends Activity {
                                 + "&query="
                                 + Uri.encode(search)
                                 + "&revision="
-                                + Uri.encode(revision) + "&scope=" + scope);
+                                + Uri.encode(revision)
+                                + "&scope="
+                                + scope);
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
         try {
             request.attach(connection);
@@ -459,11 +583,17 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showQueue(JSONObject queue) {
+    private void clearQueueRows() {
         rows.removeAllViews();
+        renderedQueue = null;
+    }
+
+    private boolean showQueue(JSONObject queue) {
+        clearQueueRows();
         try {
             long branch = queue.getLong("branchId");
             JSONArray items = queue.getJSONArray("orders");
+            JSONObject summaries = queue.optJSONObject("summaries");
             queuePage = queue.optInt("page", 0);
             String nextCursor = queue.isNull("revision") ? "" : queue.optString("revision", "");
             if (nextCursor.isEmpty()) queueCursors.remove(queuePage + 1);
@@ -472,14 +602,16 @@ public final class MainActivity extends Activity {
             status.setText(
                     items.length() == 0
                             ? (activeSearch.isEmpty()
-                                    ? (showHandled ? "No handled orders." : "No orders need a reply.")
+                                    ? "No orders in this view."
                                     : "No orders match that number.")
                             : "Branch " + branch + " · " + total + " orders");
             if (queue.optBoolean("restarted"))
                 status.append("\nOrders changed. Back to the first page.");
             pageSummary.setText("Page " + (queuePage + 1) + " · " + total + " orders");
             pageControls.setVisibility(
-                    queuePage > 0 || !nextCursor.isEmpty() ? View.VISIBLE : View.GONE);
+                    tab == 0 && (queuePage > 0 || !nextCursor.isEmpty())
+                            ? View.VISIBLE
+                            : View.GONE);
             previousPage.setEnabled(queuePage > 0);
             nextPage.setEnabled(!nextCursor.isEmpty());
             for (int i = 0; i < items.length(); i++) {
@@ -488,100 +620,444 @@ public final class MainActivity extends Activity {
                 String state = item.getString("state");
                 String deadline =
                         OffsetDateTime.parse(item.getString("deadline")).format(BUSINESS_TIME);
-                String handler =
-                        item.isNull("handler") ? "" : "\nHandled by " + item.optString("handler");
-                var card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                int padding = Math.round(14 * getResources().getDisplayMetrics().density);
-                card.setPadding(padding, padding, padding, padding);
-                LinearLayout.LayoutParams position =
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT);
-                position.setMargins(0, padding, 0, 0);
-                var background = new android.graphics.drawable.GradientDrawable();
-                background.setColor(0xfffff8ef);
-                background.setCornerRadius(padding);
-                card.setBackground(background);
-                rows.addView(card, position);
-                TextView heading = new TextView(this);
-                heading.setText(order);
-                heading.setTextColor(0xff2a191f);
-                heading.setTextSize(22);
-                heading.setTypeface(null, android.graphics.Typeface.BOLD);
-                if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-                card.addView(heading);
-                TextView row = new TextView(this);
-                row.setTextSize(16);
-                row.setTextColor(0xff4c3940);
-                row.setText(
-                        ("PENDING".equals(state) ? "Needs a reply\nReply by " + deadline : state)
-                                + handler);
-                card.addView(row);
-                if ("PENDING".equals(state)) {
-                    var previous = attempts.get(order);
-                    if (previous != null) {
-                        action(
-                                card,
-                                "Check or retry " + order,
-                                () -> submit(order, previous.action(), previous.reason()));
-                    } else {
-                        Button accept =
-                                action(card, "Accept order", () -> submit(order, "ACCEPT", ""));
-                        accept.setContentDescription("Accept order " + order);
-                        Button decline = action(card, "Decline order", () -> confirmDecline(order));
-                        decline.setContentDescription("Decline order " + order);
-                    }
-                } else {
-                    attempts.remove(order);
+                var card = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 14);
+                int inset = WorkspaceStyle.dp(this, 12);
+                card.setPadding(inset, inset, inset, inset);
+                WorkspaceStyle.add(rows, card, 6);
+                var line = new LinearLayout(this);
+                line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                card.addView(line);
+                var heading = WorkspaceStyle.text(this, order, 18, WorkspaceStyle.INK, true);
+                line.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
+                String label =
+                        "PENDING".equals(state)
+                                ? "Reply by " + deadline
+                                : state.toLowerCase(java.util.Locale.ENGLISH).replace('_', ' ');
+                line.addView(WorkspaceStyle.text(this, label, 13, WorkspaceStyle.STAFF, true));
+                JSONObject summary = summaries == null ? null : summaries.optJSONObject(order);
+                if (summary != null) {
+                    String type =
+                            "DELIVERY".equals(summary.optString("fulfillment"))
+                                    ? "Delivery"
+                                    : "Store pickup";
+                    WorkspaceStyle.add(
+                            card,
+                            WorkspaceStyle.text(
+                                    this,
+                                    type
+                                            + " · "
+                                            + summary.optLong("items")
+                                            + " items · ₹"
+                                            + summary.optString("total"),
+                                    13,
+                                    WorkspaceStyle.MUTED,
+                                    false),
+                            4);
                 }
+                card.setOnClickListener(view -> showOrderDetail(order, state));
+                card.setFocusable(true);
+                var previous = attempts.get(order);
+                if ("PENDING".equals(state) && previous != null)
+                    action(
+                            card,
+                            "Check or retry " + order,
+                            () -> submit(order, previous.action(), previous.reason()));
+                else if (!"PENDING".equals(state)) attempts.remove(order);
             }
+            return true;
         } catch (JSONException | java.time.DateTimeException invalid) {
-            rows.removeAllViews();
+            clearQueueRows();
             status.setText("The queue response was incomplete. Refresh to try again.");
+            return false;
         }
     }
 
-    private void showPickupTrips(org.json.JSONArray trips) {
-        if (trips == null || trips.length() == 0) return;
-        var heading = new TextView(this);
-        heading.setText("Grouped delivery pickups");
-        heading.setTextSize(20);
-        heading.setPadding(0, 24, 0, 8);
-        rows.addView(heading);
+    private void showOrderDetail(String order, String state) {
+        String token = vault.read();
+        if (token.isEmpty()) return;
+        worker.execute(
+                () -> {
+                    JSONObject result = null;
+                    try {
+                        result =
+                                PrivateApi.request(
+                                        "staff/order-acceptance/" + Uri.encode(order) + "/details",
+                                        "GET",
+                                        token,
+                                        null,
+                                        null);
+                    } catch (Exception ignored) {
+                        /* Retry from the queue. */
+                    }
+                    JSONObject detail = result;
+                    runOnUiThread(
+                            () -> {
+                                if (isDestroyed()
+                                        || !foreground
+                                        || !token.equals(vault.read())
+                                        || tab != 0) return;
+                                if (detail == null) {
+                                    android.widget.Toast.makeText(
+                                                    this,
+                                                    "Order details unavailable. Retry from the queue.",
+                                                    android.widget.Toast.LENGTH_SHORT)
+                                            .show();
+                                    return;
+                                }
+                                var sheet = detailScreen("Order details");
+                                WorkspaceStyle.add(
+                                        sheet.content(),
+                                        WorkspaceStyle.text(
+                                                this, order, 32, WorkspaceStyle.INK, true),
+                                        4);
+                                WorkspaceStyle.add(
+                                        sheet.content(),
+                                        WorkspaceStyle.text(
+                                                this,
+                                                (detail.optBoolean("paid")
+                                                                ? "Paid"
+                                                                : "Payment unavailable")
+                                                        + " · "
+                                                        + ("DELIVERY"
+                                                                        .equals(
+                                                                                detail.optString(
+                                                                                        "fulfillment"))
+                                                                ? "Delivery"
+                                                                : "Store pickup")
+                                                        + " · ₹"
+                                                        + detail.optString("total"),
+                                                16,
+                                                WorkspaceStyle.MUTED,
+                                                false),
+                                        4);
+                                if (!detail.isNull("prepareBy") || !detail.isNull("window")) {
+                                    var timing =
+                                            WorkspaceStyle.surface(
+                                                    this, android.graphics.Color.WHITE, 16);
+                                    WorkspaceStyle.add(sheet.content(), timing, 14);
+                                    if (!detail.isNull("prepareBy"))
+                                        WorkspaceStyle.add(
+                                                timing,
+                                                WorkspaceStyle.text(
+                                                        this,
+                                                        "Prepare by "
+                                                                + detail.optString("prepareBy")
+                                                                + " IST",
+                                                        17,
+                                                        WorkspaceStyle.INK,
+                                                        true),
+                                                0);
+                                    if (!detail.isNull("window"))
+                                        WorkspaceStyle.add(
+                                                timing,
+                                                WorkspaceStyle.text(
+                                                        this,
+                                                        "Customer window "
+                                                                + detail.optString("window")
+                                                                + " IST",
+                                                        15,
+                                                        WorkspaceStyle.MUTED,
+                                                        false),
+                                                4);
+                                }
+                                WorkspaceStyle.add(
+                                        sheet.content(),
+                                        WorkspaceStyle.text(
+                                                this, "Items", 23, WorkspaceStyle.INK, true),
+                                        18);
+                                var items = detail.optJSONArray("items");
+                                if (items != null)
+                                    for (int i = 0; i < items.length(); i++) {
+                                        var item = items.optJSONObject(i);
+                                        if (item == null) continue;
+                                        var row =
+                                                WorkspaceStyle.surface(
+                                                        this, android.graphics.Color.WHITE, 14);
+                                        WorkspaceStyle.add(sheet.content(), row, 5);
+                                        WorkspaceStyle.add(
+                                                row,
+                                                WorkspaceStyle.text(
+                                                        this,
+                                                        item.optInt("quantity")
+                                                                + " × "
+                                                                + item.optString("name"),
+                                                        17,
+                                                        WorkspaceStyle.INK,
+                                                        true),
+                                                0);
+                                    }
+                                if ("PENDING".equals(state) && !attempts.containsKey(order)) {
+                                    footerAction(
+                                            sheet.footer(),
+                                            "Decline",
+                                            false,
+                                            () -> {
+                                                sheet.dialog().dismiss();
+                                                confirmDecline(order);
+                                            });
+                                    footerAction(
+                                            sheet.footer(),
+                                            "Accept order",
+                                            true,
+                                            () -> {
+                                                sheet.dialog().dismiss();
+                                                submit(order, "ACCEPT", "");
+                                            });
+                                }
+                            });
+                });
+    }
+
+    private record DetailScreen(
+            android.app.Dialog dialog, LinearLayout content, LinearLayout footer) {}
+
+    private DetailScreen detailScreen(String title) {
+        if (handover != null) handover.dismiss();
+        var dialog = new android.app.Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        var root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(WorkspaceStyle.PAPER);
+        root.setFitsSystemWindows(true);
+        var heading = WorkspaceStyle.text(this, title, 22, WorkspaceStyle.STAFF, true);
+        var header = new LinearLayout(this);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        var back = new Button(this);
+        back.setText("‹");
+        back.setContentDescription("Back");
+        WorkspaceStyle.button(back, WorkspaceStyle.STAFF, false);
+        back.setOnClickListener(view -> dialog.dismiss());
+        int inset = WorkspaceStyle.dp(this, 14);
+        header.setPadding(inset, inset, inset, 0);
+        header.addView(back, new LinearLayout.LayoutParams(WorkspaceStyle.dp(this, 52), -2));
+        var headerParams = new LinearLayout.LayoutParams(-1, -2);
+        headerParams.leftMargin = inset;
+        header.addView(heading, headerParams);
+        root.addView(header);
+        var scroll = new ScrollView(this);
+        var content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(inset, inset, inset, inset);
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        var footer = new LinearLayout(this);
+        footer.setPadding(inset, inset, inset, inset);
+        root.addView(footer);
+        dialog.setContentView(root);
+        dialog.show();
+        dialog.getWindow().setLayout(-1, -1);
+        handover = dialog;
+        return new DetailScreen(dialog, content, footer);
+    }
+
+    private Button footerAction(
+            LinearLayout parent, String text, boolean primary, Runnable action) {
+        var button = new Button(this);
+        button.setText(text);
+        WorkspaceStyle.button(button, WorkspaceStyle.STAFF, primary);
+        button.setOnClickListener(view -> action.run());
+        var params = new LinearLayout.LayoutParams(0, -2, 1f);
+        params.rightMargin = WorkspaceStyle.dp(this, 4);
+        parent.addView(button, params);
+        return button;
+    }
+
+    private void showPickupTrips(JSONArray trips) {
+        pickupRows.removeAllViews();
+        WorkspaceStyle.add(
+                pickupRows, WorkspaceStyle.text(this, "Pickups", 28, WorkspaceStyle.INK, true), 0);
+        if (trips == null || trips.length() == 0) {
+            WorkspaceStyle.add(
+                    pickupRows,
+                    WorkspaceStyle.text(
+                            this,
+                            trips == null
+                                    ? "Pickup list unavailable. Reconnect to refresh."
+                                    : "No scheduled pickups.",
+                            16,
+                            WorkspaceStyle.MUTED,
+                            false),
+                    8);
+            return;
+        }
         for (int i = 0; i < trips.length(); i++) {
             var trip = trips.optJSONObject(i);
             if (trip == null) continue;
             var stops = trip.optJSONArray("stops");
-            if (stops == null) continue;
-            var card = new TextView(this);
-            card.setTextSize(16);
-            card.setPadding(16, 12, 16, 12);
-            var detail =
-                    new StringBuilder(
-                            trip.optString("rider")
-                                    + " · "
-                                    + trip.optString("state").replace('_', ' ')
-                                    + " · "
-                                    + stops.length()
-                                    + " stops");
+            if (stops == null || stops.length() == 0) continue;
+            var card = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 18);
+            WorkspaceStyle.add(pickupRows, card, 10);
+            WorkspaceStyle.add(
+                    card,
+                    WorkspaceStyle.text(
+                            this, trip.optString("rider"), 21, WorkspaceStyle.INK, true),
+                    0);
+            boolean ready = "ACCEPTED".equals(trip.optString("state"));
+            var labels = new java.util.ArrayList<String>();
             for (int j = 0; j < stops.length(); j++) {
                 var stop = stops.optJSONObject(j);
-                if (stop != null)
-                    detail.append("\n")
-                            .append(stop.optString("orderNumber"))
-                            .append(" · ")
-                            .append(stop.optString("state"));
+                if (stop == null) {
+                    ready = false;
+                    continue;
+                }
+                String number = stop.optString("orderNumber");
+                String state = stop.optString("state");
+                WorkspaceStyle.add(
+                        card,
+                        WorkspaceStyle.text(
+                                this,
+                                number
+                                        + " · "
+                                        + state.toLowerCase(java.util.Locale.ENGLISH)
+                                                .replace('_', ' '),
+                                15,
+                                WorkspaceStyle.INK,
+                                false),
+                        6);
+                ready &= "READY_FOR_DELIVERY".equals(state) && !number.isEmpty();
+                labels.add(number);
             }
-            card.setText(detail);
-            rows.addView(card);
+            if (ready)
+                action(
+                        card,
+                        "Verify handover",
+                        () ->
+                                verifyHandover(
+                                        trip.optString("id"), trip.optString("rider"), labels));
         }
+    }
+
+    private void verifyHandover(String trip, String rider, java.util.List<String> labels) {
+        String token = vault.read();
+        if (token.isEmpty() || handingOver) return;
+        var sheet = detailScreen("Pickup verification");
+        WorkspaceStyle.add(
+                sheet.content(),
+                WorkspaceStyle.text(this, "Hand over", 32, WorkspaceStyle.INK, true),
+                4);
+        var riderCard = WorkspaceStyle.surface(this, android.graphics.Color.WHITE, 16);
+        WorkspaceStyle.add(sheet.content(), riderCard, 12);
+        WorkspaceStyle.add(
+                riderCard, WorkspaceStyle.text(this, rider, 20, WorkspaceStyle.INK, true), 0);
+        WorkspaceStyle.add(
+                riderCard,
+                WorkspaceStyle.text(
+                        this,
+                        "Assigned rider · " + labels.size() + " orders ready",
+                        15,
+                        WorkspaceStyle.MUTED,
+                        false),
+                4);
+        WorkspaceStyle.add(
+                sheet.content(),
+                WorkspaceStyle.text(this, "Match package labels", 22, WorkspaceStyle.INK, true),
+                18);
+        var checklist = new java.util.ArrayList<android.widget.CheckBox>();
+        for (String label : labels) {
+            var check = new android.widget.CheckBox(this);
+            check.setText(label);
+            check.setContentDescription("Matched every package for " + label);
+            check.setMinHeight(WorkspaceStyle.dp(this, 48));
+            WorkspaceStyle.add(sheet.content(), check, 4);
+            checklist.add(check);
+        }
+        WorkspaceStyle.add(
+                sheet.content(),
+                WorkspaceStyle.text(this, "Rider’s pickup code", 22, WorkspaceStyle.INK, true),
+                16);
+        var code = new EditText(this);
+        code.setHint("Enter the rider’s 6-digit code");
+        code.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        code.setSaveEnabled(false);
+        code.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
+        WorkspaceStyle.field(code, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(sheet.content(), code, 6);
+        var current = sheet.dialog();
+        Button confirm = footerAction(sheet.footer(), "Confirm pickup", true, () -> {});
+        Runnable update =
+                () ->
+                        confirm.setEnabled(
+                                !handingOver
+                                        && code.getText().toString().matches("[0-9]{6}")
+                                        && checklist.stream()
+                                                .allMatch(
+                                                        android.widget.CompoundButton::isChecked));
+        for (var check : checklist)
+            check.setOnCheckedChangeListener((view, checked) -> update.run());
+        code.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(
+                            CharSequence text, int start, int count, int after) {}
+
+                    @Override
+                    public void onTextChanged(CharSequence text, int start, int before, int count) {
+                        update.run();
+                    }
+
+                    @Override
+                    public void afterTextChanged(android.text.Editable text) {}
+                });
+        update.run();
+        confirm.setOnClickListener(
+                view -> {
+                    String entered = code.getText().toString();
+                    if (!entered.matches("[0-9]{6}")) {
+                        code.setError("Enter the 6-digit pickup code.");
+                        return;
+                    }
+                    if (handingOver || !token.equals(vault.read())) return;
+                    handingOver = true;
+                    confirm.setEnabled(false);
+                    worker.execute(
+                            () -> {
+                                String feedback;
+                                try {
+                                    PrivateApi.request(
+                                            "staff/trips/" + trip + "/dispatch",
+                                            "POST",
+                                            token,
+                                            new JSONObject()
+                                                    .put("code", entered)
+                                                    .put("orderNumbers", new JSONArray(labels)),
+                                            null);
+                                    feedback = "Pickup confirmed.";
+                                } catch (PrivateApi.Rejected error) {
+                                    feedback =
+                                            error.status == 401 || error.status == 403
+                                                    ? "This device cannot confirm pickup. Ask a supervisor."
+                                                    : "Pickup was not confirmed. Refresh and check the trip and rider code.";
+                                } catch (Exception unclear) {
+                                    feedback =
+                                            "Pickup status is uncertain. Refresh before handing over packages.";
+                                }
+                                String message = feedback;
+                                runOnUiThread(
+                                        () -> {
+                                            handingOver = false;
+                                            current.dismiss();
+                                            if (isDestroyed()
+                                                    || !foreground
+                                                    || !token.equals(vault.read())) return;
+                                            android.widget.Toast.makeText(
+                                                            this,
+                                                            message,
+                                                            android.widget.Toast.LENGTH_LONG)
+                                                    .show();
+                                            cancelRequest();
+                                            loadQueue();
+                                        });
+                            });
+                });
     }
 
     private void resetQueue() {
         cancelRequest();
+        if (handover != null) handover.dismiss();
+        pickupRows.removeAllViews();
         refresh.setEnabled(true);
-        rows.removeAllViews();
+        clearQueueRows();
         pageControls.setVisibility(View.GONE);
         status.setText(CREDENTIAL_PROMPT);
     }
@@ -614,7 +1090,8 @@ public final class MainActivity extends Activity {
         button.setText(label);
         button.setAllCaps(false);
         button.setOnClickListener(view -> callback.run());
-        parent.addView(button);
+        WorkspaceStyle.button(button, WorkspaceStyle.STAFF, label.equals("Accept order"));
+        WorkspaceStyle.add(parent, button, 8);
         return button;
     }
 
@@ -645,6 +1122,7 @@ public final class MainActivity extends Activity {
                         order,
                         ignored ->
                                 new DecisionAttempt(action, reason, UUID.randomUUID().toString()));
+        renderedQueue = null;
         deciding = true;
         cancelRequest();
         refresh.setEnabled(false);
@@ -702,9 +1180,7 @@ public final class MainActivity extends Activity {
                     runOnUiThread(
                             () -> {
                                 deciding = false;
-                                if (isDestroyed()
-                                        || !foreground
-                                        || !token.equals(vault.read()))
+                                if (isDestroyed() || !foreground || !token.equals(vault.read()))
                                     return;
                                 if (sessionExpired) {
                                     expireSession();
@@ -717,7 +1193,7 @@ public final class MainActivity extends Activity {
                                 else {
                                     status.setText(feedback);
                                     if (!rejected) {
-                                        rows.removeAllViews();
+                                        clearQueueRows();
                                         action(
                                                 rows,
                                                 "Check or retry " + order,
@@ -733,12 +1209,12 @@ public final class MainActivity extends Activity {
         resetQueue();
         attempts.clear();
         queueCursors.clear();
-        showHandled = false;
-        queueViewToggle.setText("View handled orders");
+        tab = 0;
+        filterIndex = 0;
+        renderFilters();
         queuePage = 0;
         activeSearch = "";
         orderSearch.setText("");
-        settingsOpen = false;
         updateAvailable = false;
         renderAccess();
         password.setText("");
@@ -760,11 +1236,11 @@ public final class MainActivity extends Activity {
         vault.clear();
         resetQueue();
         attempts.clear();
-        settingsOpen = false;
         orderSearch.setText("");
         activeSearch = "";
-        showHandled = false;
-        queueViewToggle.setText("View handled orders");
+        tab = 0;
+        filterIndex = 0;
+        renderFilters();
         queuePage = 0;
         queueCursors.clear();
         renderAccess();

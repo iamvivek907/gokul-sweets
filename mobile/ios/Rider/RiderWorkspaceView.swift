@@ -58,6 +58,7 @@ struct RiderWorkspaceView: View {
         let sequence: Int
         let eta: Int64
         let address: String
+        let customerPhone: String?
         var id: Int64 { orderId }
     }
     @StateObject private var position = RiderPosition()
@@ -75,7 +76,7 @@ struct RiderWorkspaceView: View {
         }
     }
     @State private var branchPickupCode: BranchPickupCode?
-    private let accent = Color(red: 0.48, green: 0.09, blue: 0.15)
+    private let accent = Color(red: 0.08, green: 0.34, blue: 0.29)
 
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
@@ -94,11 +95,30 @@ struct RiderWorkspaceView: View {
     @State private var tripRecovery = ""
     @State private var tripSnapshotAvailable = false
     @State private var signOutConfirmation = false
+    @State private var tab = "Today"
+    @State private var earnings: RiderEarnings?
+    @State private var lastEarningsLoad = Date.distantPast
+    @State private var shiftKnown = false
+    @State private var changingShift = false
+
+    private var offersOnline: Bool {
+        shiftKnown && workspace?.shift == "ACTIVE" && workspace?.locationStatus == "FRESH" && pendingShiftStop.isEmpty
+    }
+
+    private var availability: String {
+        if !pendingShiftStop.isEmpty { return "Going offline…" }
+        if changingShift { return "Going online…" }
+        if !shiftKnown || workspace?.shift == "STALE" { return "Checking connection" }
+        if offersOnline { return "Online" }
+        return activeShift ? "Waiting for GPS" : "Offline"
+    }
 
     var body: some View {
         NavigationStack {
             if phase == .active {
                 List {
+                    WorkspaceBanner(title: "Rider workspace", detail: "Start your shift, collect orders and confirm deliveries.",
+                                    icon: "shippingbox.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Rider") {
                             TextField("Username", text: $username)
@@ -111,14 +131,15 @@ struct RiderWorkspaceView: View {
                                 .onSubmit { Task { await signIn() } }
                             Button("Sign in") { Task { await signIn() } }
                                 .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
                                 .disabled(busy)
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
-                    } else {
+                    } else if tab == "Today" {
                         Button("Refresh trips") { Task { await refresh() } }.disabled(busy)
                     }
                     Text(status).foregroundStyle(.secondary)
-                    if !DeviceAccess.read().isEmpty && (tripUpdatePending || !tripRecovery.isEmpty) {
+                    if tab == "Today" && !DeviceAccess.read().isEmpty && (tripUpdatePending || !tripRecovery.isEmpty) {
                         Section("Trip update") {
                             Text(tripUpdatePending ? "Trip update unconfirmed. Check the current trip before trying again." : tripRecovery)
                             Button("Check current trip") { Task { await refresh() } }.disabled(busy)
@@ -131,7 +152,30 @@ struct RiderWorkspaceView: View {
                             }
                         }
                     }
-                    if let workspace {
+                    if tab == "Today", let workspace {
+                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
+                            Toggle("Receive new offers", isOn: Binding(
+                                get: { (activeShift || changingShift) && pendingShiftStop.isEmpty },
+                                set: { goOnline in
+                                    if goOnline {
+                                        let state = CLLocationManager().authorizationStatus
+                                        guard state == .authorizedAlways || state == .authorizedWhenInUse else {
+                                            position.enable()
+                                            status = "Allow precise location, then switch online."
+                                            return
+                                        }
+                                    }
+                                    Task { await refresh(goOnline ? "ACTIVE" : "PAUSED") }
+                                }
+                            )).disabled(busy || !pendingShiftStop.isEmpty)
+                            Text(availability).font(.headline).foregroundStyle(accent)
+                            Text(position.health(workspace.locationStatus, onDuty: activeShift)).foregroundStyle(.secondary)
+                        }
+                        Section("Estimated today") {
+                            Text(earnings.map { RiderEarnings.rupees($0.estimates.today) } ?? "Unavailable")
+                                .font(.title.bold()).foregroundStyle(accent)
+                            if let earnings { Text("\(earnings.estimates.today_deliveries) delivered") }
+                        }
                         ForEach(trips) { trip in
                             Section {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -157,22 +201,27 @@ struct RiderWorkspaceView: View {
                                 ForEach(trip.stops) { stop in
                                     HStack(alignment: .top, spacing: 12) {
                                         Text("\(stop.sequence)").font(.headline).foregroundStyle(.white)
-                                            .frame(width: 32,height: 32).background(accent).clipShape(Circle())
+                                            .padding(8).background(accent, in: Capsule()).accessibilityHidden(true)
                                         VStack(alignment: .leading,spacing: 5) {
                                             if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
                                                 Text("Next stop").font(.headline).foregroundStyle(accent)
                                             }
-                                            Text(stop.orderNumber).font(.headline)
+                                            Text(stop.orderNumber).font(.headline).accessibilityAddTraits(.isHeader)
                                             Text(stop.address).foregroundStyle(.secondary)
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
                                             if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
                                                 Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
                                             }
-                                            if trip.state == "IN_PROGRESS" && stop.state == "OUT_FOR_DELIVERY" {
+                                            if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
                                                 if let url = directionsURL(stop.address) {
-                                                    Link("Get directions", destination: url)
+                                                    Link("Navigate to customer", destination: url)
                                                 }
-                                                Button("Confirm delivered") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
+                                                if let phone = stop.customerPhone?.filter({ $0 == "+" || $0.isASCII && $0.isNumber }),
+                                                   phone.range(of: #"^\+?[0-9]{8,15}$"#, options: .regularExpression) != nil,
+                                                   let call = URL(string: "tel:" + phone) {
+                                                    Link("Call customer", destination: call)
+                                                }
+                                                Button("Enter delivery code") { deliveryCode="";confirm = (trip.id, stop.orderId) }.disabled(busy)
                                             }
                                         }
                                     }
@@ -185,22 +234,12 @@ struct RiderWorkspaceView: View {
                                         Text(deadline ?? "Respond before the offer closes")
                                             .font(.footnote).monospacedDigit()
                                         Button("Accept trip") { Task { await decide(trip, accept: true) } }
-                                            .buttonStyle(.borderedProminent).disabled(busy || remaining == 0)
+                                            .buttonStyle(.borderedProminent).disabled(busy || !offersOnline || !tripSnapshotAvailable || remaining == 0)
                                         Button("Decline trip", role: .destructive) { Task { await decide(trip, accept: false) } }
-                                            .buttonStyle(.borderless).disabled(busy || remaining == 0)
+                                            .buttonStyle(.borderless).disabled(busy || !offersOnline || !tripSnapshotAvailable || remaining == 0)
                                     }
                                 }
                             }
-                        }
-                        Section("\(workspace.name) · Branch \(workspace.branchId)") {
-                            Text(workspace.shift.replacingOccurrences(of: "_", with: " ").capitalized)
-                            Text(activeShift && !pendingShiftStop.isEmpty
-                                 ? "Location stopped on this phone. The shift change will sync when connected."
-                                 : position.health(workspace.locationStatus, onDuty: activeShift))
-                                .foregroundStyle(.secondary)
-                            Button("Start shift") { Task { await refresh("ACTIVE") } }.disabled(busy)
-                            Button("Pause shift") { Task { await refresh("PAUSED") } }.disabled(busy)
-                            Button("End shift") { Task { await refresh("OFF_DUTY") } }.disabled(busy)
                         }
                         Section("My deliveries") {
                             if workspace.jobs.isEmpty { Text("No active assignments.") }
@@ -209,8 +248,14 @@ struct RiderWorkspaceView: View {
                             }
                         }
                     }
-                    if !DeviceAccess.read().isEmpty {
-                        DisclosureGroup("Device settings") {
+                    if !token.isEmpty && tab == "Earnings" {
+                        RiderPayoutSection(earnings: earnings, profile: false, token: token, reload: loadEarnings)
+                            .id("earnings-" + token)
+                    }
+                    if !token.isEmpty && tab == "Profile" {
+                        RiderPayoutSection(earnings: earnings, profile: true, token: token, reload: loadEarnings)
+                            .id("profile-" + token)
+                        Section("Device settings") {
                             Button("Enable location for matching") { position.enable() }
                             Button("Enable delivery alerts") { Task { status = await push.enable() } }
                             Text(push.health).font(.footnote).foregroundStyle(.secondary)
@@ -220,7 +265,17 @@ struct RiderWorkspaceView: View {
                         }
                     }
                 }
-                .navigationTitle("Rider workspace")
+                .safeAreaInset(edge: .bottom) {
+                    if !token.isEmpty {
+                        Picker("Workspace", selection: $tab) {
+                            ForEach(["Today", "Earnings", "Profile"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.segmented).padding().background(.regularMaterial)
+                        .onChange(of: tab) { _ in Task { await loadEarnings() } }
+                    }
+                }
+                .navigationTitle("Gokul Rider")
+                .navigationBarTitleDisplayMode(.inline)
                 .tint(accent)
             } else {
                 Text("Gokul Rider").accessibilityAddTraits(.isHeader)
@@ -320,7 +375,8 @@ struct RiderWorkspaceView: View {
         }
         busy = true
         let requestRevision = revision
-        defer { busy = false }
+        changingShift = command == "ACTIVE"
+        defer { busy = false; changingShift = false }
         do {
             if command == "PAUSED" || command == "OFF_DUTY" {
                 guard let command, entered == DeviceAccess.read() else { return }
@@ -341,6 +397,11 @@ struct RiderWorkspaceView: View {
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
             if entered != DeviceAccess.read() { DeviceAccess.save(entered) }
             workspace = result
+            shiftKnown = true
+            if Date().timeIntervalSince(lastEarningsLoad) > 60 {
+                lastEarningsLoad = .now
+                Task { await loadEarnings() }
+            }
             if Date().timeIntervalSince(lastPushSync)>60 {lastPushSync=Date();Task{await push.sync()}}
             activeShift = result.shift == "ACTIVE" || result.shift == "STALE"
             if activeShift && pendingShiftStop.isEmpty {
@@ -355,7 +416,7 @@ struct RiderWorkspaceView: View {
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }
-                trips = []
+                trips.removeAll { $0.state == "OFFERED" }
                 tripSnapshotAvailable = false
                 status = "Trip list unavailable. Refresh to check your assignments."
                 return
@@ -365,8 +426,8 @@ struct RiderWorkspaceView: View {
         } catch {
             guard !Task.isCancelled, phase == .active, revision == requestRevision,
                   token.trimmingCharacters(in: .whitespacesAndNewlines) == entered else { return }
-            workspace = nil
-            trips = []
+            shiftKnown = false
+            trips.removeAll { $0.state == "OFFERED" }
             tripSnapshotAvailable = false
             if let failure = error as? DeviceAPI.Failure, [401,403].contains(failure.status) {
                 pendingShiftStop = ""
@@ -374,6 +435,11 @@ struct RiderWorkspaceView: View {
                 tripRecovery = ""
                 DeviceAccess.clear()
                 token = ""
+                workspace = nil
+                trips = []
+                earnings = nil
+                tab = "Today"
+                lastEarningsLoad = .distantPast
                 activeShift = false
                 position.stop()
                 status = "Device access expired or was revoked. Ask your supervisor to reapprove it."
@@ -381,6 +447,15 @@ struct RiderWorkspaceView: View {
                 status = "Could not confirm your shift. Reconnect and refresh before taking a job."
             }
         }
+    }
+
+    private func loadEarnings() async {
+        let active = token
+        guard !active.isEmpty, active == DeviceAccess.read() else { return }
+        guard let data = try? await DeviceAPI.request("rider/payouts", token: active),
+              let response = try? JSONDecoder().decode(RiderEarnings.self, from: data),
+              !Task.isCancelled, active == DeviceAccess.read() else { return }
+        earnings = response
     }
 
     private func tripHeading(_ trip: Trip) -> String {
@@ -469,6 +544,10 @@ struct RiderWorkspaceView: View {
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast
         token = ""
+        earnings = nil
+        tab = "Today"
+        shiftKnown = false
+        lastEarningsLoad = .distantPast
         workspace = nil
         trips = []
         activeShift = false

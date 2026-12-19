@@ -199,10 +199,12 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/staff/push",
                                                     "/api/mobile/v1/staff/trips",
                                                     "/api/mobile/v1/rider/workspace",
+                                                    "/api/mobile/v1/rider/payouts",
                                                     "/api/mobile/v1/rider/push",
                                                     "/api/mobile/v1/rider/trips",
                                                     "/api/mobile/v1/staff/order-acceptance",
-                                                    "/api/mobile/v1/staff/order-acceptance/{number}")
+                                                    "/api/mobile/v1/staff/order-acceptance/{number}",
+                                                    "/api/mobile/v1/staff/order-acceptance/{number}/details")
                                             .permitAll()
                                             .requestMatchers(
                                                     HttpMethod.POST,
@@ -210,7 +212,10 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/rider/login",
                                                     "/api/mobile/v1/staff/session/renew",
                                                     "/api/mobile/v1/staff/push/test",
+                                                    "/api/mobile/v1/staff/trips/{tripId}/dispatch",
                                                     "/api/mobile/v1/rider/shift",
+                                                    "/api/mobile/v1/rider/payouts",
+                                                    "/api/mobile/v1/rider/payouts/destination",
                                                     "/api/mobile/v1/rider/location",
                                                     "/api/mobile/v1/rider/trips/{tripId}/decision",
                                                     "/api/mobile/v1/rider/trips/{tripId}/pickup-code",

@@ -70,9 +70,11 @@ export default function RiderDeviceRoster({path, authorization, canManage}: {pat
 
     if (!available && !message) return null;
     return <section className="rounded-xl border bg-white p-4">
-        <h2 className="text-lg font-bold">Rider devices and shifts</h2>
+        <h2 className="text-xl font-bold">Rider onboarding and shifts</h2>
+        <p className="my-2 text-sm text-stone-700">Add the rider to this branch, approve their phone, then share the sign-in details directly. Ask the rider to allow precise location before going online.</p>
         {message && <p role="status" className="text-sm">{message}</p>}
-        {credential && <div className="my-3 rounded border p-3">
+        {credential && <div className="my-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+            <h3 className="mb-2 font-bold">Phone approved</h3>
             <p className="mb-2">Username <strong>{credential.username}</strong></p>
             <label htmlFor="rider-token">Device password</label>
             <input id="rider-token" value={credential.token} readOnly autoComplete="off" className="my-2 block w-full rounded border p-2 font-mono" />
