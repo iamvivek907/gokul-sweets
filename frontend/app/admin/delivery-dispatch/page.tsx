@@ -1,5 +1,6 @@
 "use client";
 import DeliveryOperationsPanel from "@/components/admin/DeliveryOperationsPanel";
+import DeliveryEconomicsPanel from "@/components/admin/DeliveryEconomicsPanel";
 import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
 import {T} from "@/lib/language";
@@ -8,6 +9,7 @@ import {T} from "@/lib/language";
 import {useCallback, useEffect, useState} from "react";
 import Link from "next/link";
 import {useAdminAuth} from "@/contexts/AdminAuthContext";
+import {useAdminBranchOptions} from "@/hooks/useAdminBranchOptions";
 import {adminFetch} from "@/services/adminApi";
 import {preferredAdminBranchId, rememberAdminBranchId} from "@/lib/adminBranchSelection";
 
@@ -18,6 +20,7 @@ type Rider = {id: number; displayName: string; active: boolean};
 
 export default function DeliveryDispatchPage() {
     const {profile, authorization, hasPermission} = useAdminAuth();
+    const {branches, error: branchError, retry: retryBranches} = useAdminBranchOptions(profile, authorization);
     const [branchId, setBranchId] = useState<number | null>(null);
     const [rows, setRows] = useState<Row[]>([]);
     const [riders, setRiders] = useState<Rider[]>([]);
@@ -28,7 +31,7 @@ export default function DeliveryDispatchPage() {
     const [orderSearch, setOrderSearch] = useState("");
     const [deliveryStage, setDeliveryStage] = useState("");
     const [orderPage, setOrderPage] = useState(0);
-    const activeBranch = branchId ?? (profile ? preferredAdminBranchId(profile.staffId, profile.branchIds.map(id => ({id}))) : null);
+    const activeBranch = profile ? preferredAdminBranchId(profile.staffId, branches, branchId) : null;
     const path = activeBranch ? `/api/admin/branches/${activeBranch}/delivery-dispatch` : "";
     const refresh = useCallback(async (signal?: AbortSignal) => {
         if (!authorization || !path) return;
@@ -67,8 +70,9 @@ export default function DeliveryDispatchPage() {
         <p className="text-sm">Pilot rider assignments are limited to one order per rider and window. Window times are IST.</p>
         <label className="block"><T text="Branch" />{" "}<select className="ml-2 rounded border p-2" value={activeBranch ?? ""}
             onChange={event => {const next = Number(event.target.value); setRows([]); setRiders([]); setChosen({}); setOrderPage(0); setOrderSearch(""); setDeliveryStage(""); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
-            {profile?.branchIds.map(id => <option key={id} value={id}>{id}</option>)}
+            {branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
         </select></label>
+        {branchError && <p role="alert">{branchError} <button type="button" className="underline" onClick={retryBranches}>Retry</button></p>}
         <button type="button" className="rounded border px-3 py-2" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button>
         {message && <p role="status">{message}</p>}
         {hasPermission("BRANCH_MANAGE") && <form className="flex flex-wrap gap-2" onSubmit={event => {
@@ -80,6 +84,8 @@ export default function DeliveryDispatchPage() {
         {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <RiderDeviceRoster key={`${profile?.staffId}:${path}`} path={path} authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
+        {activeBranch && authorization && hasPermission("REPORT_VIEW") && <DeliveryEconomicsPanel
+            key={`economics:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} />}
         <section className="space-y-3" aria-label="Delivery orders">
             <h2 className="text-xl font-bold">Delivery orders</h2>
             <div className="flex flex-wrap gap-3">

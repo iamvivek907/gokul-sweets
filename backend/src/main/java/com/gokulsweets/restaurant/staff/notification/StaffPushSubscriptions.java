@@ -20,6 +20,20 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class StaffPushSubscriptions {
 
+    private static final String REQUEUE_ON_RECONNECT =
+            """
+ON CONFLICT (event_id, subscription_id) WHERE channel='PUSH' DO UPDATE
+SET catch_up=TRUE,
+    state=CASE WHEN d.state IN ('SKIPPED','FAILED') THEN 'QUEUED' ELSE d.state END,
+    attempts=CASE WHEN d.state='FAILED' THEN 2
+                  WHEN d.state='SKIPPED' THEN LEAST(d.attempts, 2) ELSE d.attempts END,
+    next_attempt_at=CASE WHEN d.state IN ('SKIPPED','FAILED') THEN CURRENT_TIMESTAMP ELSE d.next_attempt_at END,
+    reconnect_retry_used=d.reconnect_retry_used OR d.state='FAILED'
+WHERE d.state IN ('QUEUED','SENDING','SKIPPED')
+   OR (d.state='FAILED' AND d.attempts=3 AND NOT d.reconnect_retry_used
+       AND (d.last_http_status IS NULL OR d.last_http_status=429 OR d.last_http_status>=500))
+""";
+
     private final JdbcTemplate jdbc;
 
     private final StaffSessionService sessions;
@@ -288,6 +302,8 @@ RETURNING s.id
                                 input.authSecret());
                 if (restored.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
                 if (old != null && old.paused()) queuePendingOrders(staffId, restored.getFirst());
+                if (old != null && (old.paused() || !old.session().equals(session)))
+                    queuePendingSupport(staffId, restored.getFirst());
                 return new Result(restored.getFirst(), false);
             }
             if (differentOwner && !old.inactive() && !sameDevice)
@@ -362,24 +378,51 @@ JOIN staff_users u ON u.id=?
 WHERE o.order_status='CONFIRMED' AND e.environment=? AND e.kind='NEW_ORDER' AND
 """
                             + StaffOrderAlerts.ELIGIBLE
-                            + """
-ON CONFLICT (event_id, subscription_id) WHERE channel='PUSH' DO UPDATE
-SET catch_up=TRUE,
-    state=CASE WHEN d.state IN ('SKIPPED','FAILED') THEN 'QUEUED' ELSE d.state END,
-    attempts=CASE WHEN d.state='FAILED' THEN 2
-                  WHEN d.state='SKIPPED' THEN LEAST(d.attempts, 2) ELSE d.attempts END,
-    next_attempt_at=CASE WHEN d.state IN ('SKIPPED','FAILED') THEN CURRENT_TIMESTAMP ELSE d.next_attempt_at END,
-    reconnect_retry_used=d.reconnect_retry_used OR d.state='FAILED'
-WHERE d.state IN ('QUEUED','SENDING','SKIPPED')
-   OR (d.state='FAILED' AND d.attempts=3 AND NOT d.reconnect_retry_used
-       AND (d.last_http_status IS NULL OR d.last_http_status=429 OR d.last_http_status>=500))
-""",
+                            + REQUEUE_ON_RECONNECT,
                     deviceId,
                     staffId,
                     alerts.scope());
         } finally {
             MethodTiming.finish(
                     started, StaffPushSubscriptions.class, "queuePendingOrders(long,UUID)");
+        }
+    }
+
+    /**
+     * Queues the latest unread alert per case still waiting on its current assignee. Uses the
+     * restored device and the same live permissions as ordinary delivery. A delivered alert is
+     * never sent again to that device on reconnect.
+     *
+     * @param staffId the verified owner of the restored registration
+     * @param deviceId the existing registration bound to the current session
+     */
+    private void queuePendingSupport(long staffId, UUID deviceId) {
+        long started =
+                MethodTiming.start(StaffPushSubscriptions.class, "queuePendingSupport(long,UUID)");
+        try {
+            jdbc.update(
+                    """
+INSERT INTO staff_alert_deliveries AS d(event_id, staff_id, channel, subscription_id, catch_up)
+SELECT e.id,u.id,'PUSH',?,TRUE
+FROM customer_support_cases c JOIN staff_users u ON u.id=c.assigned_staff_id
+JOIN LATERAL (
+    SELECT a.* FROM staff_order_alerts a WHERE a.support_case_id=c.id
+        AND a.environment=c.environment AND a.target_staff_id=u.id
+        AND a.branch_id IS NOT DISTINCT FROM c.branch_id
+    ORDER BY a.id DESC LIMIT 1
+) e ON TRUE
+WHERE c.environment=? AND u.id=? AND c.needs_staff_since IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM staff_order_alert_reads r WHERE r.event_id=e.id AND r.staff_id=u.id)
+  AND
+"""
+                            + StaffOrderAlerts.ELIGIBLE
+                            + REQUEUE_ON_RECONNECT,
+                    deviceId,
+                    alerts.scope(),
+                    staffId);
+        } finally {
+            MethodTiming.finish(
+                    started, StaffPushSubscriptions.class, "queuePendingSupport(long,UUID)");
         }
     }
 

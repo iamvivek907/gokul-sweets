@@ -36,7 +36,7 @@ export default function StaffNotificationsPage() {
         }
     }, [profile, query]);
     useEffect(() => {
-        if (!profile || !hasPermission("ORDER_VIEW")) return;
+        if (!profile || !(hasPermission("ORDER_VIEW") || hasPermission("CUSTOMER_VIEW"))) return;
         const controller = new AbortController();
         let pending = false;
         async function refresh(showError = false) {
@@ -92,7 +92,7 @@ export default function StaffNotificationsPage() {
             setMessage("Device notification displayed. This tests the phone notification channel, not server push delivery. If silent, check notification Sound, volume and Do Not Disturb.");
         });
     }
-    if (profile && !hasPermission("ORDER_VIEW")) return <p className="p-6">You need order-view permission to use staff alerts.</p>;
+    if (profile && !(hasPermission("ORDER_VIEW") || hasPermission("CUSTOMER_VIEW"))) return <p className="p-6">You need order-view or customer-view permission to use staff alerts.</p>;
     if (settings && settings.staffId !== profile?.staffId) return <p role="status" className="p-6">Loading your staff alerts…</p>;
     return <main className="mx-auto max-w-4xl p-4 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-[#c88a20]">Your branch operations</p><h1 className="mt-1 text-2xl font-bold text-[#173c39]">Staff notifications</h1></div>
@@ -160,7 +160,11 @@ export default function StaffNotificationsPage() {
                     <p className="mt-3 break-words text-sm leading-6">{item.event.message}</p>
                     <time dateTime={item.event.createdAt} className="mt-3 block text-xs text-[#756763]">{formatBusinessTimestamp(item.event.createdAt, {day: "numeric", month: "short", hour: "numeric", minute: "2-digit"})} IST · {item.readAt ? "Read" : "Unread"}</time>
                     {item.emailState && <p className="mt-2 text-xs">Email follow-up: {item.emailState === "ACCEPTED" ? "accepted by provider; inbox delivery not confirmed" : item.emailState === "FAILED" ? "could not send; use the queue" : item.emailState === "SKIPPED" ? "skipped after action or configuration changed" : "waiting or retrying"}.</p>}
-                    <div className="mt-3 flex flex-wrap gap-4"><Link href={item.event.targetUrl??`/admin/orders/${encodeURIComponent(item.event.orderNumber)}`} className="flex min-h-11 items-center text-sm font-bold text-[#173c39] underline">{item.event.enquiryId?"Open bulk request":"Open order"} {item.event.customerOrderNumber != null ? `#${item.event.customerOrderNumber}` : item.event.orderNumber}</Link>
+                    <div className="mt-3 flex flex-wrap gap-4"><Link href={item.event.targetUrl??`/admin/orders/${encodeURIComponent(item.event.orderNumber)}`} className="flex min-h-11 items-center text-sm font-bold text-[#173c39] underline">
+                        {item.event.kind === "SUPPORT_CUSTOMER_UPDATE" ? "Open support case" : <>
+                            {item.event.enquiryId ? "Open bulk request" : "Open order"} {item.event.customerOrderNumber != null ? `#${item.event.customerOrderNumber}` : item.event.orderNumber}
+                        </>}
+                    </Link>
                         {!item.readAt && <button type="button" disabled={busy} onClick={() => void perform(async () => {
                             await staffAlertsRequest(`/${item.event.id}/read`, {method: "PUT"}); await load(); window.dispatchEvent(new Event("gokul-staff-inbox-changed"));
                         })} className="min-h-11 text-sm underline">Mark as read</button>}</div>

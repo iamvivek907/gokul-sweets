@@ -187,6 +187,9 @@ public class EnhancementProperties {
     /** SCRUM-31: reviewed, versioned delivery costs; OFF until finance approves inputs. */
     private boolean deliveryEconomics;
 
+    /** Enables verified customer cases and the branch support inbox. */
+    private boolean customerSupport;
+
     /** SCRUM-32: supervised rider assignment and exception board, OFF during migration. */
     private boolean deliveryDispatchPilot;
 

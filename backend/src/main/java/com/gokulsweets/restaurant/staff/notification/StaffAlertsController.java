@@ -66,7 +66,8 @@ public class StaffAlertsController {
     /**
      * Returns staff information for staff alerts.
      *
-     * <p>Authorization checks include {@code PermissionName.ORDER_VIEW}.
+     * <p>Staff can use the shared inbox with order-view or customer-view permission. Individual
+     * alerts still require the permissions and branch access of their source.
      *
      * @return the value of {@code authorization.getCurrentStaff().getId()}
      */
@@ -74,7 +75,19 @@ public class StaffAlertsController {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(StaffAlertsController.class, "staff()");
         try {
-            authorization.requirePermission(PermissionName.ORDER_VIEW);
+            var authentication =
+                    org.springframework.security.core.context.SecurityContextHolder.getContext()
+                            .getAuthentication();
+            boolean support =
+                    authentication != null
+                            && authentication.getAuthorities().stream()
+                                    .anyMatch(
+                                            authority ->
+                                                    PermissionName.CUSTOMER_VIEW
+                                                            .name()
+                                                            .equals(authority.getAuthority()));
+            authorization.requirePermission(
+                    support ? PermissionName.CUSTOMER_VIEW : PermissionName.ORDER_VIEW);
             return authorization.getCurrentStaff().getId();
         } finally {
             MethodTiming.finish(__gokulMethodStartedNanos, StaffAlertsController.class, "staff()");

@@ -18,7 +18,7 @@ function inboxRequest<T>(path: string, options: Parameters<typeof apiClient<T>>[
 }
 
 const base = "/api/customer/identity";
-type Message = {id: number; eventKey: string; kind: string; targetType: "ORDER" | "OCCASION";
+type Message = {id: number; eventKey: string; kind: string; targetType: "ORDER" | "OCCASION" | "SUPPORT";
     targetId: string; title: string; message: string; deliveryState: string; createdAt: string; readAt: string | null};
 type Inbox = {messages: Message[]; unreadCount: number; nextBefore: number | null; readThrough?: number};
 type Preferences = {offerInboxEnabled: boolean; marketingConsentGranted: boolean};
@@ -123,6 +123,10 @@ export default function CustomerNotificationInbox() {
                     <h3 className="notification-section-heading mb-3 text-sm font-semibold">{unread ? "Unread" : "Read"} <span>· {groups.length}</span></h3>
                     <ul className="space-y-3">{groups.map(({target, events}) => {
                         const item = events[0];
+                        const encoded = encodeURIComponent(item.targetId);
+                        const destination = item.targetType === "ORDER" ? `/orders/${encoded}`
+                            : item.targetType === "SUPPORT" ? `/profile/support?case=${encoded}`
+                            : `/occasions/requests?enquiry=${encoded}`;
                         const unreadCount = events.filter(event => !event.readAt).length;
                         const tone = /FAIL|CANCEL|REFUND|CHANGED/.test(item.kind) ? "attention" : /PAID|CONFIRMED|READY|PICKED_UP|DELIVERED/.test(item.kind) ? "success" : "update";
                         return <li key={target} className="notification-group overflow-hidden rounded-2xl border border-[#eadfd6]" data-notification-tone={tone} data-unread={unreadCount > 0}>
@@ -130,7 +134,7 @@ export default function CustomerNotificationInbox() {
                                 <div className="flex items-start gap-3">
                                     <span className="notification-kind-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#f5e9dd] text-[#7a1625]"><NotificationIcon kind={item.kind} /></span>
                                     <div className="min-w-0 flex-1">
-                                        <p className="notification-kind-label text-xs text-[#756763]">{item.targetType === "ORDER" ? "Order update" : "Bulk order update"}</p>
+                                        <p className="notification-kind-label text-xs text-[#756763]"><T text={item.targetType === "ORDER" ? "Order update" : item.targetType === "SUPPORT" ? "Support update" : "Bulk order update"} /></p>
                                         <h4 className="notification-title font-semibold">{item.title}</h4>
                                     </div>
                                     {unreadCount > 0 && <span className="notification-unread-dot h-2 w-2 shrink-0 rounded-full bg-[#2359ac]" role="img" aria-label={`${unreadCount} unread update${unreadCount === 1 ? "" : "s"}`} />}
@@ -138,8 +142,8 @@ export default function CustomerNotificationInbox() {
                                 <p className="notification-message mt-2 text-sm leading-6">{item.message}</p>
                                 <time dateTime={item.createdAt} className="mt-2 block text-xs text-[#756763]">{formatBusinessTimestamp(item.createdAt, {day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit"})} IST</time>
                                 <div className="notification-actions mt-3 flex flex-wrap items-center gap-3">
-                                    <Link onClick={() => void acknowledgeTarget(item)} className="flex min-h-11 items-center text-sm font-semibold underline" href={item.targetType === "ORDER" ? `/orders/${encodeURIComponent(item.targetId)}` : `/occasions/requests?enquiry=${encodeURIComponent(item.targetId)}`}>
-                                        {item.targetType === "ORDER" ? "View order" : "View bulk request"}</Link>
+                                    <Link onClick={() => void acknowledgeTarget(item)} className="flex min-h-11 items-center text-sm font-semibold underline" href={destination}>
+                                        <T text={item.targetType === "ORDER" ? "View order" : item.targetType === "SUPPORT" ? "View support case" : "View bulk request"}/></Link>
                                     {["PICKED_UP", "DELIVERED"].includes(item.kind) && <Link href={`/orders/${encodeURIComponent(item.targetId)}#order-review`} onClick={() => void acknowledgeTarget(item)} className="notification-review-action flex min-h-11 items-center rounded-full bg-[#143936] px-4 text-sm font-semibold text-white"><T text="Share an optional review"/></Link>}
                                     {!item.readAt && <button type="button" disabled={busy} className="min-h-11 text-sm underline disabled:opacity-50" onClick={() => void perform(async () => {
                                         await inboxRequest<void>(`${base}/notifications/${item.id}/read`, {method: "PUT", credentials: "include"}); await load();

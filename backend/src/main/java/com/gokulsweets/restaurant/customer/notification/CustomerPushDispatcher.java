@@ -302,9 +302,11 @@ WHERE id = ? AND state = 'SENDING' AND lease_token = ?
             String encoded =
                     java.net.URLEncoder.encode(id, java.nio.charset.StandardCharsets.UTF_8)
                             .replace("+", "%20");
-            return "ORDER".equals(type)
-                    ? "/orders/" + encoded
-                    : "/occasions/requests?enquiry=" + encoded;
+            return switch (type) {
+                case "ORDER" -> "/orders/" + encoded;
+                case "SUPPORT" -> "/profile/support?case=" + encoded;
+                default -> "/occasions/requests?enquiry=" + encoded;
+            };
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

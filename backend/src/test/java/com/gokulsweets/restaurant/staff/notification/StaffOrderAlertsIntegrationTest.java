@@ -900,6 +900,113 @@ VALUES (?,?,now(),now()+interval '3 minutes',now()+interval '1 minute',?,?,?)
     }
 
     @Test
+    void expiredStaffSessionCatchesUpOnlyTheLatestUnreadSupportAlert() throws Exception {
+        var browser = input("support-catch-up-" + UUID.randomUUID());
+        var device = subscriptions.subscribe(staff, cookie, browser);
+        var restoration =
+                new StaffPushSubscriptions.Input(
+                        browser.endpoint(), browser.publicKey(), browser.authSecret(), device.id());
+        jdbc.update(
+                """
+INSERT INTO role_permissions(role_id,permission_id) SELECT ?,id FROM permissions WHERE name='CUSTOMER_VIEW'
+""",
+                role);
+        jdbc.update(
+                """
+UPDATE staff_sessions SET expires_at=clock_timestamp()-interval '1 hour' WHERE token_hash=?
+""",
+                StaffSessionService.hash(cookie));
+        var reference = UUID.randomUUID();
+        jdbc.update(
+                """
+INSERT INTO customer_support_cases(id,environment,subject_id,branch_id,request_key,category,priority,
+    assigned_staff_id,state)
+VALUES (?,'DEV',?,?,?,'GENERAL','NORMAL',?,'ASSIGNED')
+""",
+                reference,
+                UUID.randomUUID(),
+                branch,
+                UUID.randomUUID(),
+                staff);
+        alerts.supportCustomerUpdated("DEV", reference, 1);
+        alerts.supportCustomerUpdated("DEV", reference, 2);
+        jdbc.update(
+                """
+UPDATE staff_order_alerts SET created_at=clock_timestamp()-interval '15 minutes' WHERE support_case_id=?
+""",
+                reference);
+        long latest =
+                jdbc.queryForObject(
+                        "SELECT max(id) FROM staff_order_alerts WHERE support_case_id=?",
+                        Long.class,
+                        reference);
+        var other = UUID.randomUUID();
+        jdbc.update(
+                """
+INSERT INTO customer_support_cases(id,environment,subject_id,branch_id,request_key,category,priority,
+    assigned_staff_id,state)
+VALUES (?,'DEV',?,?,?,'GENERAL','NORMAL',?,'ASSIGNED')
+""",
+                other,
+                UUID.randomUUID(),
+                branch,
+                UUID.randomUUID(),
+                staff);
+        alerts.supportCustomerUpdated("DEV", other, 1);
+        long read =
+                jdbc.queryForObject(
+                        "SELECT id FROM staff_order_alerts WHERE support_case_id=?",
+                        Long.class,
+                        other);
+        alerts.markRead(staff, read);
+
+        subscriptions.subscribe(staff, issueFor(staff), restoration);
+        subscriptions.subscribe(staff, issueFor(staff), restoration);
+        assertThat(
+                        jdbc.queryForList(
+                                """
+SELECT e.id FROM staff_alert_deliveries d JOIN staff_order_alerts e ON e.id=d.event_id
+WHERE d.subscription_id=? AND e.support_case_id IS NOT NULL AND d.catch_up
+""",
+                                Long.class,
+                                device.id()))
+                .containsExactly(latest);
+
+        boolean supportEnabled = flags.isCustomerSupport();
+        boolean identityEnabled = flags.isCustomerOtpIdentity();
+        try {
+            flags.setCustomerSupport(true);
+            flags.setCustomerOtpIdentity(true);
+            when(push.sendStaff(
+                            anyString(),
+                            anyString(),
+                            anyString(),
+                            eq(latest),
+                            anyString(),
+                            anyString(),
+                            anyString(),
+                            eq(device.id())))
+                    .thenReturn(201);
+            dispatcher.dispatchBatch();
+            subscriptions.subscribe(staff, issueFor(staff), restoration);
+            dispatcher.dispatchBatch();
+            verify(push, times(1))
+                    .sendStaff(
+                            anyString(),
+                            anyString(),
+                            anyString(),
+                            eq(latest),
+                            anyString(),
+                            anyString(),
+                            anyString(),
+                            eq(device.id()));
+        } finally {
+            flags.setCustomerSupport(supportEnabled);
+            flags.setCustomerOtpIdentity(identityEnabled);
+        }
+    }
+
+    @Test
     void restoredPhoneAlertsOnceForAnOlderOrderThatStillNeedsAction() throws Exception {
         var browser = input("catch-up-phone-" + UUID.randomUUID());
         var device = subscriptions.subscribe(staff, cookie, browser);

@@ -61,10 +61,13 @@ try{
   else assert.equal(await page.locator('.mobile-order-cancellation').count(),0);
   order.orderStatus='CANCELLED';order.paymentStatus='REFUNDED';
   await page.goto(`${base}/orders/CORRECTION-TEST`);
-  await page.getByText('Refund confirmed',{exact:true}).waitFor();
-  await page.getByText('Refund amount ₹100.00 · ₹12.00 additional charges retained.',{exact:true}).waitFor();
+  const refundResult=page.locator('.mobile-order-cancellation').getByRole('status');
+  await refundResult.getByText('Partial refund confirmed',{exact:true}).waitFor();
+  assert.deepEqual(await refundResult.locator('dt').allTextContents(),['Refund amount','Charges retained']);
+  assert.deepEqual(await refundResult.locator('dd').allTextContents(),['₹100.00','₹12.00']);
   fullRefund=true;await page.getByRole('button',{name:'Refresh refund status',exact:true}).click();
-  await page.getByText('Refund amount ₹112.00 · ₹0.00 additional charges retained.',{exact:true}).waitFor();
+  await refundResult.getByText('Refund confirmed',{exact:true}).waitFor();
+  assert.deepEqual(await refundResult.locator('dd').allTextContents(),['₹112.00','₹0.00']);
   assert.doesNotMatch(await page.locator('.mobile-order-cancellation').innerText(),/food refund/i);
   await page.getByText('refund_provider_test_123',{exact:true}).waitFor();
   await page.getByText('GKC-merchant-refund-test',{exact:true}).waitFor();

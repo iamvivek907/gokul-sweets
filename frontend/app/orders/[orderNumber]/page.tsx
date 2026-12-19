@@ -6,6 +6,7 @@ import {ApiError} from "@/services/apiClient";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {orderDisplayNumber} from "@/lib/orderDisplayNumber";
 import OrderCancellation from "@/components/order/OrderCancellation";
+import OrderHelpActions from "@/components/order/OrderHelpActions";
 import DeliveryTimeline from "@/components/order/DeliveryTimeline";
 import {preservesDeliveryProgress} from "@/lib/deliveryTimeline";
 import MobileOrderDetail from "@/components/order/MobileOrderDetail";
@@ -418,6 +419,8 @@ export default function OrderDetailPage() {
         <NotificationReadOnOpen orderNumber={orderNumber} />
         {currentOrder.refreshError && <p role="alert" className="m-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">{currentOrder.refreshError} <button type="button" disabled={refreshing} onClick={() => void handleRefresh()}><T text="Try again" /></button></p>}
         <MobileOrderDetail order={order} status={status} onRefresh={() => void handleRefresh()} trackingEnabled={trackingEnabled} pastPickupWindow={pastPickupWindow} liveTrackingUnavailable={!!currentOrder.refreshError} />
+        {features.customerSupport && <div className="mx-auto max-w-3xl px-4 pb-12"><OrderHelpActions
+            key={order.orderNumber} order={order} features={features} compact /></div>}
     </AppShell>;
 
     return (
@@ -486,6 +489,8 @@ export default function OrderDetailPage() {
                     )}
 
                     {["REFUND_PENDING","REFUNDED","REFUND_FAILED"].includes(order.paymentStatus??"") && <OrderCancellation orderNumber={order.orderNumber} onChanged={() => void handleRefresh()} />}
+                    {features?.customerSupport && <div className="mt-5"><OrderHelpActions
+                        key={order.orderNumber} order={order} features={features} compact={false} /></div>}
 
                     {showOperationalTimeline && !awaitingBranch && (
                         <div className="mt-7">

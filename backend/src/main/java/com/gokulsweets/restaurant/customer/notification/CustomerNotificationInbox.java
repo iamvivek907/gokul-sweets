@@ -647,7 +647,7 @@ WHERE environment=? AND subject_id=? AND id<=?
                         "markTargetRead(String,UUID,String,String,Long)");
         try {
             if (type == null
-                    || !List.of("ORDER", "OCCASION").contains(type)
+                    || !List.of("ORDER", "OCCASION", "SUPPORT").contains(type)
                     || target == null
                     || target.isBlank()
                     || target.length() > 80

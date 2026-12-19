@@ -110,6 +110,43 @@ class TripOptimizerTest {
     }
 
     @Test
+    void earliestSafePickupWinsBeforeCostAndDoesNotDependOnInputOrder() {
+        var urgent = new TripOptimizer.Order(1, now, now + 1800, 180, 1, 1);
+        var cheaper = new TripOptimizer.Order(2, now, now + 1800, 1200, 1, 2);
+        long[][] travel = {{0, 250, 30}, {250, 0, 220}, {30, 220, 0}};
+        var local = new TripOptimizer.Matrix(travel, travel);
+        var riders =
+                List.of(
+                        new TripOptimizer.Rider(1, now, 0, 1, Set.of(1L, 2L), 60),
+                        new TripOptimizer.Rider(2, now, 0, 1, Set.of(1L, 2L), 0));
+        var plan = optimizer.optimize(List.of(cheaper, urgent), riders.subList(0, 1), local, now);
+        assertThat(plan.unserved()).containsExactly(2L);
+        var reordered =
+                optimizer.optimize(List.of(urgent, cheaper), riders.subList(0, 1), local, now);
+        assertThat(reordered).isEqualTo(plan);
+        var fair = optimizer.optimize(List.of(urgent), riders, local, now);
+        assertThat(fair.trips()).extracting(TripOptimizer.Trip::riderId).containsExactly(2L);
+        assertThat(optimizer.optimize(List.of(urgent), riders.reversed(), local, now))
+                .isEqualTo(fair);
+    }
+
+    @Test
+    void equallyUrgentOrdersUseDispatchCostBeforeOrderId() {
+        var expensive = new TripOptimizer.Order(1, now, now + 3000, 300, 1, 1);
+        var cheaper = new TripOptimizer.Order(2, now, now + 3000, 300, 1, 2);
+        var rider = new TripOptimizer.Rider(1, now, 0, 1, Set.of(1L, 2L), 0);
+        var distances = new long[][] {{0, 8000, 600}, {8000, 0, 8600}, {600, 8600, 0}};
+        var seconds = new long[][] {{0, 300, 45}, {300, 0, 310}, {45, 310, 0}};
+        var travel = new TripOptimizer.Matrix(seconds, distances);
+
+        var plan = optimizer.optimize(List.of(expensive, cheaper), List.of(rider), travel, now);
+
+        assertThat(plan.unserved()).containsExactly(1L);
+        assertThat(optimizer.optimize(List.of(cheaper, expensive), List.of(rider), travel, now))
+                .isEqualTo(plan);
+    }
+
+    @Test
     void staggeredArrivalRequiresPreviouslyAcceptedOrderInRevisedOffer() {
         var initial =
                 optimizer.optimize(

@@ -25,7 +25,7 @@ export default function StaffNotificationBell() {
     const [count, setCount] = useState<number | null>(null);
     useEffect(() => {
         if (!profile) return;
-        const canViewOrders = hasPermission("ORDER_VIEW");
+        const canViewAlerts = hasPermission("ORDER_VIEW") || hasPermission("CUSTOMER_VIEW");
         let active = true, busy = false, localHandoffChecked = false, serverHandoffChecked = false;
         let retryAt = 0, failures = 0;
         const controller = new AbortController();
@@ -46,7 +46,7 @@ export default function StaffNotificationBell() {
                 const stored = await resolveConfirmedStaffAlertDevice(staffId);
                 const permitted = supportsStaffPush() && Notification.permission === "granted";
                 let device = permitted ? stored : null;
-                if (!canViewOrders) {
+                if (!canViewAlerts) {
                     if ((!serverHandoffChecked || !localHandoffChecked) && permitted && Date.now() >= retryAt) {
                         try {
                             if (!serverHandoffChecked) {
@@ -161,7 +161,7 @@ export default function StaffNotificationBell() {
         }
     }
 
-    if (!profile || !hasPermission("ORDER_VIEW")) return null;
+    if (!profile || !(hasPermission("ORDER_VIEW") || hasPermission("CUSTOMER_VIEW"))) return null;
     const offer = isStandalone && !verificationFailed && (!dismissed || needsRepair) && setup?.staffId === profile.staffId && pathname !== "/admin/staff-notifications";
     return <>
         {count !== null && <Link href="/admin/staff-notifications" aria-label={`Staff alerts, ${count} unread`}

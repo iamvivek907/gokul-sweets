@@ -69,7 +69,8 @@ public class TripOptimizer {
     public record Plan(List<Trip> trips, List<Long> unserved, int candidates) {}
 
     /** Internal immutable planning state. */
-    private record Solution(List<Trip> trips, double cost) {}
+    private record Solution(
+            List<Trip> trips, double cost, double recentPayout, int forecastRiders) {}
 
     /** Solves all disjoint feasible groups for at most twelve orders and a bounded fleet. */
     public Plan optimize(List<Order> orders, List<Rider> riders, Matrix matrix, long now) {
@@ -96,24 +97,42 @@ public class TripOptimizer {
         try {
             if (orders.size() > 12 || riders.size() > 20)
                 throw new IllegalArgumentException("Planning horizon exceeds configured bound.");
-            Map<Integer, Solution> solutions = new HashMap<>();
-            solutions.put(0, new Solution(List.of(), 0));
+            orders = pickupPriority(orders, matrix);
+            Map<Integer, Solution> solutions = new TreeMap<>();
+            solutions.put(0, new Solution(List.of(), 0, 0, 0));
             int count = 0;
-            for (var rider : riders) {
-                Map<Integer, Trip> candidates = new HashMap<>();
+            for (var rider : riders.stream().sorted(Comparator.comparingLong(Rider::id)).toList()) {
+                Map<Integer, Trip> candidates = new TreeMap<>();
                 enumerate(orders, rider, matrix, now, 0, new ArrayList<>(), candidates);
                 count += candidates.size();
-                Map<Integer, Solution> next = new HashMap<>(solutions);
+                Map<Integer, Solution> next = new TreeMap<>(solutions);
                 for (var existing : solutions.entrySet())
                     for (var candidate : candidates.entrySet()) {
                         if ((existing.getKey() & candidate.getKey()) != 0) continue;
                         int mask = existing.getKey() | candidate.getKey();
-                        double cost = existing.getValue().cost() + candidate.getValue().cost();
+                        var prior = existing.getValue();
+                        double cost = prior.cost() + candidate.getValue().cost();
+                        double recentPayout =
+                                prior.recentPayout() + Math.max(0, rider.recentPayoutEstimate());
+                        int forecastRiders =
+                                prior.forecastRiders() + (rider.available() > now ? 1 : 0);
                         var previous = next.get(mask);
-                        if (previous == null || cost < previous.cost() - 0.000001) {
-                            var trips = new ArrayList<>(existing.getValue().trips());
+                        if (previous == null
+                                || cost < previous.cost() - 0.000001
+                                || (Math.abs(cost - previous.cost()) < 0.000001
+                                        && (recentPayout < previous.recentPayout()
+                                                || (recentPayout == previous.recentPayout()
+                                                        && forecastRiders
+                                                                < previous.forecastRiders())))) {
+                            var trips = new ArrayList<>(prior.trips());
                             trips.add(candidate.getValue());
-                            next.put(mask, new Solution(List.copyOf(trips), cost));
+                            next.put(
+                                    mask,
+                                    new Solution(
+                                            List.copyOf(trips),
+                                            cost,
+                                            recentPayout,
+                                            forecastRiders));
                         }
                     }
                 solutions = next;
@@ -123,28 +142,11 @@ public class TripOptimizer {
                 if (mandatory.contains(orders.get(i).id())) required |= 1 << i;
             if (Integer.bitCount(required) != mandatory.size())
                 return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
+            var priorityGroups = pickupGroups(orders, matrix);
             int best = -1;
             for (int mask : solutions.keySet()) {
                 if ((mask & required) != required) continue;
-                if (best < 0
-                        || Integer.bitCount(mask) > Integer.bitCount(best)
-                        || (Integer.bitCount(mask) == Integer.bitCount(best)
-                                && (urgency(orders, mask) > urgency(orders, best)
-                                        || (urgency(orders, mask) == urgency(orders, best)
-                                                && (solutions.get(mask).cost()
-                                                                < solutions.get(best).cost()
-                                                                        - 0.000001
-                                                        || (Math.abs(
-                                                                                solutions
-                                                                                                .get(
-                                                                                                        mask)
-                                                                                                .cost()
-                                                                                        - solutions
-                                                                                                .get(
-                                                                                                        best)
-                                                                                                .cost())
-                                                                        < 0.000001
-                                                                && mask < best)))))) best = mask;
+                if (best < 0 || preferred(mask, best, priorityGroups, solutions)) best = mask;
             }
             if (best < 0)
                 return new Plan(List.of(), orders.stream().map(Order::id).toList(), count);
@@ -160,16 +162,98 @@ public class TripOptimizer {
         }
     }
 
-    /** Prioritizes serving the earliest deadlines when equal numbers can be delivered. */
-    private long urgency(List<Order> orders, int mask) {
-        final long started = MethodTiming.start(TripOptimizer.class, "urgency(List<Order>,int)");
+    /** Compares feasible plans by coverage, pickup urgency, cost, fairness and stable order. */
+    private boolean preferred(
+            int candidate,
+            int current,
+            List<Integer> priorityGroups,
+            Map<Integer, Solution> plans) {
+        final long started =
+                MethodTiming.start(
+                        TripOptimizer.class,
+                        "preferred(int,int,List<Integer>,Map<Integer,Solution>)");
         try {
-            long priority = 0;
-            for (int i = 0; i < orders.size(); i++)
-                if ((mask & (1 << i)) != 0) priority += orders.size() - i;
-            return priority;
+            int coverage = Integer.bitCount(candidate) - Integer.bitCount(current);
+            if (coverage != 0) return coverage > 0;
+            for (int group : priorityGroups) {
+                int urgency =
+                        Integer.bitCount(candidate & group) - Integer.bitCount(current & group);
+                if (urgency != 0) return urgency > 0;
+            }
+            Solution next = plans.get(candidate);
+            Solution best = plans.get(current);
+            double cost = next.cost() - best.cost();
+            if (Math.abs(cost) >= 0.000001) return cost < 0;
+            int fairness = Double.compare(next.recentPayout(), best.recentPayout());
+            if (fairness != 0) return fairness < 0;
+            if (next.forecastRiders() != best.forecastRiders())
+                return next.forecastRiders() < best.forecastRiders();
+            return (candidate & Integer.lowestOneBit(candidate ^ current)) != 0;
         } finally {
-            MethodTiming.finish(started, TripOptimizer.class, "urgency(List<Order>,int)");
+            MethodTiming.finish(
+                    started,
+                    TripOptimizer.class,
+                    "preferred(int,int,List<Integer>,Map<Integer,Solution>)");
+        }
+    }
+
+    /** Groups equally urgent orders so their IDs cannot take precedence over plan cost. */
+    private List<Integer> pickupGroups(List<Order> orders, Matrix matrix) {
+        final long started =
+                MethodTiming.start(TripOptimizer.class, "pickupGroups(List<Order>,Matrix)");
+        try {
+            var groups = new ArrayList<Integer>();
+            int mask = 0;
+            long cutoff = 0;
+            long deadline = 0;
+            for (int i = 0; i < orders.size(); i++) {
+                var order = orders.get(i);
+                long nextCutoff = pickupCutoff(order, matrix);
+                if (mask != 0 && (nextCutoff != cutoff || order.deadline() != deadline)) {
+                    groups.add(mask);
+                    mask = 0;
+                }
+                mask |= 1 << i;
+                cutoff = nextCutoff;
+                deadline = order.deadline();
+            }
+            if (mask != 0) groups.add(mask);
+            return groups;
+        } finally {
+            MethodTiming.finish(started, TripOptimizer.class, "pickupGroups(List<Order>,Matrix)");
+        }
+    }
+
+    /**
+     * Ranks orders by their safe pickup cutoff. The direct trip estimates urgency only, since each
+     * actual route must independently satisfy holding limits and every delivery window.
+     */
+    private List<Order> pickupPriority(List<Order> orders, Matrix matrix) {
+        final long started =
+                MethodTiming.start(TripOptimizer.class, "pickupPriority(List<Order>,Matrix)");
+        try {
+            return orders.stream()
+                    .sorted(
+                            Comparator.comparingLong((Order o) -> pickupCutoff(o, matrix))
+                                    .thenComparingLong(Order::deadline)
+                                    .thenComparingLong(Order::id))
+                    .toList();
+        } finally {
+            MethodTiming.finish(started, TripOptimizer.class, "pickupPriority(List<Order>,Matrix)");
+        }
+    }
+
+    /**
+     * Estimates the latest departure that respects both holding and the direct delivery promise.
+     */
+    private long pickupCutoff(Order order, Matrix matrix) {
+        final long started = MethodTiming.start(TripOptimizer.class, "pickupCutoff(Order,Matrix)");
+        try {
+            return Math.min(
+                    order.ready() + order.holdSeconds(),
+                    order.deadline() - Math.max(0, matrix.seconds()[0][order.point()]) - 90);
+        } finally {
+            MethodTiming.finish(started, TripOptimizer.class, "pickupCutoff(Order,Matrix)");
         }
     }
 
@@ -295,6 +379,7 @@ public class TripOptimizer {
                         TripOptimizer.class,
                         "selectCandidates(List<Order>,List<Rider>,Matrix,long,Set<Long>)");
         try {
+            pool = pickupPriority(pool, matrix);
             Set<Long> selected = new LinkedHashSet<>(mandatory);
             Set<Long> viable = new HashSet<>(mandatory);
             if (!mandatory.isEmpty() && mandatory.size() < 3) {
@@ -851,10 +936,7 @@ public class TripOptimizer {
                             + orders.size() * Math.max(0, perStopPayout)
                             + distance / 1000.0 * Math.max(0, perKmPayout)
                             + (depart - arrival) / 60.0 * Math.max(0, waitPerMinute);
-            double cost =
-                    payout
-                            + customerWait * 0.12
-                            + Math.min(Math.max(rider.recentPayoutEstimate(), 0), 1000) * 0.005;
+            double cost = payout + customerWait * 0.12;
             return new Trip(rider.id(), List.copyOf(stops), depart, eta, distance, cost, payout);
         } finally {
             MethodTiming.finish(

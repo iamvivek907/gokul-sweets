@@ -6,8 +6,10 @@ import {usePathname} from "next/navigation";
 import {useState} from "react";
 import {useAdminAuth} from "@/contexts/AdminAuthContext";
 import ApprovalPendingBadge from "@/components/admin/ApprovalPendingBadge";
+import SupportPendingBadge from "@/components/admin/SupportPendingBadge";
+import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 
-interface Item {href: string; label: string; permissions?: string[]; ownerOnly?: boolean; exact?: boolean}
+interface Item {href: string; label: string; permissions?: string[]; ownerOnly?: boolean; exact?: boolean; supportOnly?: boolean}
 export const adminGroups: {label: string; items: Item[]}[] = [
     {label: "Orders & customers", items: [
         {href: "/admin/delivery-dispatch", label: "Delivery dispatch", permissions: ["ORDER_VIEW"]},
@@ -16,6 +18,7 @@ export const adminGroups: {label: string; items: Item[]}[] = [
         {href: "/admin/occasion-enquiries", label: "Occasion enquiries", permissions: ["ORDER_VIEW", "APPROVAL_MANAGE"]},
         {href: "/admin/printing", label: "Printer queue", permissions: ["ORDER_VIEW"]},
         {href: "/admin/customers", label: "Customers", permissions: ["CUSTOMER_VIEW"]},
+        {href: "/admin/support", label: "Support inbox", permissions: ["CUSTOMER_VIEW"], supportOnly: true},
         {href: "/admin/privacy-requests", label: "Privacy requests", permissions: ["PRIVACY_REQUEST_VIEW"], ownerOnly: true}
     ]},
     {label: "Menu", items: [
@@ -66,13 +69,15 @@ export default function AdminNavigation({onNavigate}: {onNavigate?: () => void})
     const translate = useTranslation();
     const pathname = usePathname();
     const {profile, hasAnyPermission} = useAdminAuth();
+    const features = useStorefrontFeatures();
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-    const canSee = (item: Item) => !!profile && (profile.roleName === "OWNER_ADMIN"
+    const canSee = (item: Item) => (!item.supportOnly || features?.customerSupport) && !!profile && (profile.roleName === "OWNER_ADMIN"
         || (!item.ownerOnly && (!item.permissions || hasAnyPermission(item.permissions))));
     const link = (item: Item) => <Link key={item.href} href={item.href} onClick={onNavigate}
         aria-current={matchesAdminRoute(pathname, item) ? "page" : undefined}
         className={`flex min-h-11 items-center rounded-xl px-3 text-sm ${matchesAdminRoute(pathname, item) ? "bg-[#fff1e9] font-bold text-[#7a1625]" : "text-[#756763] hover:bg-[#fffaf3]"}`}>
         {translate(item.label)}{item.href === "/admin/approvals" && <ApprovalPendingBadge />}
+        {item.href === "/admin/support" && <SupportPendingBadge />}
     </Link>;
     return <nav aria-label="Admin tools" className="space-y-1">
         {link({href: "/admin", label: "Dashboard", exact: true})}
