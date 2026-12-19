@@ -4,10 +4,12 @@ import com.gokulsweets.restaurant.customer.identity.VerifiedOrderOwnership.Subje
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
+import com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts;
 
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -31,12 +33,15 @@ SELECT c.id AS "reference", c.request_key AS "creationRequestKey", c.category, c
        c.created_at AS "createdAt", c.updated_at AS "updatedAt", o.order_number AS "orderNumber"
 FROM customer_support_cases c LEFT JOIN orders o ON o.id=c.order_id
 """;
+    private static final String ACTIVE_CASE_MESSAGE =
+            "This order already has an open case. Please continue in the open case.";
     private static final Set<String> CATEGORIES = Set.of("LATE", "ITEMS", "PAYMENT", "GENERAL");
     private static final Set<String> STATES =
             Set.of("NEW", "ASSIGNED", "WAITING", "RESOLVED", "REOPENED");
 
     private final JdbcTemplate jdbc;
     private final StaffAuthorizationService authorization;
+    private final StaffOrderAlerts staffAlerts;
 
     @Value("${gokul.customer-support.backup-after-minutes:30}")
     private int backupAfterMinutes;
@@ -205,7 +210,8 @@ VALUES (?,?,?,?,?,?,?,?)
 
     /**
      * Adds a customer reply or requests reopening. Stale versions must refresh the public history
-     * before retrying, so a lost response never replays the same action.
+     * before retrying, so a lost response never replays the same action. The unique active-case
+     * index arbitrates a reopen that races a new case for the same order.
      *
      * @param subject verified customer
      * @param reference owned case
@@ -220,7 +226,8 @@ VALUES (?,?,?,?,?,?,?,?)
             var rows =
                     jdbc.queryForList(
                             """
-SELECT version,state FROM customer_support_cases WHERE environment=? AND subject_id=? AND id=? FOR UPDATE
+SELECT version,state,assigned_staff_id FROM customer_support_cases
+WHERE environment=? AND subject_id=? AND id=? FOR UPDATE
 """,
                             subject.environment(),
                             subject.id(),
@@ -232,20 +239,28 @@ SELECT version,state FROM customer_support_cases WHERE environment=? AND subject
             if (!Objects.equals(change.action(), resolved ? "REOPEN" : "REPLY"))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Refresh the case before replying.");
-            jdbc.update(
-                    """
+            try {
+                jdbc.update(
+                        """
 UPDATE customer_support_cases SET state=CASE WHEN state='RESOLVED' THEN 'REOPENED'
     WHEN state='WAITING' THEN 'ASSIGNED' ELSE state END,
     needs_staff_since=COALESCE(needs_staff_since,clock_timestamp()),
     version=version+1,updated_at=clock_timestamp() WHERE id=?
 """,
-                    reference);
+                        reference);
+            } catch (DuplicateKeyException duplicate) {
+                if (!"REOPEN".equals(change.action())) throw duplicate;
+                throw new ResponseStatusException(HttpStatus.CONFLICT, ACTIVE_CASE_MESSAGE);
+            }
             event(
                     reference,
                     resolved ? "REOPENED" : "CUSTOMER_REPLY",
                     null,
                     message(change.message()),
                     false);
+            if (row.get("assigned_staff_id") != null)
+                staffAlerts.supportCustomerUpdated(
+                        subject.environment(), reference, change.version() + 1);
         } finally {
             MethodTiming.finish(
                     started, CustomerSupportService.class, "customerChange(Subject,UUID,Change)");
@@ -419,18 +434,23 @@ WHERE c.environment=? AND c.assigned_staff_id=? AND c.needs_staff_since IS NOT N
                 }
                 default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             }
-            jdbc.update(
-                    """
+            try {
+                jdbc.update(
+                        """
 UPDATE customer_support_cases SET branch_id=?,assigned_staff_id=?,state=?,version=version+1,
     needs_staff_since=CASE WHEN ? IN ('WAITING','RESOLVED') THEN NULL
         ELSE COALESCE(needs_staff_since,clock_timestamp()) END,updated_at=clock_timestamp()
 WHERE id=?
 """,
-                    branch,
-                    assigned,
-                    state,
-                    state,
-                    reference);
+                        branch,
+                        assigned,
+                        state,
+                        state,
+                        reference);
+            } catch (DuplicateKeyException duplicate) {
+                if (!"REOPEN".equals(change.action())) throw duplicate;
+                throw new ResponseStatusException(HttpStatus.CONFLICT, ACTIVE_CASE_MESSAGE);
+            }
             event(reference, action, actor, body, internal);
             if (notify)
                 jdbc.update(

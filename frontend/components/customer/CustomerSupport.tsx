@@ -7,7 +7,7 @@ import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
 import {T, useTranslation} from "@/lib/language";
 import {formatBusinessTimestamp} from "@/lib/businessTime";
-import {apiClient} from "@/services/apiClient";
+import {ApiError, apiClient} from "@/services/apiClient";
 
 export type SupportCase = {
     reference: string;
@@ -179,7 +179,11 @@ function Issues({orderNumber, reference, accountScope}: {
                     router.replace(`/profile/support?case=${encodeURIComponent(item.reference)}`);
                 }
             }
-        } catch {
+        } catch (error) {
+            if (!controller.signal.aborted && isReply && error instanceof ApiError && error.status === 409) {
+                setFailure(error.message);
+                return;
+            }
             if (!controller.signal.aborted) setFailure(isReply
                 ? "Could not confirm your reply. Refresh the case before sending it again."
                 : "Could not confirm your case. Retry to recover the same reference.");

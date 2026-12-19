@@ -793,7 +793,10 @@ async function networkFirstNavigation(
 // Stage-specific push works while the app is closed; custom audio belongs to an explicitly activated page.
 function notificationDestination(value, staff = false, marketing = false) {
     if (marketing) return typeof value === "string" && /^\/branches\/[1-9][0-9]{0,18}$/.test(value) ? value : "/profile#account-notifications";
-    if (staff) return typeof value === "string" && (/^\/admin\/orders\/[A-Za-z0-9_%.-]{1,200}$/.test(value) || /^\/admin\/occasion-enquiries\?branch=[0-9]{1,20}&enquiry=[a-f0-9-]{36}$/.test(value)) ? value : "/admin/staff-notifications";
+    if (staff) return typeof value === "string" && (/^\/admin\/orders\/[A-Za-z0-9_%.-]{1,200}$/.test(value)
+        || /^\/admin\/occasion-enquiries\?branch=[0-9]{1,20}&enquiry=[a-f0-9-]{36}$/.test(value)
+        || /^\/admin\/support\?case=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:&branch=[1-9][0-9]{0,18})?$/.test(value))
+        ? value : "/admin/staff-notifications";
     return typeof value === "string" && (/^\/orders\/[A-Za-z0-9_%.-]{1,200}(?:#order-review)?$/.test(value)
         || /^\/occasions(?:#occasion-|\/requests\?enquiry=)[A-Za-z0-9_%.-]{1,200}$/.test(value)
         || /^\/profile\/support\?case=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value))

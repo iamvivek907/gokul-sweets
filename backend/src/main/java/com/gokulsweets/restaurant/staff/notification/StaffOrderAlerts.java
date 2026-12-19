@@ -349,6 +349,42 @@ ON CONFLICT(environment,event_key) DO NOTHING
     }
 
     /**
+     * Records one generic alert for the current assignee in the same transaction as a customer's
+     * reply or reopen. The case text stays in the authorized support inbox.
+     *
+     * @param environment the verified customer's environment
+     * @param reference the case receiving the update
+     * @param version the committed version identifying the update
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void supportCustomerUpdated(String environment, java.util.UUID reference, long version) {
+        final long started =
+                MethodTiming.start(
+                        StaffOrderAlerts.class,
+                        "supportCustomerUpdated(String,java.util.UUID,long)");
+        try {
+            if (!enabled() || !scope().equals(environment)) return;
+            jdbc.update(
+                    """
+INSERT INTO staff_order_alerts(environment,event_key,support_case_id,branch_id,target_staff_id,kind,
+    required_permission,title,message)
+SELECT environment, ?, id, branch_id, assigned_staff_id, 'SUPPORT_CUSTOMER_UPDATE',
+    'CUSTOMER_VIEW', 'Customer support needs your reply', 'Open the support inbox to review the update.'
+FROM customer_support_cases WHERE environment=? AND id=? AND assigned_staff_id IS NOT NULL
+ON CONFLICT(environment,event_key) DO NOTHING
+""",
+                    "support-customer:" + reference + ":" + version,
+                    environment,
+                    reference);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    StaffOrderAlerts.class,
+                    "supportCustomerUpdated(String,java.util.UUID,long)");
+        }
+    }
+
+    /**
      * Occasions reviewed.
      *
      * @param id the id
@@ -595,6 +631,20 @@ ON CONFLICT(environment, event_key) DO NOTHING
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(StaffOrderAlerts.class, "actionable(Event)");
         try {
+            if (event.kind().equals("SUPPORT_CUSTOMER_UPDATE"))
+                return flags.isCustomerSupport()
+                        && flags.isCustomerOtpIdentity()
+                        && Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        """
+SELECT EXISTS (SELECT 1 FROM staff_order_alerts e JOIN customer_support_cases c
+ ON c.id=e.support_case_id AND c.environment=e.environment
+ WHERE e.id=? AND e.environment=? AND c.assigned_staff_id=e.target_staff_id
+ AND c.branch_id IS NOT DISTINCT FROM e.branch_id AND c.needs_staff_since IS NOT NULL)
+""",
+                                        Boolean.class,
+                                        event.id(),
+                                        scope()));
             if (event.enquiryId() != null)
                 return Boolean.TRUE.equals(
                         jdbc.queryForObject(
@@ -699,28 +749,35 @@ AND ((?=3 AND a.state='TIMED_OUT') OR
                 MethodTiming.start(StaffOrderAlerts.class, "event(java.sql.ResultSet)");
         try {
             var scheduled = rs.getTimestamp("scheduled_at");
+            String kind = rs.getString("kind");
+            var support = rs.getObject("support_case_id", java.util.UUID.class);
+            long branchId = rs.getLong("branch_id");
             return new Event(
                     rs.getLong("id"),
                     rs.getLong("order_id"),
                     rs.getString("order_number"),
-                    rs.getLong("branch_id"),
-                    rs.getString("kind"),
+                    branchId,
+                    kind,
                     rs.getString("title"),
                     rs.getString("message"),
                     scheduled == null ? null : scheduled.toLocalDateTime(),
                     rs.getTimestamp("created_at").toInstant(),
                     rs.getObject("enquiry_id", java.util.UUID.class),
-                    rs.getString("kind").startsWith("ACCEPTANCE_")
-                            ? "/admin/order-desk?branch=" + rs.getLong("branch_id")
-                            : rs.getObject("enquiry_id") == null
-                                    ? "/admin/orders/"
-                                            + java.net.URLEncoder.encode(
-                                                    rs.getString("order_number"),
-                                                    java.nio.charset.StandardCharsets.UTF_8)
-                                    : "/admin/occasion-enquiries?branch="
-                                            + rs.getLong("branch_id")
-                                            + "&enquiry="
-                                            + rs.getObject("enquiry_id"),
+                    support != null
+                            ? "/admin/support?case="
+                                    + support
+                                    + (branchId > 0 ? "&branch=" + branchId : "")
+                            : kind.startsWith("ACCEPTANCE_")
+                                    ? "/admin/order-desk?branch=" + branchId
+                                    : rs.getObject("enquiry_id") == null
+                                            ? "/admin/orders/"
+                                                    + java.net.URLEncoder.encode(
+                                                            rs.getString("order_number"),
+                                                            java.nio.charset.StandardCharsets.UTF_8)
+                                            : "/admin/occasion-enquiries?branch="
+                                                    + rs.getLong("branch_id")
+                                                    + "&enquiry="
+                                                    + rs.getObject("enquiry_id"),
                     rs.getObject("customer_order_number", Long.class));
         } finally {
             MethodTiming.finish(
@@ -775,13 +832,14 @@ AND ((?=3 AND a.state='TIMED_OUT') OR
             var messages =
                     jdbc.query(
                             """
-SELECT e.*, COALESCE(o.order_number,'Request '||LEFT(e.enquiry_id::text,8)) order_number, o.customer_order_number, r.read_at,
+SELECT e.*, COALESCE(o.order_number,'Request '||LEFT(e.enquiry_id::text,8),
+    'Support '||e.support_case_id::text) order_number, o.customer_order_number, r.read_at,
   (SELECT state FROM staff_alert_deliveries d WHERE d.event_id = e.id AND d.staff_id = u.id AND d.channel = 'PUSH' ORDER BY d.id DESC LIMIT 1) push_state,
   (SELECT state FROM staff_alert_deliveries d WHERE d.event_id = e.id AND d.staff_id = u.id AND d.channel = 'EMAIL') email_state
 FROM staff_order_alerts e LEFT JOIN orders o ON o.id = e.order_id JOIN staff_users u ON u.id = ?
 LEFT JOIN staff_order_alert_reads r ON r.event_id = e.id AND r.staff_id = u.id
 WHERE e.environment = ? AND e.id < ? AND (NOT ? OR r.read_at IS NULL)
-  AND (? = '' OR strpos(lower(COALESCE(o.order_number,e.enquiry_id::text) || ' ' || COALESCE(o.customer_order_number::text,'') || ' ' || e.title || ' ' || e.message), lower(?)) > 0) AND
+  AND (? = '' OR strpos(lower(COALESCE(o.order_number,e.enquiry_id::text,e.support_case_id::text) || ' ' || COALESCE(o.customer_order_number::text,'') || ' ' || e.title || ' ' || e.message), lower(?)) > 0) AND
 """
                                     + ELIGIBLE
                                     + " ORDER BY e.id DESC LIMIT 31",
@@ -803,9 +861,9 @@ WHERE e.environment = ? AND e.id < ? AND (NOT ? OR r.read_at IS NULL)
                             query);
             Long unread =
                     jdbc.queryForObject(
-                            "SELECT COUNT(DISTINCT COALESCE(e.order_id::text,e.enquiry_id::text))"
-                                + " FROM staff_order_alerts e JOIN staff_users u ON u.id = ? WHERE"
-                                + " e.environment = ? AND "
+                            "SELECT COUNT(DISTINCT COALESCE(e.order_id::text,e.enquiry_id::text,"
+                                    + "e.support_case_id::text)) FROM staff_order_alerts e JOIN"
+                                    + " staff_users u ON u.id = ? WHERE e.environment = ? AND "
                                     + ELIGIBLE
                                     + " AND NOT EXISTS (SELECT 1 FROM staff_order_alert_reads r"
                                     + " WHERE r.event_id = e.id AND r.staff_id = u.id)",

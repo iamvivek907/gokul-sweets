@@ -52,7 +52,8 @@ public class AdminDeliveryEconomicsController {
                             """
 WITH report_orders AS (
     SELECT o.id, o.order_status, s.contribution, s.journey_cost, a.actual_journey_cost,
-           d.recorded_at, p.state AS partner_state,
+           CASE WHEN p.state='DELIVERED' THEN partner.occurred_at
+                ELSE d.recorded_at END AS recorded_at, p.state AS partner_state,
            ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata') AS due_at,
            COALESCE((SELECT SUM(COALESCE(refund_amount,amount)) FROM payments
                      WHERE order_id=o.id AND payment_status='REFUNDED'),0) AS refunded
@@ -62,6 +63,10 @@ WITH report_orders AS (
     LEFT JOIN delivery_pilot_assignments a ON a.order_id=o.id
     LEFT JOIN delivery_custody_events d ON d.order_id=o.id AND d.state='DELIVERED'
     LEFT JOIN delivery_partner_fallback p ON p.order_id=o.id
+    LEFT JOIN LATERAL (
+        SELECT audit.occurred_at FROM delivery_operations_audit audit
+        WHERE audit.order_id=o.id AND audit.action='PARTNER_DELIVERED' ORDER BY audit.id DESC LIMIT 1
+    ) partner ON p.state='DELIVERED'
     WHERE o.branch_id=? AND w.service_date=? AND o.fulfillment_type='DELIVERY'
       AND (o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY',
                               'OUT_FOR_DELIVERY','DELIVERED')

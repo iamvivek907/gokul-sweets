@@ -28,13 +28,14 @@ payout model, and net earnings deduct the configured vehicle cost from planned d
 for pilot comparison and are separate from payroll. Contribution uses the quote cost
 snapshot, a recorded journey cost when available and the provider-confirmed refunded
 amount. Paid cancellations with cost snapshots contribute to financial totals. Delivery and
-promise counts exclude cancellations. Partner deliveries appear separately. When actual partner journey cost is absent,
+promise counts exclude cancellations. Partner deliveries appear separately and use the recorded
+partner completion audit for promise timing. When actual partner journey cost is absent,
 the quote estimate is used. Missing timestamps and missing cost snapshots are surfaced,
 and missing observations yield an unavailable rate.
 
 ## GET-38 and GET-47 · Order help and support cases
 
-Apply Flyway migration V187 before turning on `GOKUL_FEATURES_CUSTOMER_SUPPORT=true`
+Apply Flyway migrations V187 and V188 before turning on `GOKUL_FEATURES_CUSTOMER_SUPPORT=true`
 in DEV. Verified customer identity is required. Turning the flag off hides the entry
 points and closes case APIs without removing history. The feature defaults off.
 
@@ -51,6 +52,10 @@ points and closes case APIs without removing history. The feature defaults off.
 - The Admin inbox scopes order cases to their branch. The owner can route general cases
   to a branch. Staff can claim, reply, add an internal note, resolve, or reopen a case.
   Customer reopening and staff actions use the stored version to detect stale screens.
+  If another case for the same order is open, a reopen returns a conflict and directs the user
+  to continue in the open case. A customer reply or reopen records a generic alert for the
+  assigned staff member. It appears in Staff notifications and uses the existing Staff browser
+  push opt-in. Push delivery requires a live registered browser and the Staff alerts feature.
   The navigation badge shows assigned cases waiting for staff action.
 - The backup queue shows overdue urgent cases. Configure the urgency target through
   `gokul.customer-support.backup-after-minutes` (default 30). Customer notifications

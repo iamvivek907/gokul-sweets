@@ -1,6 +1,7 @@
 "use client";
 
-import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
+import {useSearchParams} from "next/navigation";
+import {Suspense, useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import type {SupportCase, SupportDetails} from "@/components/customer/CustomerSupport";
 import {useAdminAuth} from "@/contexts/AdminAuthContext";
 import {useAdminBranchOptions} from "@/hooks/useAdminBranchOptions";
@@ -21,7 +22,19 @@ const actions: Record<string, string> = {OPENED: "Case opened", CUSTOMER_REPLY: 
     REOPENED: "Reopening requested", NOTE: "Internal note", ROUTE: "Send to branch"};
 
 export default function StaffSupportPage() {
+    return <Suspense fallback={<p className="p-5" role="status"><T text="Loading support…" /></p>}>
+        <StaffSupportContent />
+    </Suspense>;
+}
+
+function StaffSupportContent() {
     const {profile, authorization, hasPermission} = useAdminAuth();
+    const search = useSearchParams();
+    const requestedCase = search.get("case") ?? "";
+    const requestedBranch = search.get("branch") ?? "";
+    const initialReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestedCase)
+        ? requestedCase : "";
+    const initialBranch = /^[1-9][0-9]{0,18}$/.test(requestedBranch) ? requestedBranch : "";
     const features = useStorefrontFeatures();
     const enabled = features?.customerSupport && hasPermission("CUSTOMER_VIEW");
     const {branches, error, retry} = useAdminBranchOptions(enabled ? profile : null, authorization);
@@ -31,21 +44,25 @@ export default function StaffSupportPage() {
     return <>
         {error && <p role="alert" className="px-4 pt-4">{error}{" "}
             <button type="button" className="underline" onClick={retry}>Retry</button></p>}
-        <SupportInbox key={profile.staffId} authorization={authorization} staffId={profile.staffId}
+        <SupportInbox key={`${profile.staffId}:${initialReference}:${initialBranch}`}
+            authorization={authorization} staffId={profile.staffId}
             branches={branches} owner={profile.roleName === "OWNER_ADMIN"}
-            canTakeOver={hasPermission("BRANCH_MANAGE")} />
+            canTakeOver={hasPermission("BRANCH_MANAGE")} initialReference={initialReference}
+            initialBranch={initialBranch} />
     </>;
 }
 
-function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
+function SupportInbox({authorization, staffId, branches, owner, canTakeOver, initialReference, initialBranch}: {
     authorization: string; staffId: number; branches: {id: number; name: string}[];
     owner: boolean; canTakeOver: boolean;
+    initialReference: string; initialBranch: string;
 }) {
-    const [branch, setBranch] = useState(owner ? "" : String(branches[0]?.id ?? ""));
+    const [branchSelection, setBranch] = useState(initialBranch);
+    const branch = branchSelection || (owner ? "" : String(branches[0]?.id ?? ""));
     const [state, setState] = useState("");
     const [backup, setBackup] = useState(false);
     const [offset, setOffset] = useState(0);
-    const [reference, setReference] = useState("");
+    const [reference, setReference] = useState(initialReference);
     const [message, setMessage] = useState("");
     const [routeTo, setRouteTo] = useState("");
     const [action, setAction] = useState("REPLY");
@@ -62,11 +79,12 @@ function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
     const selected = detail?.case.reference === reference ? detail.case : undefined;
 
     const load = useCallback(async (signal: AbortSignal) => {
+        if (!owner && !branch) return;
         const result = await adminFetch(`${path}?${search}`, authorization, {signal});
         if (!result.ok) throw new Error("Could not load the support queue.");
         const cases = await result.json() as SupportCase[];
         if (!signal.aborted) setQueue({query: search, rows: cases});
-    }, [authorization, search]);
+    }, [authorization, branch, owner, search]);
 
     const open = useCallback(async (id: string, signal: AbortSignal) => {
         const result = await adminFetch(`${path}/${id}`, authorization, {signal});
@@ -118,8 +136,9 @@ function SupportInbox({authorization, staffId, branches, owner, canTakeOver}: {
                     branchId: nextAction === "ROUTE" ? Number(routeTo) : null}),
             });
             if (result.status === 409) {
+                const conflict = await result.json().catch(() => null) as {message?: string} | null;
                 await open(selected.reference, AbortSignal.timeout(10000));
-                throw new Error("The case changed. Review the latest history before retrying.");
+                throw new Error(conflict?.message ?? "The case changed. Review the latest history before retrying.");
             }
             if (!result.ok) throw new Error("The action could not be confirmed. Refresh before retrying.");
             setMessage("");

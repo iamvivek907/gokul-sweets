@@ -52,6 +52,8 @@ VALUES (?,?,'10:00','12:00',10,4) RETURNING id
                         date);
         long manual = order(branch, window, tag + "-manual", "DELIVERED");
         long grouped = order(branch, window, tag + "-grouped", "DELIVERED");
+        long latePartner = order(branch, window, tag + "-late-partner", "DELIVERED");
+        long onTimePartner = order(branch, window, tag + "-early-partner", "DELIVERED");
         long cancelled = order(branch, window, tag + "-cancelled", "CANCELLED");
         order(branch, window, tag + "-unpaid", "CANCELLED");
         jdbc.update(
@@ -60,6 +62,39 @@ INSERT INTO payments(order_id,provider,amount,payment_status,refund_amount)
 VALUES (?,'RAZORPAY',100,'REFUNDED',40)
 """,
                 cancelled);
+        long staff =
+                jdbc.queryForObject(
+                        """
+INSERT INTO staff_users(username,password_hash,full_name,role_id)
+SELECT ?, 'fixture-only','Dispatch test',id FROM roles WHERE name='OWNER_ADMIN' RETURNING id
+""",
+                        Long.class,
+                        tag + "-dispatch");
+        jdbc.update(
+                """
+INSERT INTO delivery_partner_fallback(order_id,booking_key,reference,state,updated_by)
+VALUES (?,?,?,'DELIVERED',?),(?,?,?,'DELIVERED',?)
+""",
+                latePartner,
+                UUID.randomUUID(),
+                tag + "-late",
+                staff,
+                onTimePartner,
+                UUID.randomUUID(),
+                tag + "-early",
+                staff);
+        jdbc.update(
+                """
+INSERT INTO delivery_operations_audit(branch_id,order_id,actor_id,action,reason,occurred_at)
+VALUES (?,?,?,'PARTNER_DELIVERED','Confirmed','2026-10-01 06:45Z'),
+       (?,?,?,'PARTNER_DELIVERED','Confirmed','2026-10-01 06:15Z')
+""",
+                branch,
+                latePartner,
+                staff,
+                branch,
+                onTimePartner,
+                staff);
 
         long rider =
                 jdbc.queryForObject(
@@ -115,11 +150,13 @@ INSERT INTO delivery_custody_events(order_id,state,rider_id,trip_id,recorded_at)
         verify(authorization).requireBranchAccess(branch);
         assertThat(body).isNotNull();
         var totals = (Map<?, ?>) body.get("branch");
-        assertThat(((Number) totals.get("orders")).intValue()).isEqualTo(2);
-        assertThat(((Number) totals.get("ordersWithCostSnapshot")).intValue()).isEqualTo(3);
+        assertThat(((Number) totals.get("orders")).intValue()).isEqualTo(4);
+        assertThat(((Number) totals.get("ordersWithCostSnapshot")).intValue()).isEqualTo(5);
         assertThat(((Number) totals.get("cancelledWithCostSnapshot")).intValue()).isEqualTo(1);
-        assertThat(((Number) totals.get("missedPromises")).intValue()).isEqualTo(1);
-        assertThat((BigDecimal) totals.get("contributionPerOrder")).isEqualByComparingTo("36.67");
+        assertThat(((Number) totals.get("missedPromises")).intValue()).isEqualTo(2);
+        assertThat(((Number) totals.get("partnerDeliveries")).intValue()).isEqualTo(2);
+        assertThat(((Number) totals.get("deliveredWithoutTimestamp")).intValue()).isZero();
+        assertThat((BigDecimal) totals.get("contributionPerOrder")).isEqualByComparingTo("42");
         var riders = (List<?>) body.get("riders");
         assertThat(riders).hasSize(1);
         var row = (Map<?, ?>) riders.getFirst();

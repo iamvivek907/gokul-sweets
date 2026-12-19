@@ -80,6 +80,29 @@ test('a pending Disable blocks the staged staff push without blocking another re
     assert.deepEqual(runtime.shown.map(notice => notice.data.registrationId), [active]);
 });
 
+test('an assigned support alert opens the case for the active staff push registration', async () => {
+    const runtime = worker();
+    const registrationId = 'active-staff-device';
+    const url = '/admin/support?case=3cf811c5-ba24-40db-ad09-f105fa46c49e&branch=12';
+    runtime.entries.set('https://dev.gokulsweets.in/.__gokul-order-push/staff',
+        JSON.stringify({owner: '12', registrationId}));
+    let pending;
+    runtime.listeners.push({
+        data: {json: () => ({eventId: 'staff:151', registrationId, url,
+            title: 'Customer support needs your reply', body: 'Open the support inbox to review the update.'})},
+        waitUntil(value) {pending = value;}
+    });
+    await pending;
+    assert.equal(runtime.shown.length, 1);
+    assert.equal(runtime.shown[0].data.url, url);
+    runtime.listeners.notificationclick({
+        notification: {data: runtime.shown[0].data, close() {}},
+        waitUntil(value) {pending = value;}
+    });
+    await pending;
+    assert.deepEqual(runtime.opened, ['https://dev.gokulsweets.in' + url]);
+});
+
 test('order stages replace the same device alert and optional review uses a safe destination', async () => {
     const runtime = worker(); let pending;
     for (const [eventId, url] of [['81','/orders/GS-81'], ['82','/orders/GS-81#order-review'], ['83','/orders/GS-83']]) {

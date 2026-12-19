@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.gokulsweets.restaurant.customer.identity.VerifiedOrderOwnership.Subject;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.StaffUser;
+import com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,16 +16,25 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
-@SpringBootTest
+@SpringBootTest(
+        properties = {
+            "gokul.environment-isolation.environment=DEV",
+            "gokul.features.staff-order-alerts=true"
+        })
 @Transactional
 class CustomerSupportIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CustomerSupportService service;
+    @Autowired PlatformTransactionManager transactions;
+    @Autowired StaffOrderAlerts alerts;
     @MockitoBean StaffAuthorizationService authorization;
 
     @Test
@@ -137,6 +147,32 @@ WHERE environment='DEV' AND subject_id=? AND target_id=?
                 reference,
                 new CustomerSupportService.Change(3, "RESOLVE", "Resolved with the branch.", null));
         assertThat(service.create(owner, secondTab)).isEqualTo(reference);
+        UUID newer =
+                service.create(
+                        owner,
+                        new CustomerSupportService.Create(
+                                UUID.randomUUID(), number, "ITEMS", "Another missing item."));
+        var reopen = new CustomerSupportService.Change(4, "REOPEN", "Please check again.", null);
+        var nested = new TransactionTemplate(transactions);
+        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        assertThatThrownBy(
+                        () ->
+                                nested.executeWithoutResult(
+                                        status -> service.customerChange(owner, reference, reopen)))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409", "already has an open case");
+        assertThatThrownBy(
+                        () ->
+                                nested.executeWithoutResult(
+                                        status -> service.staffChange("DEV", reference, reopen)))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409", "already has an open case");
+        assertThat(service.customerCase(owner, reference).get("case").toString())
+                .contains("RESOLVED");
+        service.staffChange(
+                "DEV", newer, new CustomerSupportService.Change(0, "ASSIGN", null, null));
+        service.staffChange(
+                "DEV", newer, new CustomerSupportService.Change(1, "RESOLVE", "Handled.", null));
         service.customerChange(
                 owner,
                 reference,
@@ -152,6 +188,44 @@ WHERE environment='DEV' AND subject_id=? AND target_id=?
                                                 4, "REOPEN", "Please check again.", null)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("409");
+        service.customerChange(
+                owner,
+                reference,
+                new CustomerSupportService.Change(5, "REPLY", "A private follow-up.", null));
+        var alertIds =
+                jdbc.queryForList(
+                        """
+SELECT id FROM staff_order_alerts WHERE support_case_id=? AND target_staff_id=?
+AND kind='SUPPORT_CUSTOMER_UPDATE' ORDER BY id
+""",
+                        Long.class,
+                        reference,
+                        staffId);
+        assertThat(alertIds).hasSize(2);
+        assertThat(alerts.eligible(alertIds.getFirst(), staffId)).isTrue();
+        long otherStaff =
+                jdbc.queryForObject(
+                        """
+INSERT INTO staff_users(username,password_hash,full_name,role_id)
+SELECT ?, 'fixture-only','Another staff member',id FROM roles WHERE name='OWNER_ADMIN' RETURNING id
+""",
+                        Long.class,
+                        number + "-other");
+        assertThat(alerts.eligible(alertIds.getFirst(), otherStaff)).isFalse();
+        var inbox = alerts.page(staffId, null, false, reference.toString());
+        assertThat(inbox.messages())
+                .hasSize(2)
+                .allSatisfy(
+                        item -> {
+                            assertThat(item.event().targetUrl())
+                                    .isEqualTo(
+                                            "/admin/support?case="
+                                                    + reference
+                                                    + "&branch="
+                                                    + branch);
+                            assertThat(item.event().message())
+                                    .doesNotContain("A private follow-up.", "Please check again.");
+                        });
     }
 
     private Subject subject(String phone) {

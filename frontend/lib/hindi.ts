@@ -37,6 +37,7 @@ export const hindi: Record<string,string> = {
  "Call the branch": "शाखा को कॉल करें",
  "Could not load your support cases.": "आपकी शिकायतें लोड नहीं हो सकीं।",
  "Could not confirm your reply. Refresh the case before sending it again.": "जवाब की पुष्टि नहीं हुई। फिर से भेजने से पहले शिकायत रीफ़्रेश करें।",
+ "This order already has an open case. Please continue in the open case.": "इस ऑर्डर के लिए एक शिकायत पहले से खुली है। कृपया उसी शिकायत में जवाब दें।",
  "Could not confirm your case. Retry to recover the same reference.": "शिकायत की पुष्टि नहीं हुई। वही संदर्भ पाने के लिए फिर कोशिश करें।",
  "Sign in to reorder.": "फिर से ऑर्डर करने के लिए साइन इन करें।",
  "Could not check your sign-in. Try again.": "साइन इन की जाँच नहीं हुई। फिर कोशिश करें।",
