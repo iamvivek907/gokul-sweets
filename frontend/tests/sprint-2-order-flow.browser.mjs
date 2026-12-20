@@ -382,7 +382,7 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await (await otherAccount).finished();
     await recover.waitFor({state: "hidden"});
-    await checkArea.and(page.locator("button:enabled")).waitFor();
+    await page.getByRole("button", {name: "Enter address details"}).waitFor();
     finishOldAccountQuote();
     assert.equal(quotes, quotesBeforeSwitch);
     assert.equal(await review.count(), 0);
