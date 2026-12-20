@@ -212,6 +212,127 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     }
 
     @Test
+    void schedulerRenewsExpiringCoverageWithAFreshManualDraft() {
+        long branch = branch("Fresh draft", 26, 84);
+        UUID approved = publish(branch, 26, 84);
+        UUID pending = generation.override(branch, 1, square(26, 84, 0.025), approved, "test");
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()+interval '5 minutes' WHERE id=?",
+                approved);
+
+        generation.observe();
+        var renewal = generation.claim();
+        assertThat(renewal).isNotNull();
+        assertThat(renewal.branch()).isEqualTo(branch);
+        assertThat(renewal.liveRenewal()).isTrue();
+        generation.finish(renewal, contours(26, 84), List.of());
+
+        assertThat(generation.status(branch))
+                .containsEntry("draft_id", pending)
+                .containsEntry("published_id", approved);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT expires_at>now()+interval '1 hour' FROM"
+                                        + " branch_zone_versions WHERE id=?",
+                                Boolean.class,
+                                approved))
+                .isTrue();
+    }
+
+    @Test
+    void expiredResetDraftDoesNotBlockLiveRenewalOrGetPublished() {
+        long branch = branch("Pending reset", 26, 84);
+        UUID original = publish(branch, 26, 84);
+        UUID approved = generation.override(branch, 1, square(26, 84, 0.025), original, "test");
+        generation.publish(branch, new ZoneGenerationService.Publication(approved, false), "test");
+        generation.enqueue(branch, true, "test");
+        jdbc.update("UPDATE branch_zone_jobs SET due_at=now() WHERE branch_id=?", branch);
+        var reset = generation.claim();
+        assertThat(reset).isNotNull();
+        assertThat(reset.forceReset()).isTrue();
+        generation.finish(reset, contours(26, 84), List.of());
+        UUID resetDraft = (UUID) generation.status(branch).get("draft_id");
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()-interval '1 second' WHERE id IN"
+                        + " (?,?)",
+                approved,
+                resetDraft);
+
+        generation.observe();
+        var unavailable = generation.claim();
+        assertThat(unavailable).isNotNull();
+        assertThat(unavailable.liveRenewal()).isTrue();
+        assertThat(unavailable.forceReset()).isTrue();
+        generation.finish(unavailable, Map.of(), List.of());
+        generation.observe();
+        assertThat(generation.claim()).isNull();
+
+        jdbc.update("UPDATE branch_zone_jobs SET renewal_due_at=now() WHERE branch_id=?", branch);
+        generation.observe();
+        var renewed = generation.claim();
+        assertThat(renewed).isNotNull();
+        assertThat(renewed.liveRenewal()).isTrue();
+        generation.finish(renewed, contours(26, 84), List.of());
+        assertThat(generation.status(branch))
+                .containsEntry("draft_id", resetDraft)
+                .containsEntry("published_id", approved);
+        assertThat(lookup(450).check(26., 84., null, branch, List.of()).status())
+                .isEqualTo("COVERED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT source FROM branch_zones WHERE version_id=? AND tier=1",
+                                String.class,
+                                approved))
+                .isEqualTo("MANUAL_OVERRIDE");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT source FROM branch_zones WHERE version_id=? AND tier=1",
+                                String.class,
+                                resetDraft))
+                .isEqualTo("AUTO_ISOCHRONE");
+    }
+
+    @Test
+    void identicalContoursLeaveAnEmptyMiddleTierAndAvailableCoverageRenews() {
+        long branch = branch("Empty middle tier", 26, 84);
+        String inner = square(26, 84, 0.04);
+        var shapes = Map.of(1, inner, 2, inner, 3, square(26, 84, 0.09));
+        generation.finish(claim(branch), shapes, List.of());
+        UUID approved = (UUID) generation.status(branch).get("draft_id");
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT tier FROM branch_zones WHERE version_id=? ORDER BY tier",
+                                Integer.class,
+                                approved))
+                .containsExactly(1, 3);
+
+        generation.publish(branch, new ZoneGenerationService.Publication(approved, false), "test");
+        generation.rollout(branch, true, 30, "test");
+        assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates())
+                .extracting(ZoneLookupService.Offer::tier)
+                .containsExactly(1);
+        assertThat(lookup(1200).check(26., 84.07, null, branch, List.of()).candidates())
+                .extracting(ZoneLookupService.Offer::tier)
+                .containsExactly(3);
+
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()+interval '20 minutes' WHERE id=?",
+                approved);
+        generation.observe();
+        var renewal = generation.claim();
+        assertThat(renewal).isNotNull();
+        generation.finish(renewal, shapes, List.of());
+        assertThat(generation.status(branch)).containsEntry("draft_id", approved);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT expires_at>now()+interval '1 hour' FROM"
+                                        + " branch_zone_versions WHERE id=?",
+                                Boolean.class,
+                                approved))
+                .isTrue();
+    }
+
+    @Test
     void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
         long branch = branch("Shadow", 26, 84);
         publish(branch, 26, 84);

@@ -47,7 +47,8 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
             UUID claim,
             String revision,
             TopologyRouting.Point origin,
-            boolean forceReset) {}
+            boolean forceReset,
+            boolean liveRenewal) {}
 
     /** Independent, directional evidence bounded to nearby branch points. */
     public record Neighbor(long branch, TopologyRouting.Point origin, double metres) {}
@@ -113,28 +114,36 @@ INSERT INTO branch_zone_jobs(branch_id,input_revision,state,due_at)
 SELECT b.id, %s,'QUEUED',now()+interval '5 seconds'
 FROM branches b WHERE (%s) OR EXISTS(SELECT 1 FROM branch_zone_jobs j WHERE j.branch_id=b.id)
 ON CONFLICT (branch_id) DO UPDATE SET input_revision=excluded.input_revision,state='QUEUED',
-  due_at=excluded.due_at, claim=NULL, lease_until=NULL, updated_at=now(), reset_overrides=false
+  due_at=excluded.due_at, claim=NULL, lease_until=NULL, updated_at=now(),
+  reset_overrides=false,live_renewal=false,renewal_due_at='-infinity'
 WHERE branch_zone_jobs.input_revision IS DISTINCT FROM excluded.input_revision
 """
                                         .formatted(BRANCH_INPUT, VALID_BRANCH),
                                 settings.revision());
                 if (changed > 0) rebuildNetwork();
             }
+            // Only the published version and the renewal retry deadline determine when a
+            // pilot needs fresh evidence. Editing or resetting a draft never delays this scan.
+            if (settings.verified()) {
+                jdbc.update(
+                        """
+UPDATE branch_zone_jobs j SET state='QUEUED',due_at=now(),updated_at=now(),live_renewal=true
+FROM branch_zone_versions live, branch_zone_policy p, branches b
+WHERE live.id=j.published_id AND p.branch_id=j.branch_id AND b.id=j.branch_id
+AND p.mode='PILOT' AND b.active AND b.operational AND j.state='READY'
+AND live.input_revision=j.input_revision
+AND live.expires_at<=now()+interval '1 hour' AND j.renewal_due_at<=now()
+""");
+            }
             jdbc.update(
                     """
-UPDATE branch_zone_jobs j SET state='QUEUED', due_at=now(), updated_at=now()
+UPDATE branch_zone_jobs j SET state='QUEUED',due_at=now(),updated_at=now(),live_renewal=false
 FROM branch_zone_versions v, branches b
 WHERE v.id=j.draft_id AND b.id=j.branch_id AND b.active AND b.operational
 AND (j.published_id IS NULL OR NOT j.reset_overrides)
-AND j.state='READY' AND (v.expires_at <= now()
-    OR (NOT j.reset_overrides AND v.created_at < now() - interval '5 minutes'
-        AND NOT EXISTS (SELECT 1 FROM branch_zones WHERE version_id=v.id AND source='AUTO_ISOCHRONE'))
-    OR (NOT j.reset_overrides AND v.created_at < now() - interval '15 minutes'
-        AND EXISTS (
-            SELECT 1 FROM branch_zone_policy p JOIN branch_zone_versions live ON live.id=j.published_id
-            WHERE p.branch_id=j.branch_id AND p.mode='PILOT'
-              AND live.expires_at <= now()+interval '1 hour'
-        )))
+AND j.state='READY' AND (v.expires_at<=now()
+    OR (NOT j.reset_overrides AND v.created_at<now()-interval '5 minutes'
+        AND NOT EXISTS (SELECT 1 FROM branch_zones WHERE version_id=v.id AND source='AUTO_ISOCHRONE')))
 """);
         } finally {
             MethodTiming.finish(started, ZoneGenerationService.class, "observe()");
@@ -157,7 +166,7 @@ AND j.state='READY' AND (v.expires_at <= now()
 INSERT INTO branch_zone_jobs(branch_id,input_revision,state,due_at,reset_overrides)
 SELECT b.id,%s,'QUEUED',now()+interval '2 seconds',? FROM branches b WHERE b.id=?
 ON CONFLICT (branch_id) DO UPDATE SET input_revision=excluded.input_revision,state='QUEUED',
-    due_at=excluded.due_at,reset_overrides=excluded.reset_overrides,claim=NULL,lease_until=NULL,updated_at=now()
+    due_at=excluded.due_at,reset_overrides=excluded.reset_overrides,claim=NULL,lease_until=NULL,updated_at=now(),live_renewal=false
 """
                                     .formatted(BRANCH_INPUT),
                             settings.revision(),
@@ -189,7 +198,7 @@ UPDATE branch_zone_jobs j SET state='RUNNING', lease_until=now()+interval '4 min
    claim=?,updated_at=now()
 FROM next, branches b WHERE next.branch_id=j.branch_id AND b.id=j.branch_id
 RETURNING j.branch_id,j.input_revision,b.latitude,b.longitude,
-          b.active AND b.operational AND (%s) AS routable,j.reset_overrides
+          b.active AND b.operational AND (%s) AS routable,j.reset_overrides,j.live_renewal
 """
                                     .formatted(VALID_BRANCH),
                             (rs, n) ->
@@ -201,7 +210,8 @@ RETURNING j.branch_id,j.input_revision,b.latitude,b.longitude,
                                                     ? new TopologyRouting.Point(
                                                             rs.getDouble(3), rs.getDouble(4))
                                                     : null,
-                                            rs.getBoolean(6)),
+                                            rs.getBoolean(6),
+                                            rs.getBoolean(7)),
                             claim);
             return claimed.isEmpty() ? null : claimed.getFirst();
         } finally {
@@ -259,7 +269,7 @@ WHERE j.branch_id=? AND j.claim=? AND j.input_revision=(%s) FOR UPDATE OF j
             if (job.origin() == null) {
                 jdbc.update(
                         """
-UPDATE branch_zone_jobs SET state='READY',draft_id=NULL,claim=NULL,lease_until=NULL,updated_at=now()
+UPDATE branch_zone_jobs SET state='READY',draft_id=NULL,claim=NULL,lease_until=NULL,updated_at=now(),live_renewal=false
 WHERE branch_id=?
 """,
                         job.branch());
@@ -267,26 +277,41 @@ WHERE branch_id=?
             }
             UUID published = (UUID) jobs.getFirst().get("published_id");
             UUID draft = (UUID) jobs.getFirst().get("draft_id");
+            boolean resetDraft = job.forceReset() && !job.liveRenewal();
+            boolean preserveResetDraft = job.forceReset() && job.liveRenewal();
             // Compare routing with published overrides only. A supervisor's unpublished border
             // belongs to the draft and cannot prevent equivalent live coverage from renewing.
             UUID basis =
                     published != null && !contours.isEmpty()
                             ? published
                             : (draft == null ? published : draft);
-            if (contours.isEmpty()
-                    && !job.forceReset()
-                    && published != null
-                    && Boolean.TRUE.equals(
-                            jdbc.queryForObject(
-                                    """
-                                    SELECT EXISTS(SELECT 1 FROM branch_zone_versions
-                                    WHERE id=? AND input_revision=? AND expires_at>now())
-                                    """,
-                                    Boolean.class,
-                                    published,
-                                    job.revision()))) {
+            boolean keepPublished =
+                    contours.isEmpty()
+                            && !resetDraft
+                            && published != null
+                            && Boolean.TRUE.equals(
+                                    jdbc.queryForObject(
+                                            """
+SELECT EXISTS(SELECT 1 FROM branch_zone_versions
+WHERE id=? AND input_revision=? AND expires_at>now())
+""",
+                                            Boolean.class,
+                                            published,
+                                            job.revision()));
+            if (contours.isEmpty() && (job.liveRenewal() || keepPublished)) {
                 defer(job);
                 return;
+            }
+            if (!contours.isEmpty()
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT NOT ST_IsEmpty(%s) AND NOT ST_IsEmpty(%s) AND NOT ST_IsEmpty(%s)"
+                                            .formatted(NORMALIZE, NORMALIZE, NORMALIZE),
+                                    Boolean.class,
+                                    contours.get(1),
+                                    contours.get(2),
+                                    contours.get(3)))) {
+                throw new IllegalStateException("Routing must provide all three usable contours.");
             }
             UUID version = UUID.randomUUID();
             jdbc.update(
@@ -302,7 +327,7 @@ VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,now()+interval '24 hours',?)
                     job.revision(),
                     published);
             for (int tier = 1; tier <= 3; tier++) {
-                if (!job.forceReset()
+                if (!resetDraft
                         && basis != null
                         && jdbc.update(
                                         """
@@ -369,11 +394,13 @@ VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,?,CASE WHEN ?::double precisi
             }
             boolean renewed =
                     published != null
-                            && !job.forceReset()
+                            && !resetDraft
                             && !contours.isEmpty()
                             && renewApprovedCoverage(job.branch(), published, version);
             UUID nextDraft = renewed ? published : version;
-            if (!job.forceReset()
+            if (preserveResetDraft) {
+                nextDraft = draft;
+            } else if (!resetDraft
                     && published != null
                     && draft != null
                     && !draft.equals(published)
@@ -383,13 +410,14 @@ VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,?,CASE WHEN ?::double precisi
             if (jdbc.queryForObject(
                             "SELECT count(*) FROM branch_zones WHERE version_id=?",
                             Integer.class,
-                            nextDraft)
-                    != 3)
-                throw new IllegalStateException(
-                        "Isochrone contours do not provide three nonempty coverage tiers.");
+                            preserveResetDraft ? version : nextDraft)
+                    == 0)
+                throw new IllegalStateException("Isochrone contours do not provide coverage.");
             jdbc.update(
                     """
-UPDATE branch_zone_jobs SET state='READY',draft_id=?,claim=NULL,lease_until=NULL,updated_at=now()
+UPDATE branch_zone_jobs SET state='READY',draft_id=?,claim=NULL,lease_until=NULL,updated_at=now(),
+    renewal_due_at=CASE WHEN live_renewal THEN now()+interval '15 minutes' ELSE renewal_due_at END,
+    live_renewal=false
 WHERE branch_id=?
 """,
                     nextDraft,
@@ -448,9 +476,9 @@ ON CONFLICT (version_id,tier) DO UPDATE SET source=excluded.source,geom=excluded
     }
 
     /**
-     * Extends the existing approval only when verified routing reproduces every tier exactly. A
-     * changed border, fallback radius or override remains a draft. Keeping the published ID stable
-     * preserves quotes prepared before renewal.
+     * Extends existing approval only when verified routing reproduces the same nonempty tiers. A
+     * changed tier, boundary or override requires review. Keeping the published ID stable preserves
+     * quotes prepared before renewal.
      */
     private boolean renewApprovedCoverage(long branch, UUID published, UUID generated) {
         long started =
@@ -466,14 +494,12 @@ FROM branch_zone_versions fresh, branch_zone_policy policy
 WHERE live.id=? AND fresh.id=? AND policy.branch_id=? AND policy.mode='PILOT'
   AND live.branch_id=fresh.branch_id AND live.branch_id=policy.branch_id
   AND live.input_revision=fresh.input_revision AND live.expires_at<fresh.expires_at
-  AND (SELECT count(*) FROM branch_zones old WHERE old.version_id=live.id)=3
+  AND EXISTS (SELECT 1 FROM branch_zones WHERE version_id=fresh.id)
   AND NOT EXISTS (
-    SELECT 1 FROM branch_zones old
-    LEFT JOIN branch_zones latest ON latest.version_id=fresh.id AND latest.tier=old.tier
-    WHERE old.version_id=live.id AND (
-        latest.id IS NULL OR old.source IS DISTINCT FROM latest.source
-        OR latest.source='FALLBACK_BUFFER' OR NOT ST_Equals(old.geom,latest.geom)
-    )
+    SELECT 1 FROM (SELECT * FROM branch_zones WHERE version_id=live.id) old
+    FULL JOIN (SELECT * FROM branch_zones WHERE version_id=fresh.id) latest USING (tier)
+    WHERE old.id IS NULL OR latest.id IS NULL OR old.source IS DISTINCT FROM latest.source
+       OR latest.source='FALLBACK_BUFFER' OR NOT ST_Equals(old.geom,latest.geom)
   )
 """,
                             published,
@@ -502,8 +528,12 @@ FROM branch_zone_pair_evidence WHERE version_id=?
         try {
             jdbc.update(
                     """
-UPDATE branch_zone_jobs SET state='UNAVAILABLE',due_at=now()+interval '5 minutes',
- claim=NULL,lease_until=NULL,updated_at=now() WHERE branch_id=? AND claim=?
+UPDATE branch_zone_jobs
+SET state=CASE WHEN live_renewal THEN 'READY' ELSE 'UNAVAILABLE' END,
+    due_at=now()+interval '5 minutes',
+    renewal_due_at=CASE WHEN live_renewal THEN now()+interval '5 minutes' ELSE renewal_due_at END,
+    live_renewal=false,claim=NULL,lease_until=NULL,updated_at=now()
+WHERE branch_id=? AND claim=?
 """,
                     job.branch(),
                     job.claim());
@@ -587,7 +617,7 @@ FROM branch_zone_pair_evidence WHERE version_id=?
                     expected);
             jdbc.update(
                     """
-UPDATE branch_zone_jobs SET draft_id=?,state='READY',claim=NULL,lease_until=NULL,updated_at=now()
+UPDATE branch_zone_jobs SET draft_id=?,state='READY',claim=NULL,lease_until=NULL,updated_at=now(),live_renewal=false
 WHERE branch_id=?
 """,
                     version,
@@ -629,7 +659,11 @@ WHERE branch_id=?
             int changed =
                     jdbc.update(
                             """
-UPDATE branch_zone_jobs j SET published_id=?,reset_overrides=false,updated_at=now()
+UPDATE branch_zone_jobs j SET published_id=?,reset_overrides=false,updated_at=now(),
+    state=CASE WHEN j.live_renewal THEN 'READY' ELSE j.state END,
+    claim=CASE WHEN j.live_renewal THEN NULL ELSE j.claim END,
+    lease_until=CASE WHEN j.live_renewal THEN NULL ELSE j.lease_until END,
+    live_renewal=false,renewal_due_at='-infinity'
 FROM branch_zone_versions v JOIN branches b ON b.id=v.branch_id
 WHERE v.id=? AND j.branch_id=b.id AND b.id=? AND b.active AND b.operational
 AND v.input_revision=(%s) AND v.expires_at>now()
