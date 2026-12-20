@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect, useRef, useState} from "react";
+import type {FeatureCollection} from "geojson";
 import type {LayerGroup, Map as LeafletMap} from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -9,11 +10,12 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, previous, onMovePoint, readOnly = false, onPick}: {
+export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
     previous?: DeliveryPoint[];
+    features?: FeatureCollection;
     readOnly?: boolean;
     onMovePoint?: (index: number, point: DeliveryPoint) => void;
     onPick: (point: DeliveryPoint) => void;
@@ -56,6 +58,22 @@ export default function DeliveryMap({center, points, boundary = false, previous,
         if (!map) return;
         const coordinates = points.map(({latitude, longitude}): [number, number] => [latitude, longitude]);
         map.overlay.clearLayers();
+        if (features) {
+            map.leaflet.geoJSON(features, {
+                interactive: false,
+                style: feature => {
+                    const props = feature?.properties;
+                    const color = props?.source === "FALLBACK_BUFFER" ? "#a16207"
+                        : props?.kind === "pair" || props?.shared ? "#7c3aed"
+                        : props?.published ? "#166455" : "#0369a1";
+                    return {color, weight: props?.kind === "partition" ? 1 : 2,
+                        fillOpacity: props?.kind === "partition" ? 0.06 : 0.12,
+                        dashArray: props?.source === "FALLBACK_BUFFER" || props?.published === false ? "6 5" : undefined};
+                },
+                pointToLayer: (_, point) => map.leaflet.circleMarker(point,
+                    {radius: 6, color: "#fff", weight: 2, fillColor: "#7a1625", fillOpacity: 1}),
+            }).addTo(map.overlay);
+        }
         if (previous && previous.length >= 3) {
             map.leaflet.polygon(previous.map(point => [point.latitude, point.longitude]),
                 {color: "#68576c", dashArray: "5 6", fillOpacity: 0.06, interactive: false}).addTo(map.overlay);
@@ -83,7 +101,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                     .addTo(map.overlay);
             }
         });
-    }, [boundary, map, onMovePoint, points, previous]);
+    }, [boundary, features, map, onMovePoint, points, previous]);
 
     return <div className="my-3 space-y-2">
         <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"

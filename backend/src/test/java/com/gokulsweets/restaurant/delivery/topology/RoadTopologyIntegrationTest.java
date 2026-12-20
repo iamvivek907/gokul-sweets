@@ -1,0 +1,236 @@
+package com.gokulsweets.restaurant.delivery.topology;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+@SpringBootTest(
+        properties = {
+            "gokul.delivery.topology.enabled=true",
+            "gokul.delivery.topology.worker-enabled=false",
+            "gokul.delivery.topology.valhalla-url=http://localhost",
+            "gokul.delivery.topology.dataset=fixture",
+            "gokul.delivery.topology.profile-verified=true"
+        })
+@Transactional
+class RoadTopologyIntegrationTest {
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ZoneGenerationService generation;
+    @Autowired RoadTopologySettings settings;
+
+    @Test
+    void pairsNineKilometreBranchesAndRetainsAllThreeCandidatesInTriangle() {
+        long a = branch("Tamkuhi Road", 26.0, 84.0);
+        long b = branch("Tamkuhi Raj", 26.0, 84.09);
+        long c = branch("Triangle", 26.07, 84.045);
+        long remote = branch("Remote", 27, 84);
+        publish(a, 26, 84);
+        publish(b, 26, 84.09);
+        var lookup = lookup(550);
+        assertThat(lookup.check(26.01, 84.045, null, null, List.of()).candidates())
+                .extracting(ZoneLookupService.Offer::branchId)
+                .containsExactly(a, b);
+        assertThat(paired(a, b)).isTrue();
+
+        publish(c, 26.07, 84.045);
+        publish(remote, 27, 84);
+        var result = lookup.check(26.028, 84.045, null, null, List.of());
+        assertThat(result.candidates())
+                .extracting(ZoneLookupService.Offer::branchId)
+                .containsExactlyInAnyOrder(a, b, c);
+        assertThat(result.candidates()).allMatch(ZoneLookupService.Offer::shared);
+        assertThat(paired(a, c)).isTrue();
+        assertThat(paired(b, c)).isTrue();
+        assertThat(paired(a, remote)).isFalse();
+        assertThat(lookup.check(26, 83.95, null, a, List.of()).candidates()).hasSize(1);
+        assertThat(lookup.check(26.028, 84.045, 8, null, List.of()).status())
+                .isEqualTo("TRANSIT_LIMIT");
+        assertThat(lookup.check(26.7, 83.8, null, null, List.of()).status())
+                .isEqualTo("OUTSIDE_DELIVERY_ZONE");
+    }
+
+    @Test
+    void pairsAnExtendedChainWithoutLinkingItsDistantEnds() {
+        long a = branch("West", 26.0, 84.0);
+        long b = branch("Centre", 26.0, 84.09);
+        long c = branch("East", 26.0, 84.18);
+        publish(a, 26, 84);
+        publish(b, 26, 84.09);
+        publish(c, 26, 84.18);
+        assertThat(paired(a, b)).isTrue();
+        assertThat(paired(b, c)).isTrue();
+        assertThat(paired(a, c)).isFalse();
+    }
+
+    @Test
+    void outageKeepsPublishedCoverageAndMoveRejectsStaleCoverage() {
+        long branch = branch("Outage", 26, 84);
+        UUID original = publish(branch, 26, 84);
+        var routed = lookup(450);
+        generation.finish(claim(branch), Map.of(), List.of());
+        assertThat(generation.status(branch).get("published_id")).isEqualTo(original);
+        assertThat(routed.check(26, 84, null, branch, List.of()).status()).isEqualTo("COVERED");
+        assertThat(lookup(null).check(26, 84, null, branch, List.of()).status())
+                .isEqualTo("ROUTING_UNAVAILABLE");
+        jdbc.update("UPDATE branches SET longitude=84.3 WHERE id=?", branch);
+        assertThat(routed.check(26, 84, null, branch, List.of()).status())
+                .isEqualTo("UNVERIFIED_COVERAGE");
+        generation.finish(claim(branch), Map.of(), List.of());
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER'
+""",
+                                Integer.class,
+                                generation.status(branch).get("draft_id")))
+                .isEqualTo(3);
+        assertThatThrownBy(
+                        () ->
+                                generation.publish(
+                                        branch,
+                                        new ZoneGenerationService.Publication(
+                                                (UUID) generation.status(branch).get("draft_id"),
+                                                false),
+                                        "test"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("unverified");
+    }
+
+    @Test
+    void manualDraftWinsAgainstAStaleWorkerAndOperationalPauseSurvivesPublication() {
+        long branch = branch("Controlled", 26.0, 84.0);
+        UUID live = publish(branch, 26, 84);
+        var stale = claim(branch);
+        UUID manual = generation.override(branch, 1, square(26, 84, 0.025), live, "test");
+        generation.finish(stale, contours(26, 84), List.of());
+        assertThat(generation.status(branch).get("draft_id")).isEqualTo(manual);
+        assertThat(generation.status(branch).get("published_id")).isEqualTo(live);
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN),
+                "test");
+        generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
+        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).isEmpty();
+        generation.finish(claim(branch), contours(26, 84), List.of());
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+                                SELECT source FROM branch_zones WHERE version_id=? AND tier=1
+                                """,
+                                String.class,
+                                generation.status(branch).get("draft_id")))
+                .isEqualTo("MANUAL_OVERRIDE");
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                "test");
+        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).hasSize(1);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).isEmpty();
+    }
+
+    private ZoneLookupService lookup(Integer seconds) {
+        var routing = mock(TopologyRouting.class);
+        when(routing.route(any(), any()))
+                .thenReturn(
+                        seconds == null
+                                ? Optional.empty()
+                                : Optional.of(new TopologyRouting.Ride(seconds, 4000)));
+        return new ZoneLookupService(jdbc, settings, routing);
+    }
+
+    private long branch(String name, double latitude, double longitude) {
+        return jdbc.queryForObject(
+                """
+                INSERT INTO branches(code,name,latitude,longitude) VALUES (?,?,?,?) RETURNING id
+                """,
+                Long.class,
+                "G48-" + UUID.randomUUID(),
+                name,
+                latitude,
+                longitude);
+    }
+
+    private ZoneGenerationService.Job claim(long branch) {
+        generation.enqueue(branch, false, "test");
+        jdbc.update("UPDATE branch_zone_jobs SET due_at=now() WHERE branch_id=?", branch);
+        var claim = generation.claim();
+        assertThat(claim).isNotNull();
+        assertThat(claim.branch()).isEqualTo(branch);
+        return claim;
+    }
+
+    private UUID publish(long branch, double latitude, double longitude) {
+        var job = claim(branch);
+        var pairs =
+                generation.neighbors(job).stream()
+                        .map(
+                                candidate ->
+                                        new ZoneGenerationService.Pair(
+                                                candidate,
+                                                candidate.metres() * 1.25,
+                                                candidate.metres() > 12000 ? 1300.0 : 700.0))
+                        .toList();
+        generation.finish(job, contours(latitude, longitude), pairs);
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        generation.publish(branch, new ZoneGenerationService.Publication(draft, false), "test");
+        generation.rollout(branch, true, 30, "test");
+        return draft;
+    }
+
+    private boolean paired(long a, long b) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        """
+SELECT EXISTS (SELECT 1 FROM branch_pairs WHERE branch_a=? AND branch_b=? AND paired)
+""",
+                        Boolean.class,
+                        Math.min(a, b),
+                        Math.max(a, b)));
+    }
+
+    private static Map<Integer, String> contours(double lat, double lng) {
+        return Map.of(
+                1, square(lat, lng, 0.05), 2, square(lat, lng, 0.075), 3, square(lat, lng, 0.10));
+    }
+
+    private static String square(double lat, double lng, double degrees) {
+        double left = lng - degrees,
+                right = lng + degrees,
+                top = lat + degrees,
+                bottom = lat - degrees;
+        return String.format(
+                Locale.ROOT,
+                """
+{"type":"Polygon","coordinates":[[[%.7f,%.7f],[%.7f,%.7f],[%.7f,%.7f],[%.7f,%.7f],[%.7f,%.7f]]]}
+""",
+                left,
+                bottom,
+                right,
+                bottom,
+                right,
+                top,
+                left,
+                top,
+                left,
+                bottom);
+    }
+}

@@ -46,6 +46,9 @@ public class DeliveryOrderCreationService {
 
     private final DeliveryOrderPreparationService preparation;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gokulsweets.restaurant.delivery.topology.RoadTopologySettings roadTopology;
+
     private final DeliveryAcceptedQuoteService acceptedQuotes;
 
     private final DeliveryRiderHoldService riders;
@@ -113,9 +116,22 @@ public class DeliveryOrderCreationService {
                 throw new ResponseStatusException(
                         HttpStatus.GONE,
                         "This delivery attempt expired. Review the current price again.");
+            // Serialize a new reservation with topology publication and operational tier changes.
+            // Existing idempotent orders return before obtaining this lock.
+            if (roadTopology != null && roadTopology.ready())
+                jdbc.query("SELECT pg_advisory_xact_lock_shared(4872048)", rs -> {});
             var prepared = preparation.prepare(request.quote(), request.windowId());
-            acceptedQuotes.accept(
-                    request, prepared.price(), prepared.economics(), prepared.window());
+            if (prepared.road() == null) {
+                acceptedQuotes.accept(
+                        request, prepared.price(), prepared.economics(), prepared.window());
+            } else {
+                acceptedQuotes.accept(
+                        request,
+                        prepared.price(),
+                        prepared.economics(),
+                        prepared.window(),
+                        prepared.road());
+            }
             String holdKey = "delivery-" + digest(idempotencyKey);
             // Preserve the selected promise. A new payment cannot start after its window opens,
             // and the checkout deadline always fits within the rider hold's 15-minute lifetime.

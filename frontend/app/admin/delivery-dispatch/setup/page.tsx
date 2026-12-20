@@ -3,6 +3,7 @@
 import Link from "next/link";
 import {useState} from "react";
 import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
+import {RoadTopologyPanel} from "@/components/admin/RoadTopologyPanel";
 import {DeliveryZonesSettings} from "@/components/admin/DeliveryZonesSettings";
 import {useAdminAuth} from "@/contexts/AdminAuthContext";
 import {useAdminBranchOptions} from "@/hooks/useAdminBranchOptions";
@@ -39,6 +40,9 @@ export default function DeliverySetupPage() {
         {branch && (section === "riders" || !canManage
             ? <RiderDeviceRoster key={`riders:${profile.staffId}:${branch}`} path={`/api/admin/branches/${branch}/delivery-dispatch`}
                 branchId={branch} authorization={authorization} canManage={canManage} onZoneSetup={() => setSection("zones")} />
-            : <DeliveryZonesSettings key={`zones:${profile.staffId}:${branch}`} branchId={branch} authorization={authorization} />)}
+            : <div key={`zones:${profile.staffId}:${branch}`} className="space-y-5">
+                <RoadTopologyPanel branchId={branch} authorization={authorization} canReset={profile.roleName === "OWNER_ADMIN"} />
+                <DeliveryZonesSettings branchId={branch} authorization={authorization} />
+            </div>)}
     </main>;
 }

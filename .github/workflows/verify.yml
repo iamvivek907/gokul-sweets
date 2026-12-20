@@ -186,7 +186,7 @@ jobs:
       postgres:
         # GitHub-hosted runners are exempt from Docker Hub's public-image pull quota.
         # The ECR mirror can reject service initialization with a shared data limit.
-        image: docker.io/library/postgres:17
+        image: docker.io/postgis/postgis:17-3.5
         env:
           POSTGRES_USER: gokul_test
           POSTGRES_PASSWORD: test-only
@@ -212,6 +212,8 @@ jobs:
       GOKUL_REPORTING_AUTOMATIC_REFRESH: 'false'
       GOKUL_ENVIRONMENT_ISOLATION_ENABLED: 'false'
       GOKUL_ENVIRONMENT_CORS_ENABLED: 'false'
+      GOKUL_DELIVERY_TOPOLOGY_ENABLED: 'true'
+      GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED: 'false'
       # Test-only 32-byte key so ON-by-default staff sessions can bootstrap in CI.
       STAFF_MFA_ENCRYPTION_KEY: 'Y2ktb25seS1ub3QtZm9yLXByb2R1Y3Rpb24tc2VjcmU='
     steps:
@@ -276,7 +278,7 @@ jobs:
     services:
       postgres:
         # Use Docker Hub's hosted-runner allowance instead of the ECR shared data limit.
-        image: docker.io/library/postgres:17
+        image: docker.io/postgis/postgis:17-3.5
         env:
           POSTGRES_USER: gokul_test
           POSTGRES_PASSWORD: test-only
@@ -299,6 +301,8 @@ jobs:
       GOKUL_REPORTING_AUTOMATIC_REFRESH: 'true'
       GOKUL_ENVIRONMENT_ISOLATION_ENABLED: 'false'
       GOKUL_ENVIRONMENT_CORS_ENABLED: 'false'
+      GOKUL_DELIVERY_TOPOLOGY_ENABLED: 'true'
+      GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED: 'false'
       # Test-only 32-byte key so ON-by-default staff sessions can bootstrap in CI.
       STAFF_MFA_ENCRYPTION_KEY: 'Y2ktb25seS1ub3QtZm9yLXByb2R1Y3Rpb24tc2VjcmU='
       PORT: '10000'
@@ -330,6 +334,7 @@ jobs:
             --env PHONEPE_CLIENT_ID --env PHONEPE_CLIENT_SECRET --env PHONEPE_REDIRECT_URL \
             --env INVENTORY_AUTOMATION_SCHEDULER_ENABLED --env GOKUL_REPORTING_AUTOMATIC_REFRESH \
             --env GOKUL_ENVIRONMENT_ISOLATION_ENABLED --env GOKUL_ENVIRONMENT_CORS_ENABLED \
+            --env GOKUL_DELIVERY_TOPOLOGY_ENABLED --env GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED \
             --env GOKUL_MEMORY_DIAGNOSTICS_ENABLED=true \
             --env STAFF_MFA_ENCRYPTION_KEY --env PORT gokul-render-ci
           for attempt in $(seq 1 120); do

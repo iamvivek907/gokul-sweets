@@ -1,0 +1,218 @@
+"use client";
+
+import {useEffect, useState} from "react";
+import type {FeatureCollection} from "geojson";
+import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap";
+import {adminFetch} from "@/services/adminApi";
+import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/services/adminDeliveryZonesApi";
+
+type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
+type Status = {
+    state?: string; draft_id?: string; published_id?: string; previous_id?: string;
+    mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
+};
+
+const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up to 30 min"];
+const control = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
+const primary = "min-h-11 rounded-lg bg-[#165548] px-4 font-semibold text-white disabled:opacity-50";
+
+export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId: number; authorization: string; canReset: boolean}) {
+    const base = `/api/admin/branches/${branchId}/zones`;
+    const [status, setStatus] = useState<Status>();
+    const [features, setFeatures] = useState<FeatureCollection>();
+    const [products, setProducts] = useState<EligibleDeliveryProduct[]>([]);
+    const [points, setPoints] = useState<DeliveryPoint[]>([]);
+    const [tier, setTier] = useState(1);
+    const [drawing, setDrawing] = useState(false);
+    const [review, setReview] = useState("");
+    const [revision, setRevision] = useState(0);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const [feedback, setFeedback] = useState("");
+
+    useEffect(() => {
+        const request = new AbortController();
+        async function load() {
+            const response = await adminFetch(`${base}/generation`, authorization, {signal: request.signal});
+            if (response.status === 404) return;
+            if (!response.ok) throw new Error("Could not read automated coverage settings.");
+            const current: Status = await response.json();
+            const map = await adminFetch("/api/admin/topology/map", authorization, {signal: request.signal});
+            if (!map.ok) throw new Error("The coverage map could not load.");
+            const shapes: FeatureCollection = await map.json();
+            if (request.signal.aborted) return;
+            setStatus(current);
+            setFeatures(shapes);
+        }
+        void load().catch(failure => {if (!request.signal.aborted) setError(failure.message);});
+        return () => request.abort();
+    }, [authorization, base, revision]);
+
+    useEffect(() => {
+        if (!status || (status.state !== "RUNNING" && status.state !== "QUEUED")) return;
+        const timer = window.setTimeout(() => setRevision(current => current + 1), 5000);
+        return () => window.clearTimeout(timer);
+    }, [status]);
+
+    const enabled = status !== undefined;
+    useEffect(() => {
+        const controller = new AbortController();
+        if (enabled) void listEligibleDeliveryProducts(branchId, authorization, controller.signal)
+            .then(result => {if (!controller.signal.aborted) setProducts(result);})
+            .catch(() => {if (!controller.signal.aborted) setProducts([]);});
+        return () => controller.abort();
+    }, [authorization, branchId, enabled]);
+
+    async function save(path: string, method: string, message: string, body?: object) {
+        setBusy(true);
+        setError("");
+        setFeedback("");
+        try {
+            const response = await adminFetch(path, authorization, {
+                method, headers: {"Content-Type": "application/json"},
+                body: body ? JSON.stringify(body) : undefined,
+            });
+            if (!response.ok) throw new Error(response.status === 409
+                ? "Coverage changed or is unverified. Reload and review the latest map."
+                : response.status === 403 ? "Your role cannot perform this change."
+                : "Could not save this change. Check the settings and try again.");
+            setReview("");
+            setDrawing(false);
+            setPoints([]);
+            setFeedback(message);
+            setRevision(current => current + 1);
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : "Could not save.");
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    if (!status || !features) return error ? <p role="alert">{error}</p> : null;
+
+    const branch = features.features.find(item => item.properties?.kind === "branch" && item.properties.branchId === branchId);
+    const center = branch?.geometry.type === "Point"
+        ? {longitude: branch.geometry.coordinates[0], latitude: branch.geometry.coordinates[1]} : undefined;
+    const active = features.features.filter(item => item.properties?.kind === "tier"
+        && item.properties.branchId === branchId && item.properties.published);
+    const draft = features.features.filter(item => item.properties?.kind === "tier"
+        && item.properties.branchId === branchId && item.properties.version === status.draft_id);
+    const pairs = features.features.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
+    const canPublish = draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
+    const displayed = {...features, features: features.features.filter(item => item.properties?.kind !== "pair"
+        || item.properties.paired)};
+    const pick = (point: DeliveryPoint) => setPoints(current => current.length < 100 ? [...current, point] : current);
+
+    return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
+        <header className="flex flex-wrap items-start justify-between gap-3">
+            <div><h2 className="text-2xl font-bold">Road-aware coverage</h2>
+                <p className="mt-1 text-stone-700">Review drive-time zones before using them in checkout.</p></div>
+            <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-900">
+                {status.mode === "PILOT" ? "Live pilot" : "Review only"}</span>
+        </header>
+        {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{error}</p>}
+        {feedback && <p role="status" className="rounded-lg bg-emerald-50 p-3">{feedback}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+            <button className={primary} disabled={busy} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
+            <button className={control} disabled={busy} onClick={() => setRevision(current => current + 1)}>Refresh</button>
+            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? "Draft ready to review"
+                : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
+        </div>
+        {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
+            readOnly={!drawing} onPick={pick} onMovePoint={(index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
+            : <p>Set the branch pin to centre the coverage map.</p>}
+        <p className="text-sm text-stone-700">Green shows published tiers, blue shows drafts, purple shows shared coverage and paired links, and dashed amber shows unverified distance estimates.</p>
+        {pairs.length > 0 && <details className="rounded-lg border p-3">
+            <summary className="cursor-pointer font-semibold">Paired branches</summary>
+            <ul className="mt-2 space-y-2 text-sm">{pairs.map(({properties}) => {
+                const other = properties?.branches.find((id: number) => id !== branchId);
+                const name = features.features.find(item => item.properties?.kind === "branch" &&
+                    item.properties.branchId === other)?.properties?.name;
+                return <li key={other}><strong>{name}</strong> · {(properties?.straightMetres / 1000).toFixed(1)} km straight line
+                    {properties?.roadMetres == null ? " · Road time unverified"
+                        : ` · ${(properties.roadMetres / 1000).toFixed(1)} km by road · ${Math.ceil(properties.rideSeconds / 60)} min`}</li>;
+            })}</ul>
+        </details>}
+        {draft.length > 0 && <ul className="grid gap-2 text-sm sm:grid-cols-3">
+            {draft.map(item => <li key={item.properties?.zoneId} className="rounded-lg bg-stone-100 p-3">
+                <strong className="block">{tiers[(item.properties?.tier ?? 1) - 1]}</strong>
+                {item.properties?.source === "FALLBACK_BUFFER" ? "Unverified estimate" : item.properties?.source === "MANUAL_OVERRIDE" ? "Manual border" : "Routed by two-wheeler"}
+                <span className="block text-stone-600">{item.properties?.published ? "Published" : "Draft"}</span>
+                {item.properties?.expiresAt && <span className="block text-stone-600">Expires {new Intl.DateTimeFormat("en-IN",
+                    {dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata"}).format(new Date(item.properties.expiresAt))} IST</span>}
+            </li>)}
+        </ul>}
+        {status.draft_id && center && <div className="flex flex-wrap gap-2">
+            {!drawing && <button className={control} disabled={busy} onClick={() => setDrawing(true)}>Draw a manual border</button>}
+            {canPublish && status.draft_id !== status.published_id && <button className={primary} disabled={busy}
+                onClick={() => setReview("publish")}>Review publication</button>}
+            {canReset && <button className={control} disabled={busy} onClick={() => setReview("reset")}>Reset manual borders</button>}
+            {status.previous_id && <button className={control} disabled={busy} onClick={() => setReview("rollback")}>Review rollback</button>}
+        </div>}
+        {drawing && <div className="space-y-3 rounded-xl bg-stone-50 p-4">
+            <label className="block">Tier <select className={control} value={tier} onChange={event => setTier(Number(event.target.value))}>
+                {tiers.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}</select></label>
+            <p>Tap around the area in order. Drag a dot to adjust the border.</p>
+            <div className="flex flex-wrap gap-2">
+                <button className={control} disabled={!points.length} onClick={() => setPoints(current => current.slice(0, -1))}>Undo point</button>
+                <button className={control} onClick={() => {setDrawing(false); setPoints([]);}}>Cancel</button>
+                <button className={primary} disabled={busy || points.length < 3} onClick={() => void save(`${base}/${tier}/override`, "PUT",
+                    "Manual border saved to a new draft.", {expectedDraft: status.draft_id, geometry: {type: "Polygon",
+                        coordinates: [[...points, points[0]].map(point => [point.longitude, point.latitude])]}})}>Save draft border</button>
+            </div>
+        </div>}
+        {active.length > 0 && <div className="space-y-2">
+            <h3 className="text-lg font-semibold">Published tier settings</h3>
+            {status.tiers.map(item => {
+                const zone = active.find(feature => feature.properties?.tier === item.tier);
+                if (!zone) return null;
+                return <form key={`${revision}:${item.tier}`} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
+                    onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
+                        void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
+                            enabled: form.get("enabled") === "on", fee: Number(form.get("fee")), minimum: Number(form.get("minimum")),
+                        });}}>
+                    <strong className="w-full">{tiers[item.tier - 1]}</strong>
+                    <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" defaultChecked={item.enabled} /> Open</label>
+                    <label className="text-sm">Fee floor ₹<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" defaultValue={item.fee} required /></label>
+                    <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" defaultValue={item.minimum} required /></label>
+                    <button className={control} disabled={busy}>Save tier</button>
+                </form>;
+            })}
+        </div>}
+        {status.published_id && <form key={revision} className="flex flex-wrap items-end gap-3"
+            onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
+                void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
+                    pilot: form.get("mode") === "PILOT", rideMins: Number(form.get("rideMins")),
+                });}}>
+            <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} defaultValue={status.mode}>
+                <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
+            <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
+                type="number" min="1" max="30" defaultValue={status.max_ride_mins} required /></label>
+            <button className={control} disabled={busy}>Save checkout mode</button>
+        </form>}
+        {products.length > 0 && <details className="rounded-lg border p-3">
+            <summary className="cursor-pointer font-semibold">Product travel limits</summary>
+            <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={event => {
+                event.preventDefault(); const form = new FormData(event.currentTarget);
+                void save(`${base}/products/${Number(form.get("product"))}/transit`, "PUT", "Product travel limit saved.", {minutes: Number(form.get("minutes"))});
+            }}>
+                <label className="min-w-0 text-sm">Product<select name="product" className={`block max-w-full ${control}`}>
+                    {products.map(item => <option key={item.productId} value={item.productId}>{item.productName}</option>)}</select></label>
+                <label className="text-sm">Ride limit (minutes)<input name="minutes" className={`block w-24 ${control}`}
+                    type="number" min="1" max="30" defaultValue="15" required /></label>
+                <button className={control} disabled={busy}>Save limit</button>
+            </form>
+        </details>}
+        {review && <div role="group" aria-label="Confirm coverage change" className="space-y-2 rounded-xl bg-amber-50 p-4">
+            <p>{review === "publish" ? "Publish these reviewed borders? New pilot quotes will use this version." : review === "rollback" ? "Restore the previous published borders?" : "Generate a new draft without manual borders? Published coverage stays in place until you review and publish."}</p>
+            <div className="flex flex-wrap gap-2">
+                <button className={control} onClick={() => setReview("")}>Cancel</button>
+                <button className={primary} disabled={busy} onClick={() => review === "reset"
+                    ? void save(`${base}/regenerate?forceReset=true`, "POST", "Reset queued for the next draft.")
+                    : void save(`${base}/publish`, "POST", "Coverage version updated.", {
+                        expectedDraft: review === "publish" ? status.draft_id : status.published_id, rollback: review === "rollback",
+                    })}>{review === "publish" ? "Publish coverage" : review === "rollback" ? "Restore previous version" : "Generate reset draft"}</button>
+            </div>
+        </div>}
+    </section>;
+}

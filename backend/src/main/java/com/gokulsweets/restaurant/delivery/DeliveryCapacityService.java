@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
 import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
@@ -50,6 +51,8 @@ public class DeliveryCapacityService {
 
     private final PaymentRoutingService paymentRouting;
     private final PhonePeProperties phonePe;
+
+    @org.springframework.beans.factory.annotation.Autowired private ZoneLookupService topology;
 
     /**
      * Returns whether the configured prerequisites for this feature are enabled.
@@ -214,6 +217,23 @@ RETURNING id, reserved_count
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryCapacityService.class, "quote(QuoteRequest)");
         try {
+            return quote(request, null);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryCapacityService.class,
+                    "quote(QuoteRequest)");
+        }
+    }
+
+    /** Evaluates a network candidate already route-checked for exactly this cart and pin. */
+    @Transactional(readOnly = true)
+    Quote quote(QuoteRequest request, ZoneLookupService.Offer verifiedRoad) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "quote(QuoteRequest,ZoneLookupService.Offer)");
+        try {
             requireEnabled();
             if (request.items() == null || request.items().isEmpty() || request.items().size() > 50)
                 return unavailable("Add products before checking delivery capability.");
@@ -278,10 +298,42 @@ RETURNING id, reserved_count
                             request.branchId(),
                             request.postalCode(),
                             DeliveryZoneService.canonical(request.locality()));
-            if (zoneIds.isEmpty())
-                return unavailable("Delivery coverage has not been confirmed for this area.");
+            ZoneLookupService.Result spatial =
+                    verifiedRoad != null
+                            ? new ZoneLookupService.Result("COVERED", List.of(verifiedRoad), null)
+                            : topology != null && topology.pilot(request.branchId())
+                                    ? topology.check(
+                                            request.latitude(),
+                                            request.longitude(),
+                                            null,
+                                            request.branchId(),
+                                            productIds)
+                                    : null;
+            if (spatial != null && spatial.candidates().isEmpty()) {
+                return new Quote(
+                        List.of(),
+                        false,
+                        "Delivery could not be confirmed at this pin. Check your pin or choose"
+                                + " pickup.",
+                        List.of(),
+                        spatial.status(),
+                        spatial.pickup(),
+                        null);
+            }
+            if (zoneIds.isEmpty()) {
+                return new Quote(
+                        List.of(),
+                        false,
+                        "Delivery windows are unavailable here. Try pickup.",
+                        List.of(),
+                        spatial == null ? null : "CAPACITY_UNAVAILABLE",
+                        spatial == null ? null : spatial.pickup(),
+                        null);
+            }
             Long zoneId = zoneIds.getFirst();
-            if (flags.isDeliveryAddressBoundaries()
+            ZoneLookupService.Offer road = spatial == null ? null : spatial.candidates().getFirst();
+            if (road == null
+                    && flags.isDeliveryAddressBoundaries()
                     && !boundaries.contains(zoneId, request.latitude(), request.longitude()))
                 return unavailable(
                         "A pin inside a reviewed delivery boundary is required. Confirm your pin or"
@@ -320,9 +372,11 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
 SELECT w.id, w.zone_id, w.service_date, w.starts_at, w.ends_at,
        w.rider_capacity, w.reserved_count, w.paused
 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
+JOIN branches b ON b.id = z.branch_id
 WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
   AND w.reserved_count < w.rider_capacity
   AND w.starts_at >= z.opens_at AND w.ends_at <= z.closes_at
+  AND (NOT ? OR (w.starts_at >= b.opening_time AND w.ends_at <= b.closing_time))
 ORDER BY w.starts_at
 """,
                                     (rs, row) ->
@@ -336,7 +390,8 @@ ORDER BY w.starts_at
                                                     rs.getInt("reserved_count"),
                                                     rs.getBoolean("paused")),
                                     zoneId,
-                                    Date.valueOf(request.serviceDate()))
+                                    Date.valueOf(request.serviceDate()),
+                                    road != null)
                             .stream()
                             .filter(
                                     window ->
@@ -365,6 +420,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                                                     window.startsAt(),
                                                                     request.items())
                                                             .available())
+                            .filter(
+                                    window ->
+                                            road == null
+                                                    || !window.serviceDate()
+                                                            .atTime(window.startsAt())
+                                                            .plusSeconds(road.travelSeconds())
+                                                            .plusMinutes(road.preparationMins())
+                                                            .isAfter(
+                                                                    window.serviceDate()
+                                                                            .atTime(
+                                                                                    window
+                                                                                            .endsAt())))
                             .toList();
             return new Quote(
                     windows,
@@ -377,12 +444,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                     : "No delivery windows are available for checkout. Choose a"
                                             + " later date or pickup."
                             : "Delivery windows are available. Stock and rider capacity are"
-                                    + " rechecked when you confirm your order.");
+                                    + " rechecked when you confirm your order.",
+                    List.of(),
+                    spatial == null
+                            ? null
+                            : windows.isEmpty() ? "CAPACITY_UNAVAILABLE" : spatial.status(),
+                    spatial == null ? null : spatial.pickup(),
+                    road);
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
+                    started,
                     DeliveryCapacityService.class,
-                    "quote(QuoteRequest)");
+                    "quote(QuoteRequest,ZoneLookupService.Offer)");
         }
     }
 
@@ -533,7 +606,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             List<Window> provisionalWindows,
             boolean orderable,
             String notice,
-            List<Long> unavailableProductIds) {
+            List<Long> unavailableProductIds,
+            String coverageStatus,
+            ZoneLookupService.Pickup pickup,
+            ZoneLookupService.Offer road) {
+        public Quote(
+                List<Window> provisionalWindows,
+                boolean orderable,
+                String notice,
+                List<Long> unavailableProductIds) {
+            this(provisionalWindows, orderable, notice, unavailableProductIds, null, null, null);
+        }
+
         /**
          * Represents a quote without item-specific failures.
          *

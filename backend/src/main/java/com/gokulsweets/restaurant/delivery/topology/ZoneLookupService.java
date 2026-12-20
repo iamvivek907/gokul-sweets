@@ -1,0 +1,315 @@
+package com.gokulsweets.restaurant.delivery.topology;
+
+import com.gokulsweets.restaurant.observability.MethodTiming;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+
+/**
+ * Shortlists with boundary-inclusive geometry, then verifies the outbound route for the exact pin.
+ */
+@Service
+@RequiredArgsConstructor
+public class ZoneLookupService {
+    private final JdbcTemplate jdbc;
+    private final RoadTopologySettings settings;
+    private final TopologyRouting routing;
+
+    /** An advisory match. Pricing and capacity are checked again by checkout. */
+    public record Offer(
+            long branchId,
+            String branchName,
+            UUID version,
+            int tier,
+            BigDecimal fee,
+            BigDecimal minimum,
+            int maxRideMins,
+            long travelSeconds,
+            int preparationMins,
+            boolean shared) {}
+
+    /** Public outcome deliberately excludes branch geometry and any submitted coordinates. */
+    public record Result(String status, List<Offer> candidates, Pickup pickup) {}
+
+    /** Nearest operational pickup suggestion. Any pickup slot is confirmed by the pickup flow. */
+    public record Pickup(
+            long branchId, String branchName, String openingTime, String closingTime) {}
+
+    /** Captures a covered tier and its current pricing and routing constraints. */
+    private record Candidate(
+            long id,
+            String name,
+            UUID version,
+            int tier,
+            BigDecimal fee,
+            BigDecimal minimum,
+            int maxRide,
+            TopologyRouting.Point origin,
+            int preparation,
+            boolean shared) {}
+
+    /** Reads whether the selected branch uses live routing, independent of other branches. */
+    public boolean pilot(long branch) {
+        long started = MethodTiming.start(ZoneLookupService.class, "pilot(long)");
+        try {
+            return settings.ready()
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS (SELECT 1 FROM branch_zone_policy WHERE"
+                                            + " branch_id=? AND mode='PILOT')",
+                                    Boolean.class,
+                                    branch));
+        } finally {
+            MethodTiming.finish(started, ZoneLookupService.class, "pilot(long)");
+        }
+    }
+
+    /** Checks a chosen branch or returns bounded network candidates without reserving capacity. */
+    public Result check(Double lat, Double lng, Integer hint, Long branch, List<Long> products) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "check(Double,Double,Integer,Long,List<Long>)");
+        try {
+            return evaluate(lat, lng, hint, branch, products, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ZoneLookupService.class,
+                    "check(Double,Double,Integer,Long,List<Long>)");
+        }
+    }
+
+    /** Simulates published coverage for a branch whose customer checkout is still on baseline. */
+    public Result shadow(Double lat, Double lng, long branch, List<Long> products) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "shadow(Double,Double,long,List<Long>)");
+        try {
+            return evaluate(lat, lng, null, branch, products, true);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "shadow(Double,Double,long,List<Long>)");
+        }
+    }
+
+    /** Reads a version, verifies the route and applies the strictest transit rule. */
+    private Result evaluate(
+            Double lat,
+            Double lng,
+            Integer hint,
+            Long branch,
+            List<Long> products,
+            boolean shadow) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class,
+                        "evaluate(Double,Double,Integer,Long,List<Long>,boolean)");
+        try {
+            if (!settings.ready()) return new Result("BASELINE", List.of(), null);
+            if (lat == null
+                    || lng == null
+                    || !Double.isFinite(lat)
+                    || !Double.isFinite(lng)
+                    || Math.abs(lat) > 90
+                    || Math.abs(lng) > 180
+                    || (hint != null && (hint < 1 || hint > 30)))
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a valid map pin.");
+            Pickup pickup = pickup(lat, lng);
+            if (!settings.verified()) return new Result("ROUTING_UNAVAILABLE", List.of(), pickup);
+            var candidates = candidates(lat, lng, branch, shadow);
+            if (candidates.isEmpty()) {
+                boolean current =
+                        Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        """
+SELECT EXISTS (SELECT 1 FROM branch_zone_jobs j LEFT JOIN branch_zone_policy p ON j.branch_id=p.branch_id
+JOIN branch_zone_versions v ON v.id=j.published_id
+JOIN branches b ON b.id=j.branch_id
+WHERE coalesce(p.mode,'SHADOW')=? AND b.active AND b.operational AND v.expires_at>now()
+AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
+"""
+                                                .formatted(ZoneGenerationService.BRANCH_INPUT),
+                                        Boolean.class,
+                                        shadow ? "SHADOW" : "PILOT",
+                                        settings.revision(),
+                                        branch,
+                                        branch));
+                return new Result(
+                        current ? "OUTSIDE_DELIVERY_ZONE" : "UNVERIFIED_COVERAGE",
+                        List.of(),
+                        pickup);
+            }
+            var allowed = new ArrayList<Offer>();
+            boolean missing = false;
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var point = new TopologyRouting.Point(lat, lng);
+                var routes =
+                        candidates.stream()
+                                .map(
+                                        candidate ->
+                                                CompletableFuture.supplyAsync(
+                                                        () ->
+                                                                routing.route(
+                                                                        candidate.origin(), point),
+                                                        executor))
+                                .toList();
+                for (int i = 0; i < candidates.size(); i++) {
+                    Candidate candidate = candidates.get(i);
+                    int max = Math.min(candidate.maxRide(), candidate.tier() * 10);
+                    if (hint != null) max = Math.min(max, hint);
+                    if (!products.isEmpty()) {
+                        // Unclassified products use the conservative 15-minute limit.
+                        Integer skuLimit =
+                                jdbc.queryForObject(
+                                        """
+SELECT min(coalesce(l.max_ride_mins,15)) FROM unnest(?::bigint[]) AS sku(id)
+LEFT JOIN branch_zone_product_limits l ON l.product_id=sku.id AND l.branch_id=?
+""",
+                                        Integer.class,
+                                        "{"
+                                                + String.join(
+                                                        ",",
+                                                        products.stream()
+                                                                .map(String::valueOf)
+                                                                .toList())
+                                                + "}",
+                                        candidate.id());
+                        if (skuLimit != null) max = Math.min(max, skuLimit);
+                    }
+                    var ride = routes.get(i).join();
+                    if (ride.isEmpty()) {
+                        missing = true;
+                        continue;
+                    }
+                    long seconds = (long) Math.ceil(ride.get().seconds());
+                    if (seconds <= max * 60L)
+                        allowed.add(
+                                new Offer(
+                                        candidate.id(),
+                                        candidate.name(),
+                                        candidate.version(),
+                                        candidate.tier(),
+                                        candidate.fee(),
+                                        candidate.minimum(),
+                                        max,
+                                        seconds,
+                                        candidate.preparation(),
+                                        candidate.shared()));
+                }
+            }
+            allowed.sort(
+                    Comparator.comparingLong(
+                                    (Offer offer) ->
+                                            offer.travelSeconds() + offer.preparationMins() * 60L)
+                            .thenComparing(Offer::fee)
+                            .thenComparingLong(Offer::branchId));
+            return new Result(
+                    !allowed.isEmpty()
+                            ? "COVERED"
+                            : missing ? "ROUTING_UNAVAILABLE" : "TRANSIT_LIMIT",
+                    List.copyOf(allowed),
+                    pickup);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ZoneLookupService.class,
+                    "evaluate(Double,Double,Integer,Long,List<Long>,boolean)");
+        }
+    }
+
+    /** Picks the lower tier at a shared edge, retaining each distinct eligible branch. */
+    private List<Candidate> candidates(double lat, double lng, Long branch, boolean shadow) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "candidates(double,double,Long,boolean)");
+        try {
+            return jdbc.query(
+                    """
+WITH point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g),
+covering AS (
+ SELECT DISTINCT zone_id FROM branch_zone_partitions p CROSS JOIN point
+ CROSS JOIN LATERAL unnest(p.zone_ids) AS ids(zone_id) WHERE ST_Covers(p.geom,point.g)
+)
+, live_tiers AS (
+SELECT DISTINCT ON (b.id) b.id AS branch_id,b.name,v.id AS version,z.tier,coalesce(t.fee,0) AS fee,
+ coalesce(t.min_order,0) AS minimum,coalesce(p.max_ride_mins,30) AS max_ride_mins,v.origin,coalesce(p.preparation_mins,15) AS preparation_mins
+FROM covering c JOIN branch_zones z ON z.id=c.zone_id
+JOIN branch_zone_versions v ON z.version_id=v.id
+JOIN branch_zone_jobs j ON j.published_id=v.id
+JOIN branches b ON b.id=j.branch_id
+LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
+WHERE coalesce(p.mode,'SHADOW')=? AND b.active AND b.operational AND v.expires_at>now() AND v.input_revision=(%s)
+AND COALESCE(t.enabled,true)
+AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
+AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+ORDER BY b.id,z.tier
+), network AS (SELECT *, count(*) OVER () > 1 AS shared FROM live_tiers)
+SELECT branch_id,name,version,tier,fee,minimum,max_ride_mins,ST_Y(origin),ST_X(origin),preparation_mins,shared
+FROM network CROSS JOIN point WHERE (?::bigint IS NULL OR branch_id=?)
+ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
+"""
+                            .formatted(ZoneGenerationService.BRANCH_INPUT),
+                    (rs, n) ->
+                            new Candidate(
+                                    rs.getLong(1),
+                                    rs.getString(2),
+                                    rs.getObject(3, UUID.class),
+                                    rs.getInt(4),
+                                    rs.getBigDecimal(5),
+                                    rs.getBigDecimal(6),
+                                    rs.getInt(7),
+                                    new TopologyRouting.Point(rs.getDouble(8), rs.getDouble(9)),
+                                    rs.getInt(10),
+                                    rs.getBoolean(11)),
+                    lng,
+                    lat,
+                    shadow ? "SHADOW" : "PILOT",
+                    settings.revision(),
+                    branch,
+                    branch);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "candidates(double,double,Long,boolean)");
+        }
+    }
+
+    /** Returns a public operational branch suggestion without disclosing stored customer pins. */
+    private Pickup pickup(double lat, double lng) {
+        long started = MethodTiming.start(ZoneLookupService.class, "pickup(double,double)");
+        try {
+            var rows =
+                    jdbc.query(
+                            """
+SELECT b.id,b.name,b.opening_time::text,b.closing_time::text FROM branches b
+WHERE b.active AND b.operational AND b.latitude BETWEEN -90 AND 90 AND b.longitude BETWEEN -180 AND 180
+ORDER BY ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography
+    <-> ST_SetSRID(ST_MakePoint(?,?),4326)::geography,b.id LIMIT 1
+""",
+                            (rs, i) ->
+                                    new Pickup(
+                                            rs.getLong(1),
+                                            rs.getString(2),
+                                            rs.getString(3),
+                                            rs.getString(4)),
+                            lng,
+                            lat);
+            return rows.isEmpty() ? null : rows.getFirst();
+        } finally {
+            MethodTiming.finish(started, ZoneLookupService.class, "pickup(double,double)");
+        }
+    }
+}

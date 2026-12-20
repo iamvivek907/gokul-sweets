@@ -255,6 +255,7 @@ public class SecurityConfig {
                                             .requestMatchers(
                                                     "/actuator/health",
                                                     "/api/storefront/**",
+                                                    "/api/zones/check",
                                                     "/api/customer/identity/**",
                                                     "/api/occasion-enquiries",
                                                     "/api/occasion-enquiries/**",

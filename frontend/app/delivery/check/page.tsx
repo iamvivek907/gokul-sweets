@@ -21,10 +21,11 @@ import AppShell from "@/components/layout/AppShell";
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
 import {useCart} from "@/hooks/useCart";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {getBranch} from "@/services/branchApi";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
-import {getStoredBranchSnapshot, parseStoredBranch} from "@/lib/branchStorage";
-import {getCartSnapshot,getCartRevision,ensureCartRevision, parseCart} from "@/lib/cartStorage";
+import {getStoredBranchSnapshot, parseStoredBranch, saveBranch} from "@/lib/branchStorage";
+import {getCartSnapshot,getCartRevision,ensureCartRevision, parseCart, saveCart} from "@/lib/cartStorage";
 import {addOrderToHistory} from "@/lib/orderHistoryStorage";
 import {savePendingOrder} from "@/lib/pendingOrderStorage";
 import {businessDateOffset, parseBusinessTimestamp} from "@/lib/businessTime";
@@ -44,7 +45,11 @@ type CapacityCheckRequest = Omit<DeliveryCartCheck, "latitude" | "longitude"> & 
     longitude: number | null;
 };
 type Quote = {provisionalWindows: {id: number; serviceDate: string; startsAt: string; endsAt: string}[];
-    orderable: boolean; notice: string; unavailableProductIds?: number[]};
+    orderable: boolean; notice: string; unavailableProductIds?: number[]; coverageStatus?: string;
+    road?: {branchName: string; minimum: number};
+    pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
+type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
+    deliveryFee: number; minimum: number};
 
 export default function DeliveryCheckPage() {
     const {features, error, retry} = useStorefrontConfiguration();
@@ -58,6 +63,8 @@ export default function DeliveryCheckPage() {
     const [serviceDate, setServiceDate] = useState("");
     const [pending, setPending] = useState(false);
     const [quote, setQuote] = useState<Quote | null>(null);
+    const [alternative, setAlternative] = useState<{option: DeliveryOption; request: CapacityCheckRequest; fingerprint: string}>();
+    const [switching, setSwitching] = useState(false);
     const [message, setMessage] = useState("");
     const [locationState, setLocationState] = useState<LocationState>("idle");
     const [devicePoint, setDevicePoint] = useState<{latitude: number; longitude: number} | null>(null);
@@ -380,6 +387,8 @@ export default function DeliveryCheckPage() {
     async function loadCapacityQuote(request: CapacityCheckRequest, fingerprint: string, failureMessage: string) {
         if (!matchesCurrentCart(request, fingerprint)) return;
         const controller = startAreaRequest();
+        setAlternative(undefined);
+        const checkedAt = revision.current;
         // Save the submitted request before awaiting it so a release can restart even an in-flight
         // check. Location stays in page memory and is discarded on checkout identity changes.
         lastCapacityCheck.current = {request, fingerprint};
@@ -390,6 +399,16 @@ export default function DeliveryCheckPage() {
             });
             if (controller.signal.aborted || !matchesCurrentCart(request, fingerprint)) return;
             setQuote(result);
+            if (result.coverageStatus) {
+                void apiClient<DeliveryOption | undefined>("/api/storefront/delivery/alternatives", {
+                    method: "POST", credentials: "omit", body: JSON.stringify(request),
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+                }).then(option => {
+                    if (option && option.branchId !== request.branchId && !leftPage.current &&
+                        revision.current === checkedAt && lastCapacityCheck.current?.request === request &&
+                        matchesCurrentCart(request, fingerprint)) setAlternative({option, request, fingerprint});
+                }).catch(() => { /* The selected branch result and pickup remain available. */ });
+            }
             const {latitude, longitude} = request;
             if (features?.deliveryCheckout && latitude != null && longitude != null && result.provisionalWindows.length > 0) {
                 setChecked({request: {...request, latitude, longitude}, fingerprint});
@@ -401,6 +420,33 @@ export default function DeliveryCheckPage() {
             if (!controller.signal.aborted) setMessage(failureMessage);
         } finally {
             finishAreaRequest(controller);
+        }
+    }
+
+    async function confirmDeliveryBranch() {
+        if (!alternative || switching || checkoutBusy.current || recovery || checkoutAttempt.current) return;
+        const {option, request, fingerprint} = alternative;
+        if (lastCapacityCheck.current?.request !== request || !matchesCurrentCart(request, fingerprint)) return;
+        const version = revision.current;
+        const cartSnapshot = getCartSnapshot();
+        setSwitching(true);
+        try {
+            const destination = await getBranch(option.branchId, AbortSignal.timeout(8000));
+            if (leftPage.current || version !== revision.current || cartSnapshot !== getCartSnapshot()
+                || checkoutBusy.current || checkoutAttempt.current || !matchesCurrentCart(request, fingerprint)) return;
+            if (destination.operational === false) {
+                setMessage("The suggested branch is closed now. Your cart is ready to check again.");
+                return;
+            }
+            const current = parseCart(cartSnapshot);
+            // The customer confirmed this change. Keep every cart item and recalculate at checkout.
+            saveBranch(destination);
+            saveCart({...current, branchId: destination.id});
+            setAlternative(undefined);
+        } catch {
+            setMessage("The suggested branch could not be loaded. Try again or continue here.");
+        } finally {
+            setSwitching(false);
         }
     }
 
@@ -795,6 +841,21 @@ export default function DeliveryCheckPage() {
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
+                        {alternative && quote && alternative.request.branchId === cart.branchId &&
+                            alternative.fingerprint === createCartFingerprint(cart.items) && !recovery &&
+                            <div className={styles.result}>
+                                <strong>Recommended delivery from {alternative.option.branchName}</strong>
+                                <p>{alternative.option.window.startsAt.slice(0, 5)}–{alternative.option.window.endsAt.slice(0, 5)} IST
+                                    · ₹{alternative.option.deliveryFee} delivery
+                                    {alternative.option.minimum > 0 && ` · ₹${alternative.option.minimum} minimum`}</p>
+                                <button type="button" className={styles.action} disabled={switching || checkoutPending}
+                                    onClick={() => void confirmDeliveryBranch()}>{switching ? "Changing branch…" : "Use this branch and keep my cart"}</button>
+                            </div>}
+                        {!showCheckout && quote?.pickup && <div className={styles.notice}>
+                            <strong>Pickup at {quote.pickup.branchName}</strong>
+                            {quote.pickup.openingTime && quote.pickup.closingTime && <p>Branch hours {quote.pickup.openingTime.slice(0, 5)}–{quote.pickup.closingTime.slice(0, 5)} IST</p>}
+                            <Link href={`/branches/${quote.pickup.branchId}`}>See pickup branch</Link>
+                        </div>}
                         {showCheckout && <a className={styles.back} href="#delivery-checkout">Choose a delivery window &rarr;</a>}
                         {!!quote?.unavailableProductIds?.length && <div className={styles.notice}>
                             <strong><T text="Unavailable for delivery"/></strong>
@@ -813,6 +874,8 @@ export default function DeliveryCheckPage() {
                     {showCheckout && quote &&
                         <section className={`${styles.card} ${styles.checkout}`} aria-labelledby="delivery-checkout">
                             <h2 id="delivery-checkout">Choose a window, then review the price.</h2>
+                            {quote.road && <p><strong>{quote.road.branchName}</strong>
+                                {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
                             <p>Rider windows remain provisional until your order is created. All times are IST.</p>
                             {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
                                 onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}

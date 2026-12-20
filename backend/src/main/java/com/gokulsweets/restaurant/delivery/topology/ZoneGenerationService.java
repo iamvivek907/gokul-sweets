@@ -1,0 +1,648 @@
+package com.gokulsweets.restaurant.delivery.topology;
+
+import com.gokulsweets.restaurant.observability.MethodTiming;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Stores generation jobs, versioned shapes and supervisor publications. Network calls stay outside
+ * transactions.
+ */
+@Service
+@RequiredArgsConstructor
+public class ZoneGenerationService {
+    private final JdbcTemplate jdbc;
+    private final RoadTopologySettings settings;
+
+    static final String BRANCH_INPUT =
+            """
+concat_ws('|', b.latitude, b.longitude, b.active, b.operational,
+          coalesce(b.opening_time::text, '-'), coalesce(b.closing_time::text, '-'), ?::text)
+""";
+
+    private static final String VALID_BRANCH =
+            """
+b.latitude BETWEEN -90 AND 90 AND b.longitude BETWEEN -180 AND 180
+""";
+
+    private static final String NORMALIZE =
+            """
+coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(?::text),4326)),0.0000001),3)),ST_GeomFromText('MULTIPOLYGON EMPTY',4326))
+""";
+
+    /** Claimed immutable input. The worker has no authority to publish it. */
+    public record Job(
+            long branch,
+            UUID claim,
+            String revision,
+            TopologyRouting.Point origin,
+            boolean forceReset) {}
+
+    /** Independent, directional evidence bounded to nearby branch points. */
+    public record Neighbor(long branch, TopologyRouting.Point origin, double metres) {}
+
+    /** Route evidence keeps nulls when either direction is unavailable. */
+    public record Pair(Neighbor neighbor, Double metres, Double seconds) {}
+
+    /** Supervisor-configured tier switches apply immediately, including during generation. */
+    public record Tier(boolean enabled, BigDecimal fee, BigDecimal minimum) {}
+
+    /** Confirmation ties publication and rollback to the draft the supervisor reviewed. */
+    public record Publication(UUID expectedDraft, boolean rollback) {}
+
+    /** Returns current settings, queue state and draft pointer for one authorized branch. */
+    public Map<String, Object> status(long branch) {
+        long started = MethodTiming.start(ZoneGenerationService.class, "status(long)");
+        try {
+            requireSchema();
+            var rows =
+                    jdbc.queryForList(
+                            """
+SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
+       coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins
+FROM branches b LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
+LEFT JOIN branch_zone_versions v ON v.id=j.published_id
+LEFT JOIN branch_zone_policy p ON p.branch_id=b.id WHERE b.id=?
+""",
+                            branch);
+            if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            return rows.getFirst();
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "status(long)");
+        }
+    }
+
+    /**
+     * Coalesces implicit branch changes and schedules expired coverage refresh without requiring an
+     * Admin write.
+     */
+    public void observe() {
+        long started = MethodTiming.start(ZoneGenerationService.class, "observe()");
+        try {
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_jobs(branch_id,input_revision,state,due_at)
+SELECT b.id, %s,'QUEUED',now()+interval '5 seconds'
+FROM branches b WHERE (%s) OR EXISTS(SELECT 1 FROM branch_zone_jobs j WHERE j.branch_id=b.id)
+ON CONFLICT (branch_id) DO UPDATE SET input_revision=excluded.input_revision,state='QUEUED',
+  due_at=excluded.due_at, claim=NULL, lease_until=NULL, updated_at=now(), reset_overrides=false
+WHERE branch_zone_jobs.input_revision IS DISTINCT FROM excluded.input_revision
+"""
+                            .formatted(BRANCH_INPUT, VALID_BRANCH),
+                    settings.revision());
+            jdbc.update(
+                    """
+UPDATE branch_zone_jobs j SET state='QUEUED', due_at=now(), updated_at=now()
+FROM branch_zone_versions v, branches b
+WHERE v.id=j.draft_id AND b.id=j.branch_id AND b.active AND b.operational
+AND (j.published_id IS NULL OR NOT j.reset_overrides)
+AND j.state='READY' AND (v.expires_at <= now()
+    OR (NOT j.reset_overrides AND v.created_at < now() - interval '5 minutes'
+        AND NOT EXISTS (SELECT 1 FROM branch_zones WHERE version_id=v.id AND source='AUTO_ISOCHRONE')))
+""");
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "observe()");
+        }
+    }
+
+    /**
+     * Schedules one branch and records explicit resets, which take effect only on supervisor
+     * publication.
+     */
+    @Transactional
+    public void enqueue(long branch, boolean force, String actor) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "enqueue(long,boolean,String)");
+        try {
+            requireSchema();
+            int changed =
+                    jdbc.update(
+                            """
+INSERT INTO branch_zone_jobs(branch_id,input_revision,state,due_at,reset_overrides)
+SELECT b.id,%s,'QUEUED',now()+interval '2 seconds',? FROM branches b WHERE b.id=?
+ON CONFLICT (branch_id) DO UPDATE SET input_revision=excluded.input_revision,state='QUEUED',
+    due_at=excluded.due_at,reset_overrides=excluded.reset_overrides,claim=NULL,lease_until=NULL,updated_at=now()
+"""
+                                    .formatted(BRANCH_INPUT),
+                            settings.revision(),
+                            force,
+                            branch);
+            if (changed == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            audit(branch, force ? "RESET_REQUESTED" : "REGENERATION_REQUESTED", actor, null);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "enqueue(long,boolean,String)");
+        }
+    }
+
+    /** Atomically borrows at most one job with a recoverable lease. */
+    public Job claim() {
+        long started = MethodTiming.start(ZoneGenerationService.class, "claim()");
+        try {
+            UUID claim = UUID.randomUUID();
+            var claimed =
+                    jdbc.query(
+                            """
+WITH next AS (
+  SELECT j.branch_id FROM branch_zone_jobs j
+  WHERE j.due_at<=now() AND (j.state='QUEUED' OR (j.state='RUNNING' AND j.lease_until<=now())
+    OR j.state='UNAVAILABLE')
+  ORDER BY j.due_at,j.branch_id LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+UPDATE branch_zone_jobs j SET state='RUNNING', lease_until=now()+interval '4 minutes',
+   claim=?,updated_at=now()
+FROM next, branches b WHERE next.branch_id=j.branch_id AND b.id=j.branch_id
+RETURNING j.branch_id,j.input_revision,b.latitude,b.longitude,
+          b.active AND b.operational AND (%s) AS routable,j.reset_overrides
+"""
+                                    .formatted(VALID_BRANCH),
+                            (rs, n) ->
+                                    new Job(
+                                            rs.getLong(1),
+                                            claim,
+                                            rs.getString(2),
+                                            rs.getBoolean(5)
+                                                    ? new TopologyRouting.Point(
+                                                            rs.getDouble(3), rs.getDouble(4))
+                                                    : null,
+                                            rs.getBoolean(6)),
+                            claim);
+            return claimed.isEmpty() ? null : claimed.getFirst();
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "claim()");
+        }
+    }
+
+    /** Finds indexed candidate branch points within the two-wheeler pairing search envelope. */
+    public List<Neighbor> neighbors(Job job) {
+        long started = MethodTiming.start(ZoneGenerationService.class, "neighbors(Job)");
+        try {
+            return jdbc.query(
+                    """
+SELECT b.id,b.latitude,b.longitude,
+       ST_Distance(ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography,p.g) AS metres
+FROM branches b, (SELECT ST_SetSRID(ST_MakePoint(?,?),4326)::geography AS g) p
+WHERE b.id<>? AND b.active AND b.operational AND (%s)
+AND ST_DWithin(ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography,p.g,50000)
+ORDER BY metres,b.id
+"""
+                            .formatted(VALID_BRANCH),
+                    (rs, i) ->
+                            new Neighbor(
+                                    rs.getLong(1),
+                                    new TopologyRouting.Point(rs.getDouble(2), rs.getDouble(3)),
+                                    rs.getDouble(4)),
+                    job.origin().longitude(),
+                    job.origin().latitude(),
+                    job.branch());
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "neighbors(Job)");
+        }
+    }
+
+    /** Commits a complete draft only if its lease and branch snapshot are still current. */
+    @Transactional
+    public void finish(Job job, Map<Integer, String> contours, List<Pair> pairs) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "finish(Job,Map<Integer,String>,List<Pair>)");
+        try {
+            var jobs =
+                    jdbc.queryForList(
+                            """
+SELECT j.draft_id,j.published_id FROM branch_zone_jobs j JOIN branches b ON b.id=j.branch_id
+WHERE j.branch_id=? AND j.claim=? AND j.input_revision=(%s) FOR UPDATE OF j
+"""
+                                    .formatted(BRANCH_INPUT),
+                            job.branch(),
+                            job.claim(),
+                            settings.revision());
+            if (jobs.isEmpty()) return;
+            if (job.origin() == null) {
+                jdbc.update(
+                        """
+UPDATE branch_zone_jobs SET state='READY',draft_id=NULL,claim=NULL,lease_until=NULL,updated_at=now()
+WHERE branch_id=?
+""",
+                        job.branch());
+                return;
+            }
+            UUID published = (UUID) jobs.getFirst().get("published_id");
+            UUID basis = (UUID) jobs.getFirst().get("draft_id");
+            if (basis == null) basis = published;
+            if (contours.isEmpty()
+                    && !job.forceReset()
+                    && published != null
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+                                    SELECT EXISTS(SELECT 1 FROM branch_zone_versions
+                                    WHERE id=? AND input_revision=? AND expires_at>now())
+                                    """,
+                                    Boolean.class,
+                                    published,
+                                    job.revision()))) {
+                defer(job);
+                return;
+            }
+            UUID version = UUID.randomUUID();
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_versions(id,branch_id,origin,profile,input_revision,expires_at,previous_id)
+VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,now()+interval '24 hours',?)
+""",
+                    version,
+                    job.branch(),
+                    job.origin().longitude(),
+                    job.origin().latitude(),
+                    settings.revision(),
+                    job.revision(),
+                    published);
+            for (int tier = 1; tier <= 3; tier++) {
+                if (!job.forceReset()
+                        && basis != null
+                        && jdbc.update(
+                                        """
+INSERT INTO branch_zones(version_id,tier,source,geom)
+SELECT ?,tier,source,geom FROM branch_zones WHERE version_id=? AND tier=? AND source='MANUAL_OVERRIDE'
+""",
+                                        version,
+                                        basis,
+                                        tier)
+                                == 1) continue;
+                if (contours.isEmpty()) {
+                    int[] radii = {0, 3000, 6500, 10000};
+                    jdbc.update(
+                            """
+WITH centre AS (SELECT origin::geography AS g FROM branch_zone_versions WHERE id=?),
+rings AS (SELECT ST_ReducePrecision(ST_Buffer(g,?)::geometry,0.0000001) AS outer_shape,
+                 ST_ReducePrecision(ST_Buffer(g,?)::geometry,0.0000001) AS inner_shape FROM centre)
+INSERT INTO branch_zones(version_id,tier,source,geom)
+SELECT ?,?,'FALLBACK_BUFFER',ST_Multi(ST_CollectionExtract(ST_Difference(outer_shape,inner_shape,0.0000001),3))
+FROM rings
+""",
+                            version,
+                            radii[tier],
+                            radii[tier - 1],
+                            version,
+                            tier);
+                } else {
+                    String lower = contours.get(tier - 1);
+                    jdbc.update(
+                            """
+WITH contour AS (SELECT %s AS g, %s AS inner_shape),
+ring AS (SELECT ST_Multi(ST_CollectionExtract(ST_Difference(g,inner_shape,0.0000001),3)) AS g FROM contour
+           WHERE ST_IsEmpty(inner_shape) OR ST_CoveredBy(inner_shape,g))
+INSERT INTO branch_zones(version_id,tier,source,geom)
+SELECT ?,?,'AUTO_ISOCHRONE',g FROM ring WHERE NOT ST_IsEmpty(g)
+"""
+                                    .formatted(NORMALIZE, NORMALIZE),
+                            contours.get(tier),
+                            lower,
+                            version,
+                            tier);
+                }
+            }
+            if (jdbc.queryForObject(
+                            "SELECT count(*) FROM branch_zones WHERE version_id=?",
+                            Integer.class,
+                            version)
+                    != 3)
+                throw new IllegalStateException("Isochrone contours are incomplete or non-nested.");
+            for (Pair pair : pairs) {
+                var other = pair.neighbor();
+                jdbc.update(
+                        """
+INSERT INTO branch_zone_pair_evidence(version_id,other_branch,other_origin,straight_metres,road_metres,ride_seconds,measured_at)
+VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,?,CASE WHEN ?::double precision IS NULL THEN NULL ELSE now() END)
+""",
+                        version,
+                        other.branch(),
+                        other.origin().longitude(),
+                        other.origin().latitude(),
+                        other.metres(),
+                        pair.metres(),
+                        pair.seconds(),
+                        pair.seconds());
+            }
+            jdbc.update(
+                    """
+UPDATE branch_zone_jobs SET state='READY',draft_id=?,claim=NULL,lease_until=NULL,updated_at=now()
+WHERE branch_id=?
+""",
+                    version,
+                    job.branch());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ZoneGenerationService.class,
+                    "finish(Job,Map<Integer,String>,List<Pair>)");
+        }
+    }
+
+    /** A provider or geometry failure leaves the currently published coverage untouched. */
+    public void defer(Job job) {
+        long started = MethodTiming.start(ZoneGenerationService.class, "defer(Job)");
+        try {
+            jdbc.update(
+                    """
+UPDATE branch_zone_jobs SET state='UNAVAILABLE',due_at=now()+interval '5 minutes',
+ claim=NULL,lease_until=NULL,updated_at=now() WHERE branch_id=? AND claim=?
+""",
+                    job.branch(),
+                    job.claim());
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "defer(Job)");
+        }
+    }
+
+    /** Copies the last draft to a new version and substitutes validated, user-drawn geometry. */
+    @Transactional
+    public UUID override(long branch, int tier, String geoJson, UUID expected, String actor) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "override(long,int,String,UUID,String)");
+        try {
+            requireSchema();
+            if (tier < 1 || tier > 3 || geoJson.length() > 100_000)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Invalid tier or polygon size.");
+            UUID version = UUID.randomUUID();
+            var rows =
+                    jdbc.queryForList(
+                            """
+SELECT j.published_id FROM branch_zone_jobs j JOIN branch_zone_versions v ON v.id=j.draft_id
+JOIN branches b ON b.id=j.branch_id
+WHERE j.branch_id=? AND j.draft_id=? AND v.input_revision=(%s) AND v.expires_at>now()
+FOR UPDATE OF j
+"""
+                                    .formatted(BRANCH_INPUT),
+                            branch,
+                            expected,
+                            settings.revision());
+            if (rows.isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Reload the current draft.");
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_versions(id,branch_id,origin,profile,input_revision,expires_at,previous_id)
+SELECT ?,branch_id,origin,profile,input_revision,expires_at,? FROM branch_zone_versions WHERE id=?
+""",
+                    version,
+                    rows.getFirst().get("published_id"),
+                    expected);
+            try {
+                int count =
+                        jdbc.update(
+                                """
+WITH input AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?::text),4326) AS g)
+INSERT INTO branch_zones(version_id,tier,source,geom)
+SELECT ?,?,'MANUAL_OVERRIDE',ST_Multi(ST_ReducePrecision(g,0.0000001))
+FROM input WHERE GeometryType(g) IN ('POLYGON','MULTIPOLYGON') AND NOT ST_IsEmpty(g)
+AND ST_IsValid(g) AND ST_NPoints(g)<=2000
+AND ST_XMin(g)>=-180 AND ST_XMax(g)<=180 AND ST_YMin(g)>=-90 AND ST_YMax(g)<=90
+""",
+                                geoJson,
+                                version,
+                                tier);
+                if (count != 1)
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST,
+                            "Draw a valid polygon with at most 2,000 points.");
+            } catch (org.springframework.dao.DataAccessException invalid) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Draw a valid GeoJSON area without crossing edges.");
+            }
+            jdbc.update(
+                    """
+                    INSERT INTO branch_zones(version_id,tier,source,geom)
+                    SELECT ?,tier,source,geom FROM branch_zones WHERE version_id=? AND tier<>?
+                    """,
+                    version,
+                    expected,
+                    tier);
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_pair_evidence
+SELECT ?,other_branch,other_origin,straight_metres,road_metres,ride_seconds,measured_at
+FROM branch_zone_pair_evidence WHERE version_id=?
+""",
+                    version,
+                    expected);
+            jdbc.update(
+                    """
+UPDATE branch_zone_jobs SET draft_id=?,state='READY',claim=NULL,lease_until=NULL,updated_at=now()
+WHERE branch_id=?
+""",
+                    version,
+                    branch);
+            audit(branch, "OVERRIDE_DRAFT", actor, version);
+            return version;
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "override(long,int,String,UUID,String)");
+        }
+    }
+
+    /**
+     * Publishes a reviewed draft or reinstates its predecessor, rebuilding the graph in the same
+     * transaction.
+     */
+    @Transactional
+    public UUID publish(long branch, Publication command, String actor) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "publish(long,Publication,String)");
+        try {
+            requireSchema();
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            var rows =
+                    jdbc.queryForList(
+                            """
+                            SELECT j.draft_id,j.published_id,p.previous_id FROM branch_zone_jobs j
+                            LEFT JOIN branch_zone_versions p ON p.id=j.published_id
+                            WHERE j.branch_id=? FOR UPDATE OF j
+                            """,
+                            branch);
+            if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var row = rows.getFirst();
+            UUID reviewed = (UUID) row.get(command.rollback() ? "published_id" : "draft_id");
+            UUID target = command.rollback() ? (UUID) row.get("previous_id") : reviewed;
+            if (reviewed == null || !reviewed.equals(command.expectedDraft()) || target == null)
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Reload the version before publishing.");
+            int changed =
+                    jdbc.update(
+                            """
+UPDATE branch_zone_jobs j SET published_id=?,reset_overrides=false,updated_at=now()
+FROM branch_zone_versions v JOIN branches b ON b.id=v.branch_id
+WHERE v.id=? AND j.branch_id=b.id AND b.id=? AND b.active AND b.operational
+AND v.input_revision=(%s) AND v.expires_at>now()
+AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=v.id AND z.source<>'FALLBACK_BUFFER')
+"""
+                                    .formatted(BRANCH_INPUT),
+                            target,
+                            target,
+                            branch,
+                            settings.revision());
+            if (changed != 1)
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "The version expired, the branch changed, or coverage is unverified.");
+            jdbc.query("SELECT rebuild_delivery_zone_partitions()", rs -> {});
+            jdbc.update("DELETE FROM branch_pairs");
+            jdbc.update(
+                    """
+INSERT INTO branch_pairs(branch_a,branch_b,straight_metres,road_metres,ride_seconds,paired,verified_at)
+SELECT DISTINCT ON (least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch))
+ least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
+ e.straight_metres,e.road_metres,e.ride_seconds,
+ e.straight_metres<=12000 OR coalesce(e.ride_seconds<=900,false),e.measured_at
+FROM branch_zone_pair_evidence e JOIN branch_zone_jobs j ON j.published_id=e.version_id
+JOIN branch_zone_versions v ON v.id=e.version_id
+JOIN branches a ON a.id=j.branch_id AND a.active AND a.operational
+JOIN branches b ON b.id=e.other_branch AND b.active AND b.operational
+WHERE v.origin=ST_SetSRID(ST_MakePoint(a.longitude,a.latitude),4326)
+  AND e.other_origin=ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)
+ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),e.measured_at DESC NULLS LAST
+""");
+            audit(
+                    branch,
+                    command.rollback() ? "COVERAGE_ROLLED_BACK" : "COVERAGE_PUBLISHED",
+                    actor,
+                    target);
+            return target;
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "publish(long,Publication,String)");
+        }
+    }
+
+    /** Applies rain/rush-hour switches without making a new geometry version. */
+    @Transactional
+    public void tier(long branch, int tier, Tier input, String actor) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "tier(long,int,Tier,String)");
+        try {
+            requireSchema();
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            if (tier < 1
+                    || tier > 3
+                    || input.fee() == null
+                    || input.minimum() == null
+                    || input.fee().signum() < 0
+                    || input.minimum().signum() < 0
+                    || input.fee().compareTo(new BigDecimal("100000")) > 0
+                    || input.minimum().compareTo(new BigDecimal("100000")) > 0
+                    || input.fee().scale() > 2
+                    || input.minimum().scale() > 2)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a valid tier, fee and minimum.");
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
+ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=excluded.enabled,fee=excluded.fee,min_order=excluded.min_order
+""",
+                    branch,
+                    tier,
+                    input.enabled(),
+                    input.fee(),
+                    input.minimum());
+            jdbc.update(
+                    """
+UPDATE branch_zone_jobs SET state='QUEUED',claim=NULL,lease_until=NULL,due_at=now()+interval '5 seconds'
+WHERE branch_id=? AND state='RUNNING'
+""",
+                    branch);
+            audit(branch, "TIER_" + tier + "_UPDATED", actor, null);
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "tier(long,int,Tier,String)");
+        }
+    }
+
+    /**
+     * Opts a reviewed branch into routed checkout or switches it back to shadow without editing
+     * accepted orders.
+     */
+    @Transactional
+    public void rollout(long branch, boolean pilot, int rideMins, String actor) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+        try {
+            requireSchema();
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            if (rideMins < 1 || rideMins > 30)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "The ride cap must be between 1 and 30 minutes.");
+            if (pilot
+                    && (!settings.verified()
+                            || !Boolean.TRUE.equals(
+                                    jdbc.queryForObject(
+                                            """
+SELECT EXISTS(SELECT 1 FROM branch_zone_jobs j JOIN branch_zone_versions v ON v.id=j.published_id
+JOIN branches b ON b.id=j.branch_id
+WHERE j.branch_id=? AND v.input_revision=(%s) AND v.expires_at>now()
+  AND b.active AND b.operational)
+"""
+                                                    .formatted(BRANCH_INPUT),
+                                            Boolean.class,
+                                            branch,
+                                            settings.revision()))))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Publish current coverage and verify the routing profile first.");
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_policy(branch_id,mode,max_ride_mins) VALUES (?,?,?)
+ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.max_ride_mins
+""",
+                    branch,
+                    pilot ? "PILOT" : "SHADOW",
+                    rideMins);
+            audit(branch, pilot ? "PILOT_ENABLED" : "SWITCHBACK", actor, null);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+        }
+    }
+
+    /** Rejects spatial operations until the opt-in schema has finished migrating. */
+    public void requireSchema() {
+        long started = MethodTiming.start(ZoneGenerationService.class, "requireSchema()");
+        try {
+            if (!settings.ready())
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Spatial delivery is disabled.");
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "requireSchema()");
+        }
+    }
+
+    /** Records who requested changes to coverage and rollout. */
+    private void audit(long branch, String action, String actor, UUID version) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "audit(long,String,String,UUID)");
+        try {
+            jdbc.update(
+                    "INSERT INTO branch_zone_audit(branch_id,action,actor,version_id) VALUES"
+                            + " (?,?,?,?)",
+                    branch,
+                    action,
+                    actor,
+                    version);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "audit(long,String,String,UUID)");
+        }
+    }
+}

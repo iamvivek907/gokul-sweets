@@ -38,3 +38,17 @@ if [[ -z "$source_counts" || "$source_counts" != "$restored_counts" ]]; then
     exit 1
 fi
 echo "Disposable PostgreSQL restore verified migration history and branch, trip, support, and rollout counts."
+
+# Exercise both the extension and the function and index shipped with the opt-in schema.
+spatial_probe="SELECT postgis_full_version(),
+    (SELECT count(*) FROM delivery_topology_schema_history WHERE success),
+    (SELECT count(*) FROM pg_indexes WHERE indexname IN ('branch_zones_geom_gist','branch_zone_partitions_geom_gist')),
+    ST_Covers(ST_MakeEnvelope(84,26,85,27,4326), ST_SetSRID(ST_Point(84,26),4326));"
+source_spatial=$(docker exec "$container_id" psql -v ON_ERROR_STOP=1 -U "$drill_user" -d "$source_db" -At -c "$spatial_probe")
+restored_spatial=$(docker exec "$container_id" psql -v ON_ERROR_STOP=1 -U "$drill_user" -d "$restore_db" -At -c "$spatial_probe")
+if [[ "$source_spatial" != "$restored_spatial" || "$restored_spatial" != *'|2|t' ]]; then
+    echo "The restored spatial database did not match the source." >&2
+    exit 1
+fi
+docker exec "$container_id" psql -v ON_ERROR_STOP=1 -U "$drill_user" -d "$restore_db" \
+    -c 'BEGIN; SELECT rebuild_delivery_zone_partitions(); ROLLBACK;'

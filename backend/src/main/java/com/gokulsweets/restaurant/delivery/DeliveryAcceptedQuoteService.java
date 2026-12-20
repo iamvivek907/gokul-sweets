@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.service.model.OrderCalculationResult;
 
@@ -196,7 +197,8 @@ public class DeliveryAcceptedQuoteService {
                                                     request,
                                                     prepared.price(),
                                                     prepared.economics(),
-                                                    window));
+                                                    window,
+                                                    prepared.road()));
             var price = prepared.price();
             return new Quote(
                     window.id(),
@@ -233,27 +235,37 @@ public class DeliveryAcceptedQuoteService {
         }
     }
 
-    /**
-     * Accepts delivery accepted quote data.
-     *
-     * @param request the request supplied to this method
-     * @param price the price supplied to this method
-     * @param economics the economics supplied to this method
-     * @param window the current window whose dates and hours must match the reviewed quote
-     * @throws IllegalStateException when the method rejects the request with {@code Review the
-     *     current delivery price before continuing.}; {@code This delivery price expired. Review
-     *     the current price again.}; {@code Your delivery details or price changed. Review the
-     *     updated quote.}
-     */
+    /** Verifies baseline quotes issued before road coverage was enabled for a branch. */
     public void accept(
             DeliveryOrderCreationService.CreateRequest request,
             OrderCalculationResult price,
             DeliveryEconomicsService.Assessment economics,
             DeliveryCapacityService.Window window) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
                         "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
+        try {
+            accept(request, price, economics, window, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
+        }
+    }
+
+    /** Verifies the reviewed checkout window and applicable versioned road coverage. */
+    public void accept(
+            DeliveryOrderCreationService.CreateRequest request,
+            OrderCalculationResult price,
+            DeliveryEconomicsService.Assessment economics,
+            DeliveryCapacityService.Window window,
+            ZoneLookupService.Offer road) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class,
+                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
         try {
             requireEnabled();
             String token = request.acceptedQuoteToken();
@@ -266,7 +278,8 @@ public class DeliveryAcceptedQuoteService {
             if (expiry <= now || expiry > now + 300)
                 throw new IllegalStateException(
                         "This delivery price expired. Review the current price again.");
-            String expected = sign(parts[0] + ":" + payload(request, price, economics, window));
+            String expected =
+                    sign(parts[0] + ":" + payload(request, price, economics, window, road));
             if (!MessageDigest.isEqual(
                     expected.getBytes(StandardCharsets.US_ASCII),
                     parts[1].getBytes(StandardCharsets.US_ASCII)))
@@ -276,7 +289,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
         }
     }
 
@@ -370,11 +383,12 @@ public class DeliveryAcceptedQuoteService {
             DeliveryOrderCreationService.CreateRequest request,
             OrderCalculationResult price,
             DeliveryEconomicsService.Assessment economics,
-            DeliveryCapacityService.Window window) {
+            DeliveryCapacityService.Window window,
+            ZoneLookupService.Offer road) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
-                        "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
+                        "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
         try {
             var quote = request.quote();
             StringBuilder value = new StringBuilder("delivery-price-v2|");
@@ -421,12 +435,19 @@ public class DeliveryAcceptedQuoteService {
             append(value, economics.version());
             append(value, economics.fee().toPlainString());
             append(value, economics.contribution().toPlainString());
+            if (road != null) {
+                append(value, road.version().toString());
+                append(value, Integer.toString(road.tier()));
+                append(value, road.fee().toPlainString());
+                append(value, road.minimum().toPlainString());
+                append(value, Integer.toString(road.maxRideMins()));
+            }
             return value.toString();
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window)");
+                    "payload(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
         }
     }
 

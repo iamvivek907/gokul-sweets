@@ -21,6 +21,9 @@ public class DeliveryCapacityController {
     private final DeliveryCapacityService capacity;
     private final StaffAuthorizationService authorization;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoadDeliveryRecommendation recommendation;
+
     /**
      * Handles {@code GET /api/admin/branches/{branchId}/delivery-zones/{zoneId}/windows} for
      * delivery capacity.
@@ -97,6 +100,27 @@ public class DeliveryCapacityController {
                     __gokulMethodStartedNanos,
                     DeliveryCapacityController.class,
                     "quote(DeliveryCapacityService.QuoteRequest)");
+        }
+    }
+
+    /** Finds a better eligible branch without reserving stock, capacity or payment. */
+    @PostMapping("/api/storefront/delivery/alternatives")
+    public ResponseEntity<RoadDeliveryRecommendation.Option> alternatives(
+            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityController.class,
+                        "alternatives(DeliveryCapacityService.QuoteRequest)");
+        try {
+            return recommendation
+                    .best(request)
+                    .map(ResponseEntity::ok)
+                    .orElseGet(() -> ResponseEntity.noContent().build());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityController.class,
+                    "alternatives(DeliveryCapacityService.QuoteRequest)");
         }
     }
 }
