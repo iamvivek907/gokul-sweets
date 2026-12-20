@@ -87,11 +87,28 @@ LEFT JOIN branch_zone_policy p ON p.branch_id=b.id WHERE b.id=?
      * Coalesces implicit branch changes and schedules expired coverage refresh without requiring an
      * Admin write.
      */
+    @Transactional
     public void observe() {
         long started = MethodTiming.start(ZoneGenerationService.class, "observe()");
         try {
-            jdbc.update(
-                    """
+            boolean branchChanged =
+                    Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS (
+    SELECT 1 FROM branches b LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
+    WHERE ((%s) OR j.branch_id IS NOT NULL)
+    AND j.input_revision IS DISTINCT FROM (%s))
+"""
+                                            .formatted(VALID_BRANCH, BRANCH_INPUT),
+                                    Boolean.class,
+                                    settings.revision()));
+            if (branchChanged) {
+                // Branch moves share the publication lock so the graph is swapped as one version.
+                jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+                int changed =
+                        jdbc.update(
+                                """
 INSERT INTO branch_zone_jobs(branch_id,input_revision,state,due_at)
 SELECT b.id, %s,'QUEUED',now()+interval '5 seconds'
 FROM branches b WHERE (%s) OR EXISTS(SELECT 1 FROM branch_zone_jobs j WHERE j.branch_id=b.id)
@@ -99,8 +116,10 @@ ON CONFLICT (branch_id) DO UPDATE SET input_revision=excluded.input_revision,sta
   due_at=excluded.due_at, claim=NULL, lease_until=NULL, updated_at=now(), reset_overrides=false
 WHERE branch_zone_jobs.input_revision IS DISTINCT FROM excluded.input_revision
 """
-                            .formatted(BRANCH_INPUT, VALID_BRANCH),
-                    settings.revision());
+                                        .formatted(BRANCH_INPUT, VALID_BRANCH),
+                                settings.revision());
+                if (changed > 0) rebuildNetwork();
+            }
             jdbc.update(
                     """
 UPDATE branch_zone_jobs j SET state='QUEUED', due_at=now(), updated_at=now()
@@ -499,6 +518,23 @@ AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=v.id AND z.source<>'F
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "The version expired, the branch changed, or coverage is unverified.");
+            rebuildNetwork();
+            audit(
+                    branch,
+                    command.rollback() ? "COVERAGE_ROLLED_BACK" : "COVERAGE_PUBLISHED",
+                    actor,
+                    target);
+            return target;
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "publish(long,Publication,String)");
+        }
+    }
+
+    /** Replaces partitions and links within the caller's advisory-locked transaction. */
+    private void rebuildNetwork() {
+        long started = MethodTiming.start(ZoneGenerationService.class, "rebuildNetwork()");
+        try {
             jdbc.query("SELECT rebuild_delivery_zone_partitions()", rs -> {});
             jdbc.update("DELETE FROM branch_pairs");
             jdbc.update(
@@ -512,19 +548,13 @@ FROM branch_zone_pair_evidence e JOIN branch_zone_jobs j ON j.published_id=e.ver
 JOIN branch_zone_versions v ON v.id=e.version_id
 JOIN branches a ON a.id=j.branch_id AND a.active AND a.operational
 JOIN branches b ON b.id=e.other_branch AND b.active AND b.operational
-WHERE v.origin=ST_SetSRID(ST_MakePoint(a.longitude,a.latitude),4326)
+WHERE v.input_revision=j.input_revision AND v.expires_at>now()
+  AND v.origin=ST_SetSRID(ST_MakePoint(a.longitude,a.latitude),4326)
   AND e.other_origin=ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)
 ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),e.measured_at DESC NULLS LAST
 """);
-            audit(
-                    branch,
-                    command.rollback() ? "COVERAGE_ROLLED_BACK" : "COVERAGE_PUBLISHED",
-                    actor,
-                    target);
-            return target;
         } finally {
-            MethodTiming.finish(
-                    started, ZoneGenerationService.class, "publish(long,Publication,String)");
+            MethodTiming.finish(started, ZoneGenerationService.class, "rebuildNetwork()");
         }
     }
 

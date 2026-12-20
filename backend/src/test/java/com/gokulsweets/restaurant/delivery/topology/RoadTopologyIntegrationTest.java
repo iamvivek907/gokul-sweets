@@ -58,7 +58,7 @@ class RoadTopologyIntegrationTest {
         assertThat(paired(a, c)).isTrue();
         assertThat(paired(b, c)).isTrue();
         assertThat(paired(a, remote)).isFalse();
-        assertThat(lookup.check(26, 83.95, null, a, List.of()).candidates()).hasSize(1);
+        assertThat(lookup.check(26.0, 83.95, null, a, List.of()).candidates()).hasSize(1);
         assertThat(lookup.check(26.028, 84.045, 8, null, List.of()).status())
                 .isEqualTo("TRANSIT_LIMIT");
         assertThat(lookup.check(26.7, 83.8, null, null, List.of()).status())
@@ -85,11 +85,11 @@ class RoadTopologyIntegrationTest {
         var routed = lookup(450);
         generation.finish(claim(branch), Map.of(), List.of());
         assertThat(generation.status(branch).get("published_id")).isEqualTo(original);
-        assertThat(routed.check(26, 84, null, branch, List.of()).status()).isEqualTo("COVERED");
-        assertThat(lookup(null).check(26, 84, null, branch, List.of()).status())
+        assertThat(routed.check(26.0, 84.0, null, branch, List.of()).status()).isEqualTo("COVERED");
+        assertThat(lookup(null).check(26.0, 84.0, null, branch, List.of()).status())
                 .isEqualTo("ROUTING_UNAVAILABLE");
         jdbc.update("UPDATE branches SET longitude=84.3 WHERE id=?", branch);
-        assertThat(routed.check(26, 84, null, branch, List.of()).status())
+        assertThat(routed.check(26.0, 84.0, null, branch, List.of()).status())
                 .isEqualTo("UNVERIFIED_COVERAGE");
         generation.finish(claim(branch), Map.of(), List.of());
         assertThat(
@@ -127,7 +127,7 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                 new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN),
                 "test");
         generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
-        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();
         generation.finish(claim(branch), contours(26, 84), List.of());
         assertThat(
                         jdbc.queryForObject(
@@ -142,9 +142,55 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                 1,
                 new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
                 "test");
-        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).hasSize(1);
+        assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).hasSize(1);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
-        assertThat(lookup(300).check(26, 84, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();
+    }
+
+    @Test
+    void checkoutUsesStrictestSkuTransitAndOnlySuggestsPickupWithTheCart() {
+        long west = branch("Near pickup", 26, 84);
+        long east = branch("Cart pickup", 26, 84.08);
+        publish(west, 26, 84);
+        publish(east, 26, 84.08);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories (code,name) VALUES (?,?) RETURNING id",
+                        Long.class,
+                        "G48-" + UUID.randomUUID(),
+                        "Transit scenario");
+        long dry = product(category, "Dry sweets");
+        long hot = product(category, "Hot snacks");
+        for (long sku : List.of(dry, hot)) {
+            jdbc.update(
+                    "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?)", east, sku);
+        }
+        jdbc.update(
+                "INSERT INTO branch_zone_product_limits(branch_id,product_id,max_ride_mins) VALUES"
+                        + " (?,?,30)",
+                east,
+                dry);
+        var lookup = lookup(970);
+        assertThat(lookup.check(26.06, 84.08, 30, east, List.of(dry)).status())
+                .isEqualTo("COVERED");
+        assertThat(lookup.check(26.06, 84.08, 30, east, List.of(dry, hot)).status())
+                .isEqualTo("TRANSIT_LIMIT");
+        assertThat(lookup.check(26.3, 84.0, 30, null, List.of(dry, hot)).pickup().branchId())
+                .isEqualTo(east);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", east);
+        generation.observe();
+        assertThat(paired(west, east)).isFalse();
+        assertThat(lookup.check(26.3, 84.0, 30, null, List.of(dry, hot)).pickup()).isNull();
+    }
+
+    private long product(long category, String name) {
+        return jdbc.queryForObject(
+                "INSERT INTO products(code, category_id, name, base_price) VALUES (?,?,?,100)"
+                        + " RETURNING id",
+                Long.class,
+                "G48-" + UUID.randomUUID(),
+                category,
+                name);
     }
 
     private ZoneLookupService lookup(Integer seconds) {

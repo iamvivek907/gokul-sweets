@@ -313,8 +313,17 @@ RETURNING id, reserved_count
                 return new Quote(
                         List.of(),
                         false,
-                        "Delivery could not be confirmed at this pin. Check your pin or choose"
-                                + " pickup.",
+                        switch (spatial.status()) {
+                            case "OUTSIDE_DELIVERY_ZONE" ->
+                                    "This pin is outside our delivery area. You can still choose"
+                                            + " pickup.";
+                            case "TRANSIT_LIMIT" ->
+                                    "The ride is too long for this cart. Choose pickup or review"
+                                            + " your items.";
+                            default ->
+                                    "We couldn't confirm the route to this pin. Try again or choose"
+                                            + " pickup.";
+                        },
                         List.of(),
                         spatial.status(),
                         spatial.pickup(),

@@ -127,7 +127,7 @@ public class ZoneLookupService {
                     || (hint != null && (hint < 1 || hint > 30)))
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid map pin.");
-            Pickup pickup = pickup(lat, lng);
+            Pickup pickup = pickup(lat, lng, products);
             if (!settings.verified()) return new Result("ROUTING_UNAVAILABLE", List.of(), pickup);
             var candidates = candidates(lat, lng, branch, shadow);
             if (candidates.isEmpty()) {
@@ -288,14 +288,21 @@ ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
     }
 
     /** Returns a public operational branch suggestion without disclosing stored customer pins. */
-    private Pickup pickup(double lat, double lng) {
-        long started = MethodTiming.start(ZoneLookupService.class, "pickup(double,double)");
+    private Pickup pickup(double lat, double lng, List<Long> products) {
+        long started =
+                MethodTiming.start(ZoneLookupService.class, "pickup(double,double,List<Long>)");
         try {
             var rows =
                     jdbc.query(
                             """
 SELECT b.id,b.name,b.opening_time::text,b.closing_time::text FROM branches b
 WHERE b.active AND b.operational AND b.latitude BETWEEN -90 AND 90 AND b.longitude BETWEEN -180 AND 180
+AND NOT EXISTS (
+    SELECT 1 FROM unnest(?::bigint[]) AS sku(id) WHERE NOT EXISTS (
+        SELECT 1 FROM branch_products bp JOIN products p ON p.id=bp.product_id
+        JOIN categories c ON c.id=p.category_id
+        WHERE bp.branch_id=b.id AND bp.product_id=sku.id AND bp.available AND p.active AND c.active))
+AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
 ORDER BY ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography
     <-> ST_SetSRID(ST_MakePoint(?,?),4326)::geography,b.id LIMIT 1
 """,
@@ -305,11 +312,16 @@ ORDER BY ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography
                                             rs.getString(2),
                                             rs.getString(3),
                                             rs.getString(4)),
+                            "{"
+                                    + String.join(
+                                            ",", products.stream().map(String::valueOf).toList())
+                                    + "}",
                             lng,
                             lat);
             return rows.isEmpty() ? null : rows.getFirst();
         } finally {
-            MethodTiming.finish(started, ZoneLookupService.class, "pickup(double,double)");
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "pickup(double,double,List<Long>)");
         }
     }
 }

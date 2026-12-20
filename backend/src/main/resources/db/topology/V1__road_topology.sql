@@ -114,6 +114,8 @@ BEGIN
         JOIN branches b ON b.id = j.branch_id AND b.active AND b.operational
         JOIN branch_zone_versions v ON v.id = z.version_id
         WHERE z.source <> 'FALLBACK_BUFFER' AND v.expires_at > statement_timestamp()
+          AND v.input_revision = j.input_revision
+          AND v.origin = ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)
         ORDER BY j.branch_id, z.tier
     LOOP
         rest := incoming.geom;
