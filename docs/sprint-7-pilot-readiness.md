@@ -45,7 +45,7 @@ To test online details in DEV, configure a stable, high-entropy `GOKUL_RIDER_PAY
 
 ### Branch delivery setup and payout reconciliation
 
-Open **Delivery dispatch → Branch delivery setup** to create a zone, choose eligible products, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
+Open **Delivery dispatch → Set up riders and delivery zones → Zones and windows** to create a zone, choose eligible products, draw and review its boundary on the map, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
 
 Begin a payout in one Admin tab. If the tab or approver is unavailable, a branch supervisor with payroll access can reconcile after ten minutes. Check the original bank, UPI, or cash records and record the payment reference or reason and verification note. The reconciliation screen does not authorize a new transfer. Confirm positive rescue compensation at the amount already recorded during the custody transfer.
 

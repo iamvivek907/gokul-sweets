@@ -376,8 +376,8 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                           + " or pickup."
                                     : "No delivery windows are available for checkout. Choose a"
                                             + " later date or pickup."
-                            : "Windows are provisional; product inventory and rider capacity are"
-                                    + " not reserved. Delivery checkout is not open yet.");
+                            : "Delivery windows are available. Stock and rider capacity are"
+                                    + " rechecked when you confirm your order.");
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

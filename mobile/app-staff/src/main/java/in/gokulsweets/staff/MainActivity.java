@@ -305,6 +305,11 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
 
+        for (int index = 0; index < settings.getChildCount(); index++) {
+            if (settings.getChildAt(index) instanceof Button row)
+                WorkspaceStyle.setting(row, WorkspaceStyle.STAFF);
+        }
+
         navigation = new LinearLayout(this);
         WorkspaceStyle.navigation(navigation);
         for (String name : new String[] {"Orders", "Pickups", "Profile"}) {
@@ -404,6 +409,7 @@ public final class MainActivity extends Activity {
                 signedIn
                         ? "Refresh queue"
                         : getString(in.gokulsweets.mobile.core.R.string.workspace_sign_in));
+        WorkspaceStyle.button(refresh, WorkspaceStyle.STAFF, !signedIn);
         refresh.setVisibility(!signedIn || tab == 0 ? View.VISIBLE : View.GONE);
         settings.setVisibility(signedIn && tab == 2 ? View.VISIBLE : View.GONE);
         for (int i = 0; i < navigation.getChildCount(); i++) {

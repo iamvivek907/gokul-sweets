@@ -102,6 +102,21 @@ public final class WorkspaceStyle {
         button.setStateListAnimator(null);
     }
 
+    /** Treats secondary settings as list rows so the main workspace actions remain prominent. */
+    public static void setting(Button button, int accent) {
+        var context = button.getContext();
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x17413238), null,
+                shape(context, Color.WHITE, 10, 0)));
+        button.setAllCaps(false);
+        button.setStateListAnimator(null);
+        button.setMinHeight(dp(context, 48));
+        button.setMinimumHeight(dp(context, 48));
+        button.setPadding(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8));
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTextColor(accent);
+        button.setTextSize(15);
+    }
+
     /** Creates a continuous navigation surface with room around the system insets. */
     public static void navigation(LinearLayout bar) {
         var context = bar.getContext();

@@ -353,8 +353,10 @@ export default function DeliveryCheckPage() {
             const {latitude, longitude} = request;
             if (features?.deliveryCheckout && latitude != null && longitude != null && result.provisionalWindows.length > 0) {
                 setChecked({request: {...request, latitude, longitude}, fingerprint});
+                setMessage("Delivery windows found. Pick a time to review the price.");
+            } else {
+                setMessage(result.notice);
             }
-            setMessage(result.notice);
         } catch {
             if (!controller.signal.aborted) setMessage(failureMessage);
         } finally {
@@ -737,6 +739,7 @@ export default function DeliveryCheckPage() {
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
+                        {showCheckout && <a className={styles.back} href="#delivery-checkout">Choose a delivery window &rarr;</a>}
                         {!!quote?.unavailableProductIds?.length && <div className={styles.notice}>
                             <strong><T text="Unavailable for delivery"/></strong>
                             <ul>{cart.items.filter(item => quote.unavailableProductIds?.includes(item.product.id))

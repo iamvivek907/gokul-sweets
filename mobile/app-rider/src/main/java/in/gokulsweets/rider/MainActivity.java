@@ -299,6 +299,11 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Sign out", (dialog, which) -> signOut())
                                 .show());
 
+        for (int index = 0; index < settings.getChildCount(); index++) {
+            if (settings.getChildAt(index) instanceof Button row)
+                WorkspaceStyle.setting(row, WorkspaceStyle.RIDER);
+        }
+
         navigation = new LinearLayout(this);
         WorkspaceStyle.navigation(navigation);
         for (String name : new String[] {"Today", "Earnings", "Profile"}) {
