@@ -90,7 +90,7 @@ public class DeliveryBoundaryService {
                 var versions =
                         jdbc.queryForList(
                                 "SELECT updated_at::text FROM delivery_zone_boundaries WHERE"
-                                    + " zone_id=?",
+                                        + " zone_id=?",
                                 String.class,
                                 zoneId);
                 String current = versions.isEmpty() ? "new" : versions.getFirst();

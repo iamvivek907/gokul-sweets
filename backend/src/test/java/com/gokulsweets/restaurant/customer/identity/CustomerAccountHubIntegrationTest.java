@@ -29,7 +29,7 @@ class CustomerAccountHubIntegrationTest {
         UUID owner = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO verified_customer_subjects(id,environment,verified_phone) VALUES"
-                    + " (?,'DEV','+919811110048')",
+                        + " (?,'DEV','+919811110048')",
                 owner);
         var address =
                 hub.addAddress(
