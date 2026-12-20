@@ -9,10 +9,13 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, onPick}: {
+export default function DeliveryMap({center, points, boundary = false, previous, onMovePoint, readOnly = false, onPick}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
+    previous?: DeliveryPoint[];
+    readOnly?: boolean;
+    onMovePoint?: (index: number, point: DeliveryPoint) => void;
     onPick: (point: DeliveryPoint) => void;
 }) {
     const element = useRef<HTMLDivElement>(null);
@@ -40,39 +43,57 @@ export default function DeliveryMap({center, points, boundary = false, onPick}: 
             }).on("tileerror", () => {setUnavailable(true);})
                 .on("tileload", () => {imagery = true; setUnavailable(false); updateCanPick();}).addTo(current);
             current.on("click", event => {
-                if (!imagery || (current?.getZoom() ?? 0) < 14) return;
+                if (readOnly || !imagery || (current?.getZoom() ?? 0) < 14) return;
                 const point = current?.wrapLatLng(event.latlng);
                 if (point) picker.current({latitude: point.lat, longitude: point.lng});
             });
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
         }).catch(() => {if (!stopped) setUnavailable(true);});
         return () => {stopped = true; current?.remove();};
-    }, []);
+    }, [readOnly]);
 
     useEffect(() => {
         if (!map) return;
         const coordinates = points.map(({latitude, longitude}): [number, number] => [latitude, longitude]);
         map.overlay.clearLayers();
+        if (previous && previous.length >= 3) {
+            map.leaflet.polygon(previous.map(point => [point.latitude, point.longitude]),
+                {color: "#68576c", dashArray: "5 6", fillOpacity: 0.06, interactive: false}).addTo(map.overlay);
+        }
         if (boundary && coordinates.length > 1) {
             const style = {color: "#166455", fillOpacity: 0.18};
             (coordinates.length >= 3 ? map.leaflet.polygon(coordinates, style) : map.leaflet.polyline(coordinates, style))
                 .addTo(map.overlay);
         }
-        for (const point of coordinates) {
-            map.leaflet.circleMarker(point, {radius: 7, color: "#fff", weight: 2, fillColor: "#166455", fillOpacity: 1})
-                .addTo(map.overlay);
-        }
-    }, [boundary, map, points]);
+        coordinates.forEach((point, index) => {
+            if (boundary && onMovePoint) {
+                const icon = map.leaflet.divIcon({
+                    className: "delivery-map-vertex",
+                    html: `<span style="display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid white;background:#166455;color:white;font-size:11px;font-weight:700">${index + 1}</span>`,
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12],
+                });
+                const marker = map.leaflet.marker(point, {icon, draggable: true, title: `Boundary point ${index + 1}`});
+                marker.on("dragend", () => {
+                    const position = map.map.wrapLatLng(marker.getLatLng());
+                    onMovePoint(index, {latitude: position.lat, longitude: position.lng});
+                }).addTo(map.overlay);
+            } else {
+                map.leaflet.circleMarker(point, {radius: 7, color: "#fff", weight: 2, fillColor: "#166455", fillOpacity: 1, interactive: false})
+                    .addTo(map.overlay);
+            }
+        });
+    }, [boundary, map, onMovePoint, points, previous]);
 
     return <div className="my-3 space-y-2">
         <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
             aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
-        {!unavailable && !canPick && <p>Zoom in to select a street or building.</p>}
+        {!readOnly && !unavailable && !canPick && <p>Zoom in to select a street or building.</p>}
         {unavailable && <p role="status">Map imagery is unavailable. Try again or use your location when available.</p>}
-        <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
+        {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
             onClick={() => {
                 const point = map?.map.wrapLatLng(map.map.getCenter());
                 if (point) onPick({latitude: point.lat, longitude: point.lng});
-            }}>{boundary ? "Add point at map centre" : "Use map centre"}</button>
+            }}>{boundary ? "Add point at map centre" : "Use map centre"}</button>}
     </div>;
 }

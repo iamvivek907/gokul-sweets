@@ -11,6 +11,7 @@
 .card h2 { font-family: Georgia, serif; font-size: clamp(27px, 3vw, 38px); line-height: 1.16; }
 .card p { margin: 16px 0 24px; line-height: 1.65; color: #526662; }
 .card form { display: grid; gap: 11px; }
+.card form[hidden] { display: none; }
 .card label { margin-top: 12px; font-weight: 700; font-size: 14px; }
 .card input,.card select { min-width: 0; max-width: 100%; width: 100%; min-height: 50px; padding: 12px 14px; border: 1px solid #9cafa8; border-radius: 10px; color: #173c3d; background: #fff; }
 .card input:focus-visible,.card select:focus-visible,.card button:focus-visible,.back:focus-visible,.card a:focus-visible { outline: 3px solid #cb9a49; outline-offset: 3px; }
@@ -39,3 +40,14 @@
 @media (max-width: 760px) { .page { padding: 20px 16px 80px; } .grid { grid-template-columns: 1fr; gap: 16px; } .intro { font-size: 16px; } }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+
+
+.locationOptions { display: grid; gap: 10px; margin: 16px 0; }
+.locationOptions .actions > button { flex: 1 1 8rem; }
+.card .mapAction { background: #185752; color: white; }
+.card .textAction { justify-self: start; padding-inline: 0; color: #185752; text-decoration: underline; }
+.card .locationStatus { margin: 0; padding: 10px 12px; border-radius: 10px; background: #e9f3ec; color: #245745; }
+.detailsHeading { margin: 8px 0 0; padding-top: 16px; border-top: 1px solid #d7ded8; font-size: 1.12rem; font-weight: 750; }
+@media (prefers-reduced-motion: no-preference) {
+    .card :is(.action, .mapAction, .outline):active:enabled { transform: translateY(1px); }
+}

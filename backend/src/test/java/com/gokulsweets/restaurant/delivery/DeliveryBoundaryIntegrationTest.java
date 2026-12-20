@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
@@ -59,10 +60,29 @@ class DeliveryBoundaryIntegrationTest {
                         new DeliveryBoundaryService.Point(26.86, 80.95),
                         new DeliveryBoundaryService.Point(26.86, 80.93));
         boundaries.configure(
-                branch, zone.id(), new DeliveryBoundaryService.Boundary(vertices, false));
+                branch, zone.id(), new DeliveryBoundaryService.Boundary(vertices, false, "new"));
         assertThat(boundaries.contains(zone.id(), 26.85, 80.94)).isFalse();
+        var savedDraft = boundaries.get(branch, zone.id());
         boundaries.configure(
-                branch, zone.id(), new DeliveryBoundaryService.Boundary(vertices, true));
+                branch,
+                zone.id(),
+                new DeliveryBoundaryService.Boundary(vertices, true, savedDraft.revision()));
+        assertThatThrownBy(
+                        () ->
+                                boundaries.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryBoundaryService.Boundary(
+                                                vertices, false, savedDraft.revision())))
+                .hasMessageContaining("Coverage changed");
+        assertThatThrownBy(
+                        () ->
+                                boundaries.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryBoundaryService.Boundary(
+                                                vertices, false, "new")))
+                .hasMessageContaining("Coverage changed");
         assertThat(boundaries.contains(zone.id(), 26.85, 80.94)).isTrue();
         assertThat(boundaries.contains(zone.id(), 26.85, 80.951)).isFalse();
         assertThat(boundaries.contains(zone.id(), Double.NaN, 80.94)).isFalse();

@@ -34,7 +34,8 @@ import {clearDeliveryCheckoutAttempt, deliveryAccountScope, deliveryDraftDigest,
     saveDeliveryCheckoutAttempt, type DeliveryCheckoutAttempt} from "@/lib/deliveryCheckoutAttempt";
 import styles from "./page.module.css";
 
-type SavedAddress = {id: number; label: string; addressLine: string; locality: string; postalCode: string};
+type SavedAddress = {id: number; label: string; addressLine: string; locality: string; postalCode: string;
+    latitude?: number | null; longitude?: number | null};
 type DeliverySession = CustomerSession & {addresses?: SavedAddress[]};
 type LocationState = "idle" | "locating" | "received" | "unavailable";
 type Coverage = {configuredAreas: {branchId: number; branchName: string}[]; orderable: boolean; notice: string};
@@ -49,6 +50,10 @@ export default function DeliveryCheckPage() {
     const {features, error, retry} = useStorefrontConfiguration();
     const [locality, setLocality] = useState("");
     const [mapOpen, setMapOpen] = useState(false);
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [savedId, setSavedId] = useState<number | null>(null);
+    const [pinFeedback, setPinFeedback] = useState("");
+    const [savingPin, setSavingPin] = useState(false);
     const [postalCode, setPostalCode] = useState("");
     const [serviceDate, setServiceDate] = useState("");
     const [pending, setPending] = useState(false);
@@ -116,6 +121,7 @@ export default function DeliveryCheckPage() {
         invalidateArea();
         setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(false);
         setDevicePoint(null); setLocationState("idle");
+        setSavedId(null); setDetailsOpen(false); setPinFeedback(""); setSavingPin(false);
         setMessage("");
     }, [invalidateArea]);
 
@@ -310,10 +316,44 @@ export default function DeliveryCheckPage() {
         setLocality(address.locality);
         setPostalCode(address.postalCode);
         setAddressLine(address.addressLine);
-        setMapOpen(false);
-        setDevicePoint(null);
-        setLocationState("idle");
-        setMessage("Saved address selected. Confirm the pin and check availability.");
+        const point = typeof address.latitude === "number" && typeof address.longitude === "number"
+            ? {latitude: address.latitude, longitude: address.longitude} : null;
+        setSavedId(id);
+        setDetailsOpen(true);
+        setMapOpen(!point && !!features?.deliveryAddressBoundaries);
+        setDevicePoint(point);
+        setLocationState(point ? "received" : "idle");
+        setPinFeedback("");
+        setMessage(point || !features?.deliveryAddressBoundaries ? ""
+            : "Confirm the spot on the map for this saved address.");
+    }
+
+    async function savePinForAddress() {
+        const address = savedAddresses.find(item => item.id === savedId);
+        if (!address || !devicePoint || !addressBook || savingPin
+            || address.addressLine !== addressLine || address.locality !== locality || address.postalCode !== postalCode) return;
+        const owner = addressBook.owner;
+        const generation = identityGeneration.current;
+        const atRevision = revision.current;
+        const point = devicePoint;
+        setSavingPin(true);
+        setPinFeedback("");
+        try {
+            await apiClient<void>(`/api/customer/identity/account/addresses/${address.id}/pin`, {
+                method: "PUT", credentials: "include", signal: AbortSignal.timeout(8000),
+                body: JSON.stringify({...point, addressLine: address.addressLine, locality, postalCode}),
+            });
+            if (leftPage.current || generation !== identityGeneration.current || observedPhone.current !== owner) return;
+            setAddressBook(current => current?.owner === owner ? {
+                ...current, addresses: current.addresses.map(item => item.id === address.id ? {...item, ...point} : item),
+            } : current);
+            if (revision.current === atRevision) setPinFeedback("Location saved for next time.");
+        } catch {
+            if (!leftPage.current && generation === identityGeneration.current && revision.current === atRevision)
+                setPinFeedback("The pin could not be saved. You can still check delivery with it.");
+        } finally {
+            if (!leftPage.current && generation === identityGeneration.current) setSavingPin(false);
+        }
     }
 
     function startAreaRequest() {
@@ -643,8 +683,13 @@ export default function DeliveryCheckPage() {
                     return;
                 }
                 // Coordinates stay in this page's memory for the boundary check and any availability refresh.
-                if (features?.deliveryAddressBoundaries) setDevicePoint({
-                    latitude: position.coords.latitude, longitude: position.coords.longitude});
+                if (features?.deliveryAddressBoundaries) {
+                    setDevicePoint({latitude: position.coords.latitude, longitude: position.coords.longitude});
+                    setDetailsOpen(true);
+                    setMapOpen(false);
+                    setPinFeedback("");
+                    setMessage("");
+                }
                 invalidateArea();
                 setLocationState("received");
             },
@@ -682,7 +727,7 @@ export default function DeliveryCheckPage() {
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                 <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
-                <p className={styles.intro}>Tell us your area to prepare a delivery check. Pickup is still available at your selected branch.</p>
+                <p className={styles.intro}>Choose where to deliver to see available times.</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
                     <p>{error ?? "Checking storefront settings..."}</p>
                     {error && <button type="button" onClick={retry}><T text="Try again" /></button>}
@@ -696,46 +741,57 @@ export default function DeliveryCheckPage() {
                         <h2 id="manual-location">Where should we deliver?</h2>
                         {savedAddresses.length > 0 && <>
                             <label htmlFor="delivery-saved-address">Use a saved address</label>
-                            <select id="delivery-saved-address" value="" onChange={event => chooseSavedAddress(Number(event.target.value))}>
+                            <select id="delivery-saved-address" value={savedId ?? ""} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else clearCustomerAddress();}}>
                                 <option value="">Choose an address</option>
                                 {savedAddresses.map(address => <option value={address.id} key={address.id}>{address.label} · {address.locality}</option>)}
                             </select>
                         </>}
                         {savedAddressError && <p role="status">{savedAddressError} <button type="button" className={styles.outline} onClick={() => setAddressRetry(value => value + 1)}>Retry saved addresses</button></p>}
-                        <form onSubmit={submit}>
+                        {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
+                            <div className={styles.actions}>
+                                <button type="button" className={styles.mapAction} aria-expanded={mapOpen}
+                                    onClick={() => setMapOpen(value => !value)}>{mapOpen ? "Close map" : "Choose on map"}</button>
+                                <button type="button" className={styles.outline} disabled={locationState === "locating"} onClick={useLocation}>
+                                    {locationState === "locating" ? "Finding location..." : "Use my location"}
+                                </button>
+                            </div>
+                            {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
+                            {mapOpen && <DeliveryMap
+                                center={devicePoint ?? (branch?.latitude != null && branch.longitude != null
+                                    ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
+                                points={devicePoint ? [devicePoint] : []}
+                                onPick={point => {
+                                    invalidateArea(); setMessage(""); setPinFeedback(""); setDevicePoint(point);
+                                    setLocationState("received"); setDetailsOpen(true);
+                                }} />}
+                            {mapOpen && devicePoint && <button type="button" className={styles.outline}
+                                onClick={() => setMapOpen(false)}>Confirm delivery location</button>}
+                            {devicePoint && <p role="status" className={styles.locationStatus}>Delivery location selected.</p>}
+                            {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
+                                && address.addressLine === addressLine && address.locality === locality && address.postalCode === postalCode
+                                && (address.latitude !== devicePoint.latitude || address.longitude !== devicePoint.longitude))
+                                && <button type="button" className={styles.outline} disabled={savingPin}
+                                    onClick={() => void savePinForAddress()}>{savingPin ? "Saving location…" : "Save pin to this address"}</button>}
+                            {pinFeedback && <p role="status" className={styles.hint}>{pinFeedback}</p>}
+                            {!detailsOpen && <button type="button" className={styles.textAction} onClick={() => setDetailsOpen(true)}>
+                                Enter address details
+                            </button>}
+                        </div>}
+                        <form onSubmit={submit} hidden={features.deliveryAddressBoundaries && !detailsOpen}>
+                            <h3 className={styles.detailsHeading}>Address and delivery date</h3>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
                             <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality}
-                                   onChange={event => {setLocality(event.target.value); setMessage(""); invalidateArea();}}
+                                   onChange={event => {setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
                                    minLength={2} maxLength={120} required placeholder="e.g. Hazratganj" />
                             {features.deliveryZones && <><label htmlFor="delivery-postal-code">Six-digit PIN code</label>
                                 <input id="delivery-postal-code" name="postalCode" inputMode="numeric" autoComplete="postal-code"
-                                       value={postalCode} onChange={event => {setPostalCode(event.target.value); invalidateArea();}}
+                                       value={postalCode} onChange={event => {setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
                             {features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
                                        min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
                                        onChange={event => {setServiceDate(event.target.value); invalidateArea();}} required />
-                                <p className={styles.hint}>Checking {cart.items.length} item(s) from your current branch. A result does not reserve a rider.</p></>}
-                            {features.deliveryAddressBoundaries && <fieldset className={styles.windows}>
-                                <legend>Delivery location</legend>
-                                <div className={styles.actions}>
-                                    <button type="button" className={styles.outline} disabled={locationState === "locating"} onClick={useLocation}>
-                                        {locationState === "locating" ? "Finding location..." : "Use my location"}
-                                    </button>
-                                    <button type="button" className={styles.outline} onClick={() => setMapOpen(value => !value)}>
-                                        {mapOpen ? "Close map" : "Choose on map"}
-                                    </button>
-                                </div>
-                                {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
-                                {devicePoint && <p role="status">Delivery location selected.</p>}
-                                {mapOpen && <DeliveryMap
-                                    center={devicePoint ?? (branch?.latitude != null && branch.longitude != null
-                                        ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
-                                    points={devicePoint ? [devicePoint] : []}
-                                    onPick={point => {
-                                        invalidateArea(); setMessage(""); setDevicePoint(point); setLocationState("received");
-                                    }} />}
-                            </fieldset>}
+</>}
                             <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}

@@ -66,3 +66,20 @@ health, and send a test. A queued test is not a receipt. Confirm it arrives with
 screen locked. On Rider, enable alerts in Profile and confirm an actual DEV offer
 triggers a locked-screen alert. iOS uses separate DEV APNs configuration and needs
 a signed build on an enrolled iPhone to verify delivery.
+
+### Manual coverage and GET-48 rollout
+
+Open **Delivery dispatch → Set up riders and delivery zones → Zones and windows**,
+select a saved zone, and choose **Open coverage map**. Tap or drag the numbered
+points, review the draft against the published outline, then publish. Draft
+drawing does not change live coverage. A concurrent publication forces a reload.
+The map uses OpenStreetMap tiles and needs no Google key.
+
+This is the manual editor for the existing coverage engine. Before applying a
+PostGIS schema migration for GET-48, verify PostGIS is available on the DEV
+database and installable by the migration role, use a matching PostGIS service in
+CI and in both deployment smoke profiles, and rehearse restoring the spatial
+schema to a disposable database. Use measured two-wheeler routes for Tamkuhi Road
+and Tamkuhi Raj before starting shadow comparison. Verified rings, shared
+corridors, route-ranked checkout and branch switchback remain separate rollout
+work. Existing reviewed coverage and reservation rules still apply.

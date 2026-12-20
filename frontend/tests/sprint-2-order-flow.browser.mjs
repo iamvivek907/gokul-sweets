@@ -12,7 +12,7 @@ const product = {id: 101, name: "Kaju katli", price: 300, saleMode: "UNIT", avai
 const headers = {
     "Access-Control-Allow-Origin": base,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     "Access-Control-Allow-Headers": "content-type, x-staff-csrf, idempotency-key",
     "Access-Control-Expose-Headers": "X-Staff-CSRF",
     "X-Staff-CSRF": "test-csrf"
@@ -40,6 +40,7 @@ try {
     let accepted = false;
     let key;
     let decisions = 0;
+    let retainedPin = {};
     let quotes = 0;
     let reservationCount = 0;
     let abandoned = 0;
@@ -108,7 +109,14 @@ try {
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
                 json.addresses = customerPhone.endsWith("0001")
                     ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
-                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"}];
+                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin}];
+        } else if (path.endsWith("/account/addresses/10/pin")) {
+            assert.equal(request.method(), "PUT");
+            assert.deepEqual(request.postDataJSON(), {
+                latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"
+            });
+            retainedPin = {latitude: 26.85, longitude: 80.94};
+            return route.fulfill({status: 204, headers});
         }
         else if (path === "/api/admin/auth/me") {
             if (!signedIn) return route.fulfill({status: 401, headers, json: {}});
@@ -247,8 +255,10 @@ try {
     // A newly verified account must repopulate checkout without losing a manually entered address.
     customerSignedIn = false;
     await page.goto(`${base}/delivery/check?manual=1`);
-    await page.getByRole("button", {name: "Check area"}).waitFor();
-    await page.locator("#delivery-locality").click();
+    await page.getByRole("button", {name: "Enter address details"}).click();
+    if (!await page.locator("#delivery-locality").isVisible()) {
+        await page.getByRole("button", {name: "Enter address details"}).click();
+    }
     await page.locator("#delivery-locality").fill("Main Road");
     assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
     await page.locator("#delivery-postal-code").fill("226001");
@@ -299,6 +309,9 @@ try {
     customerSignedIn = true;
     testExpiredRetry = true;
     await page.evaluate(() => window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    if (!await page.locator("#delivery-locality").isVisible()) {
+        await page.getByRole("button", {name: "Enter address details"}).click();
+    }
     await page.locator("#delivery-locality").fill("Main Road");
     await page.locator("#delivery-postal-code").fill("226001");
     await chooseLocation();
@@ -380,6 +393,9 @@ try {
     const persisted = await page.evaluate(() => [JSON.stringify(localStorage), JSON.stringify(sessionStorage)]);
     for (const storage of persisted) assert.doesNotMatch(storage, /26\.85|80\.94|House 20 Main Road/);
     allWindowsHeld = false;
+    if (!await page.locator("#delivery-locality").isVisible()) {
+        await page.getByRole("button", {name: "Enter address details"}).click();
+    }
     await page.locator("#delivery-locality").fill("Other account area");
     await page.locator("#delivery-postal-code").fill("226001");
     await chooseLocation();
@@ -407,7 +423,9 @@ try {
     const finishInitialQuote = delayNextAreaQuote(false);
     await page.goto(`${base}/delivery/check?restore=1`);
     await recover.waitFor();
-    await page.locator("#delivery-locality").click();
+    if (!await page.locator("#delivery-locality").isVisible()) {
+        await page.getByRole("button", {name: "Enter address details"}).click();
+    }
     await page.locator("#delivery-locality").fill("Main Road");
     await page.locator("#delivery-postal-code").fill("226001");
     await page.locator("#delivery-service-date").fill(today);
@@ -470,7 +488,7 @@ try {
     await restoredIdentity;
     assert.equal(await savedAddress.count(), 0);
     finishRestoredIdentity();
-    await checkArea.waitFor();
+    await page.getByRole("button", {name: "Enter address details"}).waitFor();
     await savedAddress.waitFor();
     assert.equal(await locationSelected.count(), 0);
     assert.equal(await page.locator("#delivery-locality").inputValue(), "");
@@ -485,7 +503,7 @@ try {
     const signedOutIdentity = page.waitForResponse(r => privateSessionRequest(r.request()));
     await setVisibility("visible");
     await signedOutIdentity;
-    await checkArea.waitFor();
+    await page.getByRole("button", {name: "Enter address details"}).waitFor();
     assert.equal(await savedAddress.count(), 0);
     assert.equal(await locationSelected.count(), 0);
     assert.equal(await page.locator("#delivery-locality").inputValue(), "");
@@ -496,7 +514,7 @@ try {
     customerPhone = "+919876543210";
     await page.goto(`${base}/delivery/check?address-owner=1`);
     await savedAddress.selectOption("10");
-    await page.getByText("Saved address selected. Confirm the pin and check availability.", {exact: true}).waitFor();
+    await page.getByText("Confirm the spot on the map for this saved address.", {exact: true}).waitFor();
     await page.locator("#delivery-service-date").fill(today);
     await chooseLocation();
     assert.equal(await page.locator("#delivery-locality").inputValue(), "Main Road");
@@ -522,8 +540,10 @@ try {
     const hiddenInitialIdentity = page.waitForRequest(privateSessionRequest);
     await page.goto(`${base}/delivery/check?initial-background=1`);
     await hiddenInitialIdentity;
-    await checkArea.waitFor();
-    await page.locator("#delivery-locality").click();
+    await page.getByRole("button", {name: "Enter address details"}).waitFor();
+    if (!await page.locator("#delivery-locality").isVisible()) {
+        await page.getByRole("button", {name: "Enter address details"}).click();
+    }
     await page.locator("#delivery-locality").fill("Main Road");
     await page.locator("#delivery-postal-code").fill("226001");
     await page.locator("#delivery-service-date").fill(today);
@@ -590,6 +610,17 @@ try {
     await other.evaluate(() => localStorage.setItem("gokul-admin-session-revision", crypto.randomUUID()));
     await page.waitForURL("**/admin/login");
     await queue.waitFor({state: "hidden"});
+    customerSignedIn = true;
+    await page.goto(`${base}/delivery/check?saved-pin=1`);
+    await savedAddress.selectOption("10");
+    await chooseLocation();
+    await page.getByRole("button", {name: "Save pin to this address"}).click();
+    await page.getByText("Location saved for next time.").waitFor();
+    await page.reload();
+    await savedAddress.selectOption("10");
+    await locationSelected.waitFor();
+    assert.equal(await page.getByLabel("Delivery location map").count(), 0);
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
 } finally {

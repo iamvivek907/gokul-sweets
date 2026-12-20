@@ -82,12 +82,17 @@ public final class WorkspaceStyle {
     public static void button(Button button, int accent, boolean primary) {
         var context = button.getContext();
         var states = new StateListDrawable();
+        int container = primary ? accent : (accent & 0x00ffffff) | 0x0d000000;
+        int outline = primary ? 0 : (accent & 0x00ffffff) | 0x40000000;
         states.addState(
-                new int[] {-android.R.attr.state_enabled}, shape(context, 0xffe4dee2, 12, 0));
+                new int[] {-android.R.attr.state_enabled}, shape(context, 0xffe8e2df, 15, 0));
         states.addState(
-                new int[] {},
-                shape(context, primary ? accent : Color.WHITE, 12, primary ? 0 : accent));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x244d3e4b), states, null));
+                new int[] {android.R.attr.state_focused}, shape(context, container, 15,
+                        primary ? 0xfff8ce89 : accent));
+        states.addState(new int[] {}, shape(context, container, 15, outline));
+        int ripple = primary ? 0x3fffffff : (accent & 0x00ffffff) | 0x26000000;
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(ripple), states, shape(context, Color.WHITE, 15, 0)));
         button.setTextColor(
                 new ColorStateList(
                         new int[][] {new int[] {-android.R.attr.state_enabled}, new int[] {}},
@@ -100,18 +105,24 @@ public final class WorkspaceStyle {
         int inset = dp(context, 12);
         button.setPadding(inset, inset, inset, inset);
         button.setStateListAnimator(null);
+        button.setElevation(primary ? dp(context, 2) : 0);
     }
 
     /** Treats secondary settings as list rows so the main workspace actions remain prominent. */
     public static void setting(Button button, int accent) {
         var context = button.getContext();
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x17413238), null,
-                shape(context, Color.WHITE, 10, 0)));
+        int tint = accent & 0x00ffffff;
+        var fill = new StateListDrawable();
+        fill.addState(new int[] {android.R.attr.state_focused}, shape(context, tint | 0x12000000, 12, accent));
+        fill.addState(new int[] {}, shape(context, tint | 0x0c000000, 12, 0));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(tint | 0x26000000), fill,
+                shape(context, Color.WHITE, 12, 0)));
+        button.setElevation(0);
         button.setAllCaps(false);
         button.setStateListAnimator(null);
         button.setMinHeight(dp(context, 48));
         button.setMinimumHeight(dp(context, 48));
-        button.setPadding(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8));
+        button.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setTextColor(accent);
         button.setTextSize(15);
