@@ -120,6 +120,98 @@ UPDATE branch_zone_versions SET created_at=now()-interval '1 hour',
     }
 
     @Test
+    void crossingContoursProduceDisjointTiersWithoutAddingUnreportedCoverage() {
+        long branch = branch("Crossing contours", 26, 84);
+        var contours =
+                Map.of(
+                        1, square(26, 84, 0.05),
+                        2, square(26, 84.07, 0.07),
+                        3, square(26.05, 84.035, 0.09));
+        generation.finish(claim(branch), contours, List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT count(*) FROM branch_zones WHERE version_id=? AND source='AUTO_ISOCHRONE'
+""",
+                                Integer.class,
+                                draft))
+                .isEqualTo(3);
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT bool_and(ST_Area(ST_Intersection(a.geom,b.geom))=0)
+FROM branch_zones a JOIN branch_zones b ON a.version_id=b.version_id AND a.tier<b.tier
+WHERE a.version_id=?
+""",
+                                Boolean.class,
+                                draft))
+                .isTrue();
+        for (var contour : contours.entrySet()) {
+            assertThat(
+                            jdbc.queryForObject(
+                                    """
+SELECT ST_CoveredBy(geom, ST_ReducePrecision(ST_GeomFromGeoJSON(?::text),0.0000001))
+FROM branch_zones WHERE version_id=? AND tier=?
+""",
+                                    Boolean.class,
+                                    contour.getValue(),
+                                    draft,
+                                    contour.getKey()))
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void pendingManualEditDoesNotBlockRenewalOrChangeLiveCoverage() {
+        long branch = branch("Renew with pending edit", 26, 84);
+        UUID approved = publish(branch, 26, 84);
+        UUID draft = generation.override(branch, 1, square(26, 84, 0.025), approved, "test");
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()+interval '30 minutes' WHERE id=?",
+                approved);
+
+        generation.finish(claim(branch), contours(26, 84), List.of());
+
+        assertThat(generation.status(branch))
+                .containsEntry("draft_id", draft)
+                .containsEntry("published_id", approved);
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT expires_at>now()+interval '1 hour' FROM branch_zone_versions WHERE id=?
+""",
+                                Boolean.class,
+                                approved))
+                .isTrue();
+        assertThat(lookup(450).check(26., 84.04, null, branch, List.of()).status())
+                .isEqualTo("COVERED");
+
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()-interval '1 second' WHERE id=?",
+                draft);
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()+interval '30 minutes' WHERE id=?",
+                approved);
+        generation.finish(claim(branch), contours(26, 84), List.of());
+        UUID refreshed = (UUID) generation.status(branch).get("draft_id");
+        assertThat(refreshed).isNotEqualTo(draft).isNotEqualTo(approved);
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT old.source='MANUAL_OVERRIDE' AND fresh.source=old.source AND ST_Equals(old.geom,fresh.geom)
+FROM branch_zones old JOIN branch_zones fresh ON fresh.tier=old.tier
+WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
+""",
+                                Boolean.class,
+                                draft,
+                                refreshed))
+                .isTrue();
+        assertThat(generation.status(branch).get("published_id")).isEqualTo(approved);
+    }
+
+    @Test
     void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
         long branch = branch("Shadow", 26, 84);
         publish(branch, 26, 84);

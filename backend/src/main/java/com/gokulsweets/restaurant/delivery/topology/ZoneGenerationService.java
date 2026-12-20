@@ -266,8 +266,13 @@ WHERE branch_id=?
                 return;
             }
             UUID published = (UUID) jobs.getFirst().get("published_id");
-            UUID basis = (UUID) jobs.getFirst().get("draft_id");
-            if (basis == null) basis = published;
+            UUID draft = (UUID) jobs.getFirst().get("draft_id");
+            // Compare routing with published overrides only. A supervisor's unpublished border
+            // belongs to the draft and cannot prevent equivalent live coverage from renewing.
+            UUID basis =
+                    published != null && !contours.isEmpty()
+                            ? published
+                            : (draft == null ? published : draft);
             if (contours.isEmpty()
                     && !job.forceReset()
                     && published != null
@@ -325,28 +330,27 @@ FROM rings
                             version,
                             tier);
                 } else {
-                    String lower = contours.get(tier - 1);
+                    // Generalized isochrones can cross. Give priority to every faster contour
+                    // and take only points present in this provider contour for the slower tier.
                     jdbc.update(
                             """
-WITH contour AS (SELECT %s AS g, %s AS inner_shape),
-ring AS (SELECT ST_Multi(ST_CollectionExtract(ST_Difference(g,inner_shape,0.0000001),3)) AS g FROM contour
-           WHERE ST_IsEmpty(inner_shape) OR ST_CoveredBy(inner_shape,g))
+WITH contour AS (SELECT %s AS g, %s AS faster_core, %s AS faster_extended),
+ring AS (
+    SELECT ST_Multi(ST_CollectionExtract(
+        ST_Difference(g,ST_Union(faster_core,faster_extended,0.0000001),0.0000001),3)) AS g
+    FROM contour
+)
 INSERT INTO branch_zones(version_id,tier,source,geom)
 SELECT ?,?,'AUTO_ISOCHRONE',g FROM ring WHERE NOT ST_IsEmpty(g)
 """
-                                    .formatted(NORMALIZE, NORMALIZE),
+                                    .formatted(NORMALIZE, NORMALIZE, NORMALIZE),
                             contours.get(tier),
-                            lower,
+                            tier > 1 ? contours.get(1) : null,
+                            tier > 2 ? contours.get(2) : null,
                             version,
                             tier);
                 }
             }
-            if (jdbc.queryForObject(
-                            "SELECT count(*) FROM branch_zones WHERE version_id=?",
-                            Integer.class,
-                            version)
-                    != 3)
-                throw new IllegalStateException("Isochrone contours are incomplete or non-nested.");
             for (Pair pair : pairs) {
                 var other = pair.neighbor();
                 jdbc.update(
@@ -368,12 +372,27 @@ VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,?,CASE WHEN ?::double precisi
                             && !job.forceReset()
                             && !contours.isEmpty()
                             && renewApprovedCoverage(job.branch(), published, version);
+            UUID nextDraft = renewed ? published : version;
+            if (!job.forceReset()
+                    && published != null
+                    && draft != null
+                    && !draft.equals(published)
+                    && !contours.isEmpty()) {
+                nextDraft = keepDraftOverrides(draft, version, nextDraft, renewed);
+            }
+            if (jdbc.queryForObject(
+                            "SELECT count(*) FROM branch_zones WHERE version_id=?",
+                            Integer.class,
+                            nextDraft)
+                    != 3)
+                throw new IllegalStateException(
+                        "Isochrone contours do not provide three nonempty coverage tiers.");
             jdbc.update(
                     """
 UPDATE branch_zone_jobs SET state='READY',draft_id=?,claim=NULL,lease_until=NULL,updated_at=now()
 WHERE branch_id=?
 """,
-                    renewed ? published : version,
+                    nextDraft,
                     job.branch());
             if (renewed) {
                 rebuildNetwork();
@@ -384,6 +403,47 @@ WHERE branch_id=?
                     started,
                     ZoneGenerationService.class,
                     "finish(Job,Map<Integer,String>,List<Pair>)");
+        }
+    }
+
+    /**
+     * Preserves the editable draft after a live renewal. If the draft is stale or the provider's
+     * contours changed, carries its manual borders into the new draft after the live comparison.
+     */
+    private UUID keepDraftOverrides(UUID draft, UUID generated, UUID nextDraft, boolean renewed) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "keepDraftOverrides(UUID,UUID,UUID,boolean)");
+        try {
+            if (renewed
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS (
+    SELECT 1 FROM branch_zone_versions pending, branch_zone_versions fresh
+    WHERE pending.id=? AND fresh.id=? AND pending.expires_at>now()
+      AND pending.input_revision=fresh.input_revision
+      AND EXISTS (SELECT 1 FROM branch_zones z WHERE z.version_id=pending.id AND z.source='MANUAL_OVERRIDE')
+)
+""",
+                                    Boolean.class,
+                                    draft,
+                                    generated))) return draft;
+            int copied =
+                    jdbc.update(
+                            """
+INSERT INTO branch_zones(version_id,tier,source,geom)
+SELECT ?,tier,source,geom FROM branch_zones WHERE version_id=? AND source='MANUAL_OVERRIDE'
+ON CONFLICT (version_id,tier) DO UPDATE SET source=excluded.source,geom=excluded.geom
+""",
+                            generated,
+                            draft);
+            return copied > 0 ? generated : nextDraft;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ZoneGenerationService.class,
+                    "keepDraftOverrides(UUID,UUID,UUID,boolean)");
         }
     }
 
