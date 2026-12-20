@@ -128,7 +128,8 @@ public class ZoneLookupService {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid map pin.");
             Pickup pickup = pickup(lat, lng, products);
-            if (!settings.verified()) return new Result("ROUTING_UNAVAILABLE", List.of(), pickup);
+            if (shadow ? settings.routingUrl().isBlank() : !settings.verified())
+                return new Result("ROUTING_UNAVAILABLE", List.of(), pickup);
             var candidates = candidates(lat, lng, branch, shadow);
             if (candidates.isEmpty()) {
                 boolean current =
@@ -168,27 +169,7 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                 .toList();
                 for (int i = 0; i < candidates.size(); i++) {
                     Candidate candidate = candidates.get(i);
-                    int max = Math.min(candidate.maxRide(), candidate.tier() * 10);
-                    if (hint != null) max = Math.min(max, hint);
-                    if (!products.isEmpty()) {
-                        // Unclassified products use the conservative 15-minute limit.
-                        Integer skuLimit =
-                                jdbc.queryForObject(
-                                        """
-SELECT min(coalesce(l.max_ride_mins,15)) FROM unnest(?::bigint[]) AS sku(id)
-LEFT JOIN branch_zone_product_limits l ON l.product_id=sku.id AND l.branch_id=?
-""",
-                                        Integer.class,
-                                        "{"
-                                                + String.join(
-                                                        ",",
-                                                        products.stream()
-                                                                .map(String::valueOf)
-                                                                .toList())
-                                                + "}",
-                                        candidate.id());
-                        if (skuLimit != null) max = Math.min(max, skuLimit);
-                    }
+                    int max = rideLimit(candidate, hint, products);
                     var ride = routes.get(i).join();
                     if (ride.isEmpty()) {
                         missing = true;
@@ -227,6 +208,70 @@ LEFT JOIN branch_zone_product_limits l ON l.product_id=sku.id AND l.branch_id=?
                     started,
                     ZoneLookupService.class,
                     "evaluate(Double,Double,Integer,Long,List<Long>,boolean)");
+        }
+    }
+
+    /**
+     * Rechecks a route against the currently published geometry and limits without provider I/O.
+     */
+    public Offer revalidate(Offer road, double lat, double lng, List<Long> products) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "revalidate(Offer,double,double,List<Long>)");
+        try {
+            if (!settings.verified()) return null;
+            var matches = candidates(lat, lng, road.branchId(), false);
+            if (matches.isEmpty()) return null;
+            var candidate = matches.getFirst();
+            int max = rideLimit(candidate, null, products);
+            if (!candidate.version().equals(road.version())
+                    || candidate.tier() != road.tier()
+                    || road.travelSeconds() > max * 60L) return null;
+            return new Offer(
+                    candidate.id(),
+                    candidate.name(),
+                    candidate.version(),
+                    candidate.tier(),
+                    candidate.fee(),
+                    candidate.minimum(),
+                    max,
+                    road.travelSeconds(),
+                    candidate.preparation(),
+                    candidate.shared());
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "revalidate(Offer,double,double,List<Long>)");
+        }
+    }
+
+    /**
+     * Applies the strictest branch, tier and cart limit, including the default for unclassified
+     * SKUs.
+     */
+    private int rideLimit(Candidate candidate, Integer hint, List<Long> products) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "rideLimit(Candidate,Integer,List<Long>)");
+        try {
+            int max = Math.min(candidate.maxRide(), candidate.tier() * 10);
+            if (hint != null) max = Math.min(max, hint);
+            if (products.isEmpty()) return max;
+            Integer skuLimit =
+                    jdbc.queryForObject(
+                            """
+SELECT min(coalesce(l.max_ride_mins,15)) FROM unnest(?::bigint[]) AS sku(id)
+LEFT JOIN branch_zone_product_limits l ON l.product_id=sku.id AND l.branch_id=?
+""",
+                            Integer.class,
+                            "{"
+                                    + String.join(
+                                            ",", products.stream().map(String::valueOf).toList())
+                                    + "}",
+                            candidate.id());
+            return skuLimit == null ? max : Math.min(max, skuLimit);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "rideLimit(Candidate,Integer,List<Long>)");
         }
     }
 

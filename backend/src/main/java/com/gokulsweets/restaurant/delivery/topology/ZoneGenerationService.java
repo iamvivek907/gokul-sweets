@@ -128,7 +128,13 @@ WHERE v.id=j.draft_id AND b.id=j.branch_id AND b.active AND b.operational
 AND (j.published_id IS NULL OR NOT j.reset_overrides)
 AND j.state='READY' AND (v.expires_at <= now()
     OR (NOT j.reset_overrides AND v.created_at < now() - interval '5 minutes'
-        AND NOT EXISTS (SELECT 1 FROM branch_zones WHERE version_id=v.id AND source='AUTO_ISOCHRONE')))
+        AND NOT EXISTS (SELECT 1 FROM branch_zones WHERE version_id=v.id AND source='AUTO_ISOCHRONE'))
+    OR (NOT j.reset_overrides AND v.created_at < now() - interval '15 minutes'
+        AND EXISTS (
+            SELECT 1 FROM branch_zone_policy p JOIN branch_zone_versions live ON live.id=j.published_id
+            WHERE p.branch_id=j.branch_id AND p.mode='PILOT'
+              AND live.expires_at <= now()+interval '1 hour'
+        )))
 """);
         } finally {
             MethodTiming.finish(started, ZoneGenerationService.class, "observe()");
@@ -237,6 +243,8 @@ ORDER BY metres,b.id
                 MethodTiming.start(
                         ZoneGenerationService.class, "finish(Job,Map<Integer,String>,List<Pair>)");
         try {
+            // Match publication's lock order before checking the claim or renewing coverage.
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var jobs =
                     jdbc.queryForList(
                             """
@@ -355,18 +363,76 @@ VALUES (?,?,ST_SetSRID(ST_MakePoint(?,?),4326),?,?,?,CASE WHEN ?::double precisi
                         pair.seconds(),
                         pair.seconds());
             }
+            boolean renewed =
+                    published != null
+                            && !job.forceReset()
+                            && !contours.isEmpty()
+                            && renewApprovedCoverage(job.branch(), published, version);
             jdbc.update(
                     """
 UPDATE branch_zone_jobs SET state='READY',draft_id=?,claim=NULL,lease_until=NULL,updated_at=now()
 WHERE branch_id=?
 """,
-                    version,
+                    renewed ? published : version,
                     job.branch());
+            if (renewed) {
+                rebuildNetwork();
+                audit(job.branch(), "COVERAGE_RENEWED", "topology-worker", published);
+            }
         } finally {
             MethodTiming.finish(
                     started,
                     ZoneGenerationService.class,
                     "finish(Job,Map<Integer,String>,List<Pair>)");
+        }
+    }
+
+    /**
+     * Extends the existing approval only when verified routing reproduces every tier exactly. A
+     * changed border, fallback radius or override remains a draft. Keeping the published ID stable
+     * preserves quotes prepared before renewal.
+     */
+    private boolean renewApprovedCoverage(long branch, UUID published, UUID generated) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "renewApprovedCoverage(long,UUID,UUID)");
+        try {
+            if (!settings.verified()) return false;
+            int renewed =
+                    jdbc.update(
+                            """
+UPDATE branch_zone_versions live SET expires_at=fresh.expires_at
+FROM branch_zone_versions fresh, branch_zone_policy policy
+WHERE live.id=? AND fresh.id=? AND policy.branch_id=? AND policy.mode='PILOT'
+  AND live.branch_id=fresh.branch_id AND live.branch_id=policy.branch_id
+  AND live.input_revision=fresh.input_revision AND live.expires_at<fresh.expires_at
+  AND (SELECT count(*) FROM branch_zones old WHERE old.version_id=live.id)=3
+  AND NOT EXISTS (
+    SELECT 1 FROM branch_zones old
+    LEFT JOIN branch_zones latest ON latest.version_id=fresh.id AND latest.tier=old.tier
+    WHERE old.version_id=live.id AND (
+        latest.id IS NULL OR old.source IS DISTINCT FROM latest.source
+        OR latest.source='FALLBACK_BUFFER' OR NOT ST_Equals(old.geom,latest.geom)
+    )
+  )
+""",
+                            published,
+                            generated,
+                            branch);
+            if (renewed == 0) return false;
+            jdbc.update("DELETE FROM branch_zone_pair_evidence WHERE version_id=?", published);
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_pair_evidence
+SELECT ?,other_branch,other_origin,straight_metres,road_metres,ride_seconds,measured_at
+FROM branch_zone_pair_evidence WHERE version_id=?
+""",
+                    published,
+                    generated);
+            return true;
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "renewApprovedCoverage(long,UUID,UUID)");
         }
     }
 

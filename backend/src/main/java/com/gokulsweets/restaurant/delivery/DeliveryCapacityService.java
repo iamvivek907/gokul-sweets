@@ -234,6 +234,92 @@ RETURNING id, reserved_count
                         DeliveryCapacityService.class,
                         "quote(QuoteRequest,ZoneLookupService.Offer)");
         try {
+            return quote(
+                    request,
+                    verifiedRoad == null
+                            ? null
+                            : new ZoneLookupService.Result("COVERED", List.of(verifiedRoad), null),
+                    verifiedRoad != null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "quote(QuoteRequest,ZoneLookupService.Offer)");
+        }
+    }
+
+    /** Resolves the provider route before checkout takes the branch or window locks. */
+    ZoneLookupService.Result checkRoad(QuoteRequest request) {
+        long started = MethodTiming.start(DeliveryCapacityService.class, "checkRoad(QuoteRequest)");
+        try {
+            if (topology == null
+                    || request == null
+                    || request.items() == null
+                    || request.items().isEmpty()
+                    || request.items().size() > 50
+                    || request.items().stream()
+                            .anyMatch(
+                                    item ->
+                                            item == null
+                                                    || item.productId() == null
+                                                    || item.productId() <= 0)
+                    || !topology.pilot(request.branchId())) return null;
+            var products =
+                    request.items().stream()
+                            .map(CreateOrderItemRequest::productId)
+                            .distinct()
+                            .toList();
+            return topology.check(
+                    request.latitude(), request.longitude(), null, request.branchId(), products);
+        } finally {
+            MethodTiming.finish(started, DeliveryCapacityService.class, "checkRoad(QuoteRequest)");
+        }
+    }
+
+    /**
+     * Revalidates the preflight against current delivery policy without another provider request.
+     */
+    Quote reservationQuote(QuoteRequest request, ZoneLookupService.Result road) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "reservationQuote(QuoteRequest,ZoneLookupService.Result)");
+        try {
+            boolean pilot = topology != null && topology.pilot(request.branchId());
+            if (pilot != (road != null))
+                return unavailable("Delivery coverage changed. Review delivery again.");
+            if (!pilot || road.candidates().isEmpty()) return quote(request, road, true);
+            var offer =
+                    topology.revalidate(
+                            road.candidates().getFirst(),
+                            request.latitude(),
+                            request.longitude(),
+                            request.items().stream()
+                                    .map(CreateOrderItemRequest::productId)
+                                    .distinct()
+                                    .toList());
+            if (offer == null)
+                return unavailable("Delivery coverage changed. Review delivery again.");
+            return quote(
+                    request,
+                    new ZoneLookupService.Result("COVERED", List.of(offer), road.pickup()),
+                    true);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "reservationQuote(QuoteRequest,ZoneLookupService.Result)");
+        }
+    }
+
+    /** Applies current inventory, locality and window rules to a fresh or pre-evaluated route. */
+    private Quote quote(
+            QuoteRequest request, ZoneLookupService.Result roadCheck, boolean prechecked) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "quote(QuoteRequest,ZoneLookupService.Result,boolean)");
+        try {
             requireEnabled();
             if (request.items() == null || request.items().isEmpty() || request.items().size() > 50)
                 return unavailable("Add products before checking delivery capability.");
@@ -298,17 +384,7 @@ RETURNING id, reserved_count
                             request.branchId(),
                             request.postalCode(),
                             DeliveryZoneService.canonical(request.locality()));
-            ZoneLookupService.Result spatial =
-                    verifiedRoad != null
-                            ? new ZoneLookupService.Result("COVERED", List.of(verifiedRoad), null)
-                            : topology != null && topology.pilot(request.branchId())
-                                    ? topology.check(
-                                            request.latitude(),
-                                            request.longitude(),
-                                            null,
-                                            request.branchId(),
-                                            productIds)
-                                    : null;
+            ZoneLookupService.Result spatial = prechecked ? roadCheck : checkRoad(request);
             if (spatial != null && spatial.candidates().isEmpty()) {
                 return new Quote(
                         List.of(),
@@ -468,7 +544,7 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             MethodTiming.finish(
                     started,
                     DeliveryCapacityService.class,
-                    "quote(QuoteRequest,ZoneLookupService.Offer)");
+                    "quote(QuoteRequest,ZoneLookupService.Result,boolean)");
         }
     }
 

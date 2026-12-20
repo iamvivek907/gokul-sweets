@@ -171,7 +171,7 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         when(preparation.prepare(quote, windowId)).thenReturn(prepared);
         var capacity = mock(DeliveryCapacityService.class);
         when(capacity.enabled()).thenReturn(true);
-        when(capacity.quote(quote))
+        when(capacity.reservationQuote(quote, null))
                 .thenReturn(
                         new DeliveryCapacityService.Quote(List.of(window), false, "Provisional"));
         var flags = new EnhancementProperties();

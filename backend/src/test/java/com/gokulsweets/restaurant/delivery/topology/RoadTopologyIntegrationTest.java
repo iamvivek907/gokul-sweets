@@ -3,7 +3,10 @@ package com.gokulsweets.restaurant.delivery.topology;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
@@ -14,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,6 +80,79 @@ class RoadTopologyIntegrationTest {
         assertThat(paired(a, b)).isTrue();
         assertThat(paired(b, c)).isTrue();
         assertThat(paired(a, c)).isFalse();
+    }
+
+    @Test
+    void scheduledRenewalKeepsApprovedVersionForUnchangedContoursAndStagesChanges() {
+        long branch = branch("Renewal", 26, 84);
+        UUID approved = publish(branch, 26, 84);
+        jdbc.update(
+                """
+UPDATE branch_zone_versions SET created_at=now()-interval '1 hour',
+    expires_at=now()+interval '30 minutes' WHERE id=?
+""",
+                approved);
+        generation.observe();
+        assertThat(generation.status(branch).get("state")).isEqualTo("QUEUED");
+        var renewal = generation.claim();
+        assertThat(renewal).isNotNull();
+        assertThat(renewal.branch()).isEqualTo(branch);
+        generation.finish(renewal, contours(26, 84), List.of());
+        assertThat(generation.status(branch))
+                .containsEntry("draft_id", approved)
+                .containsEntry("published_id", approved);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT expires_at>now()+interval '1 hour' FROM"
+                                        + " branch_zone_versions WHERE id=?",
+                                Boolean.class,
+                                approved))
+                .isTrue();
+        assertThat(lookup(450).check(26., 84., null, branch, List.of()).status())
+                .isEqualTo("COVERED");
+
+        var changed = new HashMap<>(contours(26, 84));
+        changed.put(1, square(26, 84, 0.04));
+        generation.finish(claim(branch), changed, List.of());
+        var status = generation.status(branch);
+        assertThat(status).containsEntry("published_id", approved);
+        assertThat(status.get("draft_id")).isNotEqualTo(approved);
+    }
+
+    @Test
+    void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
+        long branch = branch("Shadow", 26, 84);
+        publish(branch, 26, 84);
+        generation.rollout(branch, false, 30, "test");
+        var unverified = spy(settings);
+        doReturn(false).when(unverified).verified();
+        var routing = mock(TopologyRouting.class);
+        when(routing.route(any(), any()))
+                .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
+        var lookup = new ZoneLookupService(jdbc, unverified, routing);
+
+        assertThat(lookup.shadow(26., 84., branch, List.of()).status()).isEqualTo("COVERED");
+        assertThat(lookup.check(26., 84., null, branch, List.of()).status())
+                .isEqualTo("ROUTING_UNAVAILABLE");
+        verify(routing).route(any(), any());
+    }
+
+    @Test
+    void reservationRevalidatesWithoutRepeatingProviderCall() {
+        long branch = branch("Reservation", 26, 84);
+        UUID published = publish(branch, 26, 84);
+        var routing = mock(TopologyRouting.class);
+        when(routing.route(any(), any()))
+                .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
+        var lookup = new ZoneLookupService(jdbc, settings, routing);
+        var offer = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
+
+        assertThat(lookup.revalidate(offer, 26, 84, List.of())).isEqualTo(offer);
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()-interval '1 second' WHERE id=?",
+                published);
+        assertThat(lookup.revalidate(offer, 26, 84, List.of())).isNull();
+        verify(routing).route(any(), any());
     }
 
     @Test
