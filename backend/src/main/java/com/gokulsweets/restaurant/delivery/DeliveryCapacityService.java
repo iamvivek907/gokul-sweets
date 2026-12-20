@@ -367,13 +367,25 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         List.of(),
                         false,
                         "These products are not offered for delivery in this area.",
-                        productIds.stream().filter(id -> !eligibleProducts.contains(id)).toList());
+                        productIds.stream().filter(id -> !eligibleProducts.contains(id)).toList(),
+                        spatial == null ? null : "PRODUCT_UNAVAILABLE",
+                        spatial == null ? null : spatial.pickup(),
+                        null);
             }
             var dailyStock =
                     stock.check(request.branchId(), request.serviceDate(), request.items());
             if (!dailyStock.available())
                 return new Quote(
-                        List.of(), false, dailyStock.reason(), dailyStock.unavailableProductIds());
+                        List.of(),
+                        false,
+                        dailyStock.reason(),
+                        dailyStock.unavailableProductIds(),
+                        spatial == null ? null : "STOCK_UNAVAILABLE",
+                        spatial == null ? null : spatial.pickup(),
+                        null);
+            // A delivery window represents arrival. Preparation may begin before it opens.
+            long readyAndRideSeconds =
+                    road == null ? 0 : road.preparationMins() * 60L + road.travelSeconds();
             var windows =
                     jdbc
                             .query(
@@ -385,7 +397,9 @@ JOIN branches b ON b.id = z.branch_id
 WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
   AND w.reserved_count < w.rider_capacity
   AND w.starts_at >= z.opens_at AND w.ends_at <= z.closes_at
-  AND (NOT ? OR (w.starts_at >= b.opening_time AND w.ends_at <= b.closing_time))
+  AND (NOT ? OR (w.starts_at >= b.opening_time AND w.ends_at <= b.closing_time
+       AND greatest(w.service_date + b.opening_time, ?::timestamp) + ? * interval '1 second'
+           <= w.service_date + w.ends_at))
 ORDER BY w.starts_at
 """,
                                     (rs, row) ->
@@ -400,7 +414,9 @@ ORDER BY w.starts_at
                                                     rs.getBoolean("paused")),
                                     zoneId,
                                     Date.valueOf(request.serviceDate()),
-                                    road != null)
+                                    road != null,
+                                    businessNow,
+                                    readyAndRideSeconds)
                             .stream()
                             .filter(
                                     window ->
@@ -429,18 +445,6 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                                                     window.startsAt(),
                                                                     request.items())
                                                             .available())
-                            .filter(
-                                    window ->
-                                            road == null
-                                                    || !window.serviceDate()
-                                                            .atTime(window.startsAt())
-                                                            .plusSeconds(road.travelSeconds())
-                                                            .plusMinutes(road.preparationMins())
-                                                            .isAfter(
-                                                                    window.serviceDate()
-                                                                            .atTime(
-                                                                                    window
-                                                                                            .endsAt())))
                             .toList();
             return new Quote(
                     windows,

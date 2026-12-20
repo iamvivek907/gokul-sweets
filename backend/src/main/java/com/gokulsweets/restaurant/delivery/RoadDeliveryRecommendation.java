@@ -27,7 +27,7 @@ public class RoadDeliveryRecommendation {
             long branchId,
             String branchName,
             DeliveryCapacityService.Window window,
-            LocalDateTime expectedAt,
+            LocalDateTime promisedBy,
             BigDecimal deliveryFee,
             BigDecimal minimum) {}
 
@@ -111,7 +111,7 @@ public class RoadDeliveryRecommendation {
             }
             return viable.stream()
                     .min(
-                            Comparator.comparing(Option::expectedAt)
+                            Comparator.comparing(Option::promisedBy)
                                     .thenComparingLong(Option::branchId));
         } finally {
             MethodTiming.finish(
@@ -139,10 +139,7 @@ public class RoadDeliveryRecommendation {
                                 route.branchId(),
                                 route.branchName(),
                                 window,
-                                window.serviceDate()
-                                        .atTime(window.startsAt())
-                                        .plusMinutes(route.preparationMins())
-                                        .plusSeconds(route.travelSeconds()),
+                                window.serviceDate().atTime(window.endsAt()),
                                 priced.economics().fee(),
                                 route.minimum()));
             } catch (IllegalArgumentException | IllegalStateException ineligible) {
