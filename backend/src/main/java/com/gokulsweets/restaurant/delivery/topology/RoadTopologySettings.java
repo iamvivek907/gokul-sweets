@@ -6,14 +6,13 @@ import org.flywaydb.core.Flyway;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.stereotype.Component;
-
-import javax.sql.DataSource;
 
 /** Spatial schema opt-in is independent of branch rollout and regular Flyway history. */
 @Component
 public class RoadTopologySettings implements ApplicationRunner {
-    private final DataSource dataSource;
+    private final JdbcConnectionDetails connection;
     private final boolean enabled;
     private final String routingUrl;
     private final String profile;
@@ -22,13 +21,13 @@ public class RoadTopologySettings implements ApplicationRunner {
     private volatile boolean ready;
 
     public RoadTopologySettings(
-            DataSource dataSource,
+            JdbcConnectionDetails connection,
             @Value("${gokul.delivery.topology.enabled:false}") boolean enabled,
             @Value("${gokul.delivery.topology.valhalla-url:}") String routingUrl,
             @Value("${gokul.delivery.topology.costing:motor_scooter}") String profile,
             @Value("${gokul.delivery.topology.dataset:}") String dataset,
             @Value("${gokul.delivery.topology.profile-verified:false}") boolean verified) {
-        this.dataSource = dataSource;
+        this.connection = connection;
         this.enabled = enabled;
         this.routingUrl = routingUrl;
         this.profile = profile;
@@ -46,8 +45,13 @@ public class RoadTopologySettings implements ApplicationRunner {
         long started = MethodTiming.start(RoadTopologySettings.class, "run(ApplicationArguments)");
         try {
             if (!enabled) return;
+            // Flyway needs its metadata and migration connections together. Use its own
+            // connections so application pools with a single connection can still start.
             Flyway.configure()
-                    .dataSource(dataSource)
+                    .dataSource(
+                            connection.getJdbcUrl(),
+                            connection.getUsername(),
+                            connection.getPassword())
                     .table("delivery_topology_schema_history")
                     .locations("classpath:db/topology")
                     .baselineOnMigrate(true)
