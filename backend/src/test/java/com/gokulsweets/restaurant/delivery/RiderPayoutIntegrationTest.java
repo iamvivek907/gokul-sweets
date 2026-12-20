@@ -29,6 +29,58 @@ class RiderPayoutIntegrationTest {
     @Autowired JdbcTemplate jdbc;
 
     @Test
+    void paginatesOpenRequestsAndReadsSelectedPaymentIndependentlyOfThePage() {
+        long branch = branch();
+        long other = branch();
+        var staff = new StaffUser();
+        staff.setId(101L);
+        var authorization = mock(StaffAuthorizationService.class);
+        when(authorization.getCurrentStaff()).thenReturn(staff);
+        var payouts = new RiderPayoutController(mock(RiderDevices.class), authorization, jdbc);
+        ReflectionTestUtils.setField(payouts, "enabled", true);
+        jdbc.update(
+                """
+WITH riders AS (
+    INSERT INTO delivery_pilot_riders(branch_id,display_name)
+    SELECT ?, 'Rider ' || n FROM generate_series(1,101) n RETURNING id,display_name
+)
+INSERT INTO rider_payout_requests(id,rider_id,branch_id,amount,method,requested_at)
+SELECT gen_random_uuid(), id, ?, 25, 'CASH',
+       CURRENT_TIMESTAMP + (substring(display_name from 7)::int * interval '1 second')
+FROM riders
+""",
+                branch,
+                branch);
+        var last =
+                jdbc.queryForObject(
+                        "SELECT id FROM rider_payout_requests WHERE branch_id=? ORDER BY"
+                                + " requested_at DESC LIMIT 1",
+                        UUID.class,
+                        branch);
+        var first = (Map<?, ?>) payouts.queue(branch, 0).getBody();
+        var second = (Map<?, ?>) payouts.queue(branch, 1).getBody();
+        assertThat(first.get("hasNext")).isEqualTo(true);
+        assertThat((List<?>) first.get("requests")).hasSize(100);
+        assertThat(second.get("hasNext")).isEqualTo(false);
+        assertThat((List<?>) second.get("requests")).hasSize(1);
+
+        var attempt = UUID.randomUUID();
+        payouts.settle(
+                branch, last, new RiderPayoutController.Settlement("START", null, attempt, null));
+        assertThat(((Map<?, ?>) payouts.payout(branch, last).getBody()).get("state"))
+                .isEqualTo("PROCESSING");
+        assertThatThrownBy(() -> payouts.payout(other, last)).hasMessageContaining("unavailable");
+        payouts.settle(
+                branch,
+                last,
+                new RiderPayoutController.Settlement("PAID", "CASH-RECEIPT", attempt, null));
+        assertThat(((Map<?, ?>) payouts.payout(branch, last).getBody()).get("state"))
+                .isEqualTo("PAID");
+        assertThatThrownBy(() -> payouts.details(branch, last, attempt))
+                .hasMessageContaining("no longer active");
+    }
+
+    @Test
     void confirmsEarningsReservesExactlyOnceAndKeepsTheRequestedDestination() {
         long branch = branch();
         long other = branch();
@@ -87,11 +139,20 @@ VALUES (?,?,?,'COMPLETED',now(),now(),now(),1000,20,100)
         var request =
                 new RiderPayoutController.Request(
                         id, amount, "UPI", (UUID) destination.get("version"));
+        ReflectionTestUtils.setField(payouts, "password", "");
+        assertThatThrownBy(() -> payouts.request("rider", request))
+                .hasMessageContaining("Online payouts are unavailable");
+        assertThat(balances(payouts))
+                .containsEntry("available", amount)
+                .containsEntry("requested", BigDecimal.ZERO);
+        ReflectionTestUtils.setField(payouts, "password", "fixture-password-only");
         payouts.request("rider", request);
         payouts.save(
                 "rider",
                 new RiderPayoutController.Destination("UPI", "rider.new@bank", null, null, null));
+        ReflectionTestUtils.setField(payouts, "password", "");
         payouts.request("rider", request);
+        ReflectionTestUtils.setField(payouts, "password", "fixture-password-only");
         assertThat(balances(payouts))
                 .containsEntry("available", new BigDecimal("0.00"))
                 .containsEntry("requested", amount);

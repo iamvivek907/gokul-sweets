@@ -16,10 +16,11 @@ const presence: Record<string, string> = {
     REVOKED: "Phone revoked", SUSPENDED: "Suspended", EXPIRED: "Phone approval expired",
 };
 
-export default function RiderDeviceRoster({path, branchId, authorization, canManage, onRiderAdded}: {
-    path: string; branchId: number; authorization: string; canManage: boolean; onRiderAdded: () => void;
+export default function RiderDeviceRoster({path, branchId, authorization, canManage, onZoneSetup}: {
+    path: string; branchId: number; authorization: string; canManage: boolean; onZoneSetup: () => void;
 }) {
     const [riders, setRiders] = useState<Rider[]>([]);
+    const [step, setStep] = useState(1);
     const [selectedId, setSelectedId] = useState<number>();
     const [credential, setCredential] = useState<Approval>();
     const [showPassword, setShowPassword] = useState(false);
@@ -86,7 +87,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             setSearch("");
             setName("");
             setMessage(`${added.displayName} added. Approve their phone to continue.`);
-            onRiderAdded();
+            setStep(2);
         } catch {
             if (!controller.signal.aborted) setError("Could not confirm the rider was added. Check the roster before retrying.");
         } finally {
@@ -132,22 +133,22 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     const visible = riders.filter(rider => rider.name.toLowerCase().includes(search.trim().toLowerCase()));
     return <section id="rider-onboarding" className="scroll-mt-6 space-y-4 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6">
         <div>
-            <h2 className="text-xl font-bold text-stone-900">Rider onboarding</h2>
-            <p className="mt-1 text-sm text-stone-700">Add a rider, approve their phone, then assign a delivery window.</p>
+            <p className="text-sm font-semibold text-[#7a1625]">Step {step} of 3</p>
+            <h2 className="text-xl font-bold text-stone-900">{["Choose or add a rider", "Approve their phone", "Assign a delivery window"][step - 1]}</h2>
         </div>
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}</p>}
         {available === false && <p className="text-sm text-stone-700">Rider device onboarding is unavailable for this deployment.</p>}
         {available === undefined && !error && <p role="status">Loading riders…</p>}
-        {canManage && available && <form onSubmit={add} className="flex flex-col items-stretch gap-3 rounded-xl bg-[#fff7f2] p-4 sm:flex-row sm:items-end">
+        {step === 1 && canManage && available && <form onSubmit={add} className="flex flex-col items-stretch gap-3 rounded-xl bg-[#fff7f2] p-4 sm:flex-row sm:items-end">
             <label className="flex-1 text-sm font-semibold">Rider name
                 <input autoComplete="off" className={field} placeholder="Full name shown to dispatchers" value={name}
                     onChange={event => setName(event.target.value)} required minLength={2} maxLength={100} />
             </label>
             <button className={primary} disabled={busy || name.trim().length < 2}>{busy ? "Saving…" : "Add rider"}</button>
         </form>}
-        {available && <div className="grid gap-4 lg:grid-cols-2">
-            <div className="min-w-0 space-y-3">
+        {available && <div className="space-y-4">
+            {step === 1 && <div className="min-w-0 space-y-3">
                 <label className="block text-sm font-semibold">Find a rider
                     <input type="search" className={field} value={search} onChange={event => setSearch(event.target.value)} />
                 </label>
@@ -155,7 +156,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                 <ul className="max-h-80 space-y-2 overflow-y-auto">
                     {visible.map(rider => <li key={rider.riderId}>
                         <button type="button" aria-pressed={selectedId === rider.riderId} disabled={busy}
-                            onClick={() => {setSelectedId(rider.riderId);setCredential(undefined);setShowPassword(false);}}
+                            onClick={() => {setSelectedId(rider.riderId);setCredential(undefined);setShowPassword(false);setError("");setMessage("");setStep(2);}}
                             className={`flex min-h-14 w-full flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-left ${selectedId === rider.riderId ? "border-[#7a1625] bg-[#fff7f2]" : "border-stone-200 bg-white"}`}>
                             <strong className="break-words">{rider.name}</strong>
                             <span className={`rounded-full px-2 py-1 text-xs font-semibold ${rider.presence === "ACTIVE" ? "bg-emerald-100 text-emerald-900" : "bg-stone-100 text-stone-800"}`}>
@@ -164,10 +165,10 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                         </button>
                     </li>)}
                 </ul>
-            </div>
-            {selected ? <div className="min-w-0 space-y-4 rounded-xl border border-stone-200 p-4">
+            </div>}
+            {step > 1 && selected && <div className="min-w-0 space-y-4 rounded-xl border border-stone-200 p-4">
                 <div><h3 className="break-words text-lg font-bold">{selected.name}</h3><p className="text-sm text-stone-700">Rider #{selected.riderId}</p></div>
-                <div>
+                {step === 2 && <div>
                     <h4 className="font-semibold">Phone access</h4>
                     <p className="mt-1 text-sm text-stone-700">The rider signs in once with the approved username and device password, then allows precise location.</p>
                     {canManage && <div className="mt-2 flex flex-wrap gap-2">
@@ -182,8 +183,8 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                             </details>
                         </> : <button className={outline} disabled={busy} onClick={() => void change(selected, "reactivate")}>Reactivate rider</button>}
                     </div>}
-                </div>
-                {credential && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                </div>}
+                {step === 2 && credential && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                     <p className="font-bold text-emerald-950">Sign-in details for {credential.name}</p>
                     <p className="break-all text-sm">Username <strong>{credential.username}</strong></p>
                     <label className="block text-sm font-semibold">Device password
@@ -194,12 +195,22 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                         <button className={outline} onClick={() => {setCredential(undefined);setShowPassword(false);}}>Done</button>
                     </div>
                 </div>}
-                <div>
-                    <h4 className="font-semibold">Delivery windows</h4>
-                    <p className="mt-1 break-words text-sm text-stone-700">{selected.zones?.join(", ") || "No active zone windows assigned yet."}</p>
-                    {canManage && selected.active && <RiderWindowForm key={selected.riderId} rider={selected} path={path} branchId={branchId} authorization={authorization}/>}
+                {step === 3 && <div>
+                    <p className="text-sm text-stone-700">{selected.zones?.join(", ") || "No active zone windows assigned yet."}</p>
+                    {canManage && selected.active && <RiderWindowForm key={selected.riderId} rider={selected} path={path}
+                        branchId={branchId} authorization={authorization} onZoneSetup={onZoneSetup}/>}
+                </div>}
+                <div className="flex flex-wrap gap-3">
+                    <button className={outline} disabled={busy} onClick={() => {
+                        setCredential(undefined);setShowPassword(false);setMessage("");setError("");setStep(step - 1);
+                    }}>Back</button>
+                    {step === 2 && <button className={primary} disabled={busy || !selected.active ||
+                        ["NOT_ENROLLED", "MANUAL", "EXPIRED", "REVOKED"].includes(selected.presence)}
+                        onClick={() => {setCredential(undefined);setShowPassword(false);setMessage("");setStep(3);}}>
+                        Continue to delivery window
+                    </button>}
                 </div>
-            </div> : <p className="rounded-xl border border-dashed border-stone-300 p-4 text-sm text-stone-700">Select a rider to approve their phone or manage delivery windows.</p>}
+            </div>}
         </div>}
     </section>;
 }
@@ -209,8 +220,9 @@ function isOpenWindow(window: DeliveryWindow) {
     return !window.paused && ends.getTime() > Date.now();
 }
 
-function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; path: string; branchId: number; authorization: string}) {
-    const [open, setOpen] = useState(false);
+function RiderWindowForm({rider, path, branchId, authorization, onZoneSetup}: {
+    rider: Rider; path: string; branchId: number; authorization: string; onZoneSetup: () => void;
+}) {
     const [zones, setZones] = useState<DeliveryZone[]>();
     const [zoneId, setZoneId] = useState("");
     const [windows, setWindows] = useState<DeliveryWindow[]>();
@@ -220,22 +232,21 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
     const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-        if (!open) return;
         const request = new AbortController();
         void listDeliveryZones(branchId, authorization, request.signal).then(rows => {
             if (!request.signal.aborted) setZones(rows.filter(zone => zone.active && !zone.riderPaused));
         }).catch(() => {if (!request.signal.aborted) setError("Could not load delivery zones.");});
         return () => request.abort();
-    }, [open, branchId, authorization]);
+    }, [branchId, authorization]);
 
     useEffect(() => {
-        if (!open || !zoneId) return;
+        if (!zoneId) return;
         const request = new AbortController();
         void listDeliveryWindows(branchId, Number(zoneId), authorization, request.signal).then(rows => {
             if (!request.signal.aborted) setWindows(rows.filter(isOpenWindow));
         }).catch(() => {if (!request.signal.aborted) setError("Could not load delivery windows.");});
         return () => request.abort();
-    }, [open, zoneId, branchId, authorization]);
+    }, [zoneId, branchId, authorization]);
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -262,13 +273,11 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
         } finally {setBusy(false);}
     }
 
-    return <details className="mt-2" onToggle={event => setOpen(event.currentTarget.open)}>
-        <summary className="min-h-11 cursor-pointer py-2 font-semibold text-[#7a1625]">Assign zone and window</summary>
-        {open && <form className="space-y-3" onSubmit={save}>
+    return <form className="mt-3 space-y-3" onSubmit={save}>
             {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
             {message && <p role="status" className="text-sm text-emerald-900">{message}</p>}
             {!zones && !error && <p role="status" className="text-sm">Loading zones…</p>}
-            {zones?.length === 0 && <p className="text-sm">No active delivery zones. <a className="font-semibold underline" href="#delivery-setup">Set up a delivery zone</a>.</p>}
+            {zones?.length === 0 && <p className="text-sm">No active delivery zones. <button type="button" className="font-semibold underline" onClick={onZoneSetup}>Set up a delivery zone</button>.</p>}
             {Boolean(zones?.length) && <label className="block text-sm font-semibold">Delivery zone
                 <select aria-label="Delivery zone" className={field} required value={zoneId} disabled={busy} onChange={event => {
                     setZoneId(event.target.value);setWindowId("");setWindows(undefined);setError("");setMessage("");
@@ -277,7 +286,7 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
                 </select>
             </label>}
             {zoneId && !windows && !error && <p role="status" className="text-sm">Loading windows…</p>}
-            {windows?.length === 0 && <p className="text-sm">This zone has no open windows. <a className="font-semibold underline" href="#delivery-setup">Set up a delivery window</a>.</p>}
+            {windows?.length === 0 && <p className="text-sm">This zone has no open windows. <button type="button" className="font-semibold underline" onClick={onZoneSetup}>Set up a delivery window</button>.</p>}
             {Boolean(windows?.length) && <label className="block text-sm font-semibold">Delivery window (IST)
                 <select aria-label="Delivery window (IST)" className={field} required value={windowId} disabled={busy} onChange={event => {setWindowId(event.target.value);setMessage("");}}>
                     <option value="">Choose date and time</option>
@@ -285,6 +294,5 @@ function RiderWindowForm({rider, path, branchId, authorization}: {rider: Rider; 
                 </select>
             </label>}
             <button className={primary} disabled={busy || !windowId}>{busy ? "Saving…" : "Assign window"}</button>
-        </form>}
-    </details>;
+    </form>;
 }

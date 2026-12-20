@@ -48,3 +48,21 @@ To test online details in DEV, configure a stable, high-entropy `GOKUL_RIDER_PAY
 Open **Delivery dispatch → Branch delivery setup** to create a zone, choose eligible products, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
 
 Begin a payout in one Admin tab. If the tab or approver is unavailable, a branch supervisor with payroll access can reconcile after ten minutes. Check the original bank, UPI, or cash records and record the payment reference or reason and verification note. The reconciliation screen does not authorize a new transfer. Confirm positive rescue compensation at the amount already recorded during the custody transfer.
+
+### DEV phone alert setup
+
+Android uses the Firebase client configuration in each signed APK and a server-side
+FCM sender shared by Staff and Rider. On the DEV Render backend, verify
+`GOKUL_FEATURES_STAFF_ORDER_ALERTS=true` and that
+`GOKUL_STAFF_NATIVE_PUSH_FCM_ACCOUNT_BASE64` contains the existing DEV Firebase
+service-account JSON in base64. The sender needs FCM send access to the Firebase
+project used by the APKs, with the Firebase Cloud Messaging API enabled. Use Render's
+secret entry and never include the value in a ticket or test log. A server-only
+configuration change needs a DEV backend redeploy. Rebuild the APKs if their client
+configuration changes.
+
+On Staff, allow notifications and sound, open Profile, enable alerts, check alert
+health, and send a test. A queued test is not a receipt. Confirm it arrives with the
+screen locked. On Rider, enable alerts in Profile and confirm an actual DEV offer
+triggers a locked-screen alert. iOS uses separate DEV APNs configuration and needs
+a signed build on an enrolled iPhone to verify delivery.

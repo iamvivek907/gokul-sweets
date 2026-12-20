@@ -208,6 +208,11 @@ public final class MainActivity extends Activity {
         WorkspaceStyle.add(today, shiftControls, 10);
         availabilitySwitch = new android.widget.Switch(this);
         availabilitySwitch.setContentDescription("Receive new offers");
+        int[][] switchStates = {{android.R.attr.state_checked}, {}};
+        availabilitySwitch.setThumbTintList(new android.content.res.ColorStateList(
+                switchStates, new int[]{WorkspaceStyle.RIDER, 0xff6b756e}));
+        availabilitySwitch.setTrackTintList(new android.content.res.ColorStateList(
+                switchStates, new int[]{0xffa9cfbd, 0xffd9e2dc}));
         availabilitySwitch.setMinHeight(WorkspaceStyle.dp(this, 48));
         availabilitySwitch.setOnClickListener(
                 view -> {
@@ -295,7 +300,7 @@ public final class MainActivity extends Activity {
                                 .show());
 
         navigation = new LinearLayout(this);
-        navigation.setPadding(8, 4, 8, 4);
+        WorkspaceStyle.navigation(navigation);
         for (String name : new String[] {"Today", "Earnings", "Profile"}) {
             int index = navigation.getChildCount();
             var tab = new Button(this);
@@ -329,9 +334,12 @@ public final class MainActivity extends Activity {
         String name = username.getText().toString().trim();
         String secret = password.getText().toString().trim();
         if (name.isEmpty() || secret.isEmpty()) {
-            status.setText("Enter your username and device password.");
+            EditText missing = name.isEmpty() ? username : password;
+            missing.requestFocus();
+            missing.setError(name.isEmpty() ? "Enter your username" : "Enter your device password");
             return;
         }
+        status.setTextColor(WorkspaceStyle.MUTED);
         signingIn = true;
         refreshButton.setEnabled(false);
         status.setText("Signing in…");
@@ -342,11 +350,7 @@ public final class MainActivity extends Activity {
                     try {
                         session = PrivateApi.signIn("rider", name, secret, vault.installationId());
                     } catch (PrivateApi.Rejected rejected) {
-                        if (rejected.status == 401) {
-                            feedback =
-                                    "Check your username and device password, or ask your"
-                                            + " supervisor for a new approval.";
-                        }
+                        feedback = PrivateApi.signInFeedback(rejected.status);
                     } catch (Exception ignored) {
                         // Credentials and session responses stay out of logs.
                     }
@@ -358,10 +362,14 @@ public final class MainActivity extends Activity {
                                 refreshButton.setEnabled(true);
                                 if (isDestroyed() || !foreground) return;
                                 if (token.isEmpty()) {
+                                    status.setTextColor(WorkspaceStyle.STAFF);
                                     status.setText(message);
+                                    status.post(() -> status.requestRectangleOnScreen(
+                                            new android.graphics.Rect(0, 0, status.getWidth(), status.getHeight())));
                                     return;
                                 }
                                 vault.save(token);
+                                status.setTextColor(WorkspaceStyle.MUTED);
                                 password.setText("");
                                 ((android.view.inputmethod.InputMethodManager)
                                                 getSystemService(INPUT_METHOD_SERVICE))
@@ -607,25 +615,13 @@ public final class MainActivity extends Activity {
                                                     : View.GONE);
                                     updateAvailable = needsUpdate;
                                     status.setText(
-                                            workspace.optString("name")
-                                                    + " · Branch "
-                                                    + workspace.optLong("branchId")
-                                                    + "\n"
-                                                    + shift.replace('_', ' ')
-                                                    + (currentTrips == null
-                                                            ? "\n"
-                                                                    + "Trip list unavailable. Refresh"
-                                                                    + " to check."
-                                                            : "")
-                                                    + (needsUpdate
-                                                            ? "\n"
-                                                                    + "A newer Gokul Rider build is"
-                                                                    + " available."
-                                                            : ""));
+                                            currentTrips == null
+                                                    ? "Trip list unavailable. Refresh to check."
+                                                    : needsUpdate ? "A newer Gokul Rider build is available." : "");
                                     var assignments = workspace.optJSONArray("jobs");
-                                    StringBuilder detail = new StringBuilder("My deliveries");
+                                    StringBuilder detail = new StringBuilder();
                                     if (assignments == null || assignments.length() == 0)
-                                        detail.append("\nNo active assignments.");
+                                        detail.append("No active deliveries. New offers appear here when you’re online.");
                                     else
                                         for (int index = 0; index < assignments.length(); index++) {
                                             var order = assignments.optJSONObject(index);
@@ -688,9 +684,11 @@ public final class MainActivity extends Activity {
                 .getToken()
                 .addOnCompleteListener(
                         task -> {
-                            if (!task.isSuccessful()
-                                    || !token.equals(vault.read())
-                                    || isDestroyed()) return;
+                            if (!token.equals(vault.read()) || isDestroyed()) return;
+                            if (!task.isSuccessful()) {
+                                if (report) alertHealth.setText("Could not register with Firebase. Check your connection and retry.");
+                                return;
+                            }
                             worker.execute(
                                     () -> {
                                         try {
@@ -716,10 +714,7 @@ public final class MainActivity extends Activity {
                                                                                     + " shift and"
                                                                                     + " location"
                                                                                     + " current."
-                                                                            : "Push provider is not"
-                                                                                    + " configured."
-                                                                                    + " Keep the app"
-                                                                                    + " open.");
+                                                                            : "Alerts are registered on this phone. Ask your supervisor to finish server setup. Keep the app open.");
                                                     });
                                         } catch (Exception ignored) {
                                             runOnUiThread(

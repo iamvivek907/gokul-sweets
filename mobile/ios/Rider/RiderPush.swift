@@ -57,7 +57,7 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
             let data=try await DeviceAPI.request("rider/push",token:credential)
             let result=try JSONDecoder().decode(Health.self,from:data)
             guard credential==DeviceAccess.read() else{return}
-            health=result.registered&&result.configured ? "Delivery alerts registered. Keep your shift and location current." : "Push provider is not configured. Keep the app open."
+            health=result.registered&&result.configured ? "Delivery alerts registered. Keep your shift and location current." : "Ask your supervisor to finish server alert setup. Keep the app open for offers."
         }catch{if credential==DeviceAccess.read(){health="Could not register delivery alerts. Retry or keep the app open."}}
     }
 }

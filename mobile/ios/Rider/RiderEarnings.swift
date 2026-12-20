@@ -72,12 +72,12 @@ struct RiderPayoutSection: View {
                     if let pending {
                         Button("Retry the same request") { Task { await send("rider/payouts", pending) } }.disabled(busy)
                     } else if earnings.balances.available > 0 && earnings.balances.requested == 0 {
-                        Button("Request payout") { start("REQUEST"); cash = earnings.destination.version == nil }
+                        Button("Request payout") { start("REQUEST"); cash = !earnings.onlineConfigured || earnings.destination.version == nil }
                             .buttonStyle(.borderedProminent)
                     }
                     if mode == "REQUEST" {
                         TextField("Amount in rupees", text: $value).keyboardType(.decimalPad)
-                        if let label = earnings.destination.label {
+                        if earnings.onlineConfigured, let label = earnings.destination.label {
                             Text("Online account: \(label)")
                             Toggle("Collect cash from branch", isOn: $cash)
                         }
@@ -87,9 +87,10 @@ struct RiderPayoutSection: View {
                                 message = "Enter an amount within your available balance."
                                 return
                             }
+                            let collectCash = cash || !earnings.onlineConfigured || earnings.destination.version == nil
                             var data = ["id": UUID().uuidString.lowercased(), "amount": NSDecimalNumber(decimal: amount).stringValue,
-                                        "method": cash ? "CASH" : (earnings.destination.method ?? "CASH")]
-                            if !cash { data["version"] = earnings.destination.version }
+                                        "method": collectCash ? "CASH" : (earnings.destination.method ?? "CASH")]
+                            if !collectCash { data["version"] = earnings.destination.version }
                             pending = data
                             mode = nil
                             Task { await send("rider/payouts", data) }

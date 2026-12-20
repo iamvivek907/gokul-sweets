@@ -23,6 +23,16 @@ public final class PrivateApi {
         }
     }
 
+    /** Gives the same credential feedback for both roles without disclosing account status. */
+    public static String signInFeedback(int status) {
+        return switch (status) {
+            case 400, 401, 403 -> "The username or device password is incorrect. Check the details from your supervisor.";
+            case 404 -> "App sign-in is unavailable. Ask your supervisor to check device setup.";
+            case 429 -> "Too many sign-in attempts. Wait a moment and try again.";
+            default -> "Sign-in is temporarily unavailable. Try again shortly.";
+        };
+    }
+
     /** Exchanges an approved username and device password for the role's private session. */
     public static String signIn(String role, String username, String password, String installation) throws Exception {
         var result = request(role + "/login", "POST", null,

@@ -1,5 +1,7 @@
 "use client";
 
+import {getBranch} from "@/services/branchApi";
+import type {DeliveryPoint} from "@/components/location/DeliveryMap";
 import {useEffect, useState, type FormEvent} from "react";
 import {listDeliveryZones, listEligibleDeliveryProducts, saveDeliveryZone, type DeliveryZone, type EligibleDeliveryProduct, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
 import {DeliveryCapacitySettings} from "@/components/admin/DeliveryCapacitySettings";
@@ -24,6 +26,15 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [reload, setReload] = useState(0);
+    const [center, setCenter] = useState<DeliveryPoint>();
+    useEffect(() => {
+        const request = new AbortController();
+        void getBranch(branchId, request.signal).then(branch => {
+            if (!request.signal.aborted && branch.latitude != null && branch.longitude != null)
+                setCenter({latitude: branch.latitude, longitude: branch.longitude});
+        }).catch(() => { /* Existing boundary points can also center the map. */ });
+        return () => request.abort();
+    }, [branchId]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -133,7 +144,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
                 onChange={event => setForm(current => ({...current, active: event.target.checked}))} />Enable this delivery zone</label>
             <label className="flex min-h-11 items-center gap-2 rounded-lg bg-white px-3 text-sm font-semibold"><input type="checkbox" checked={!form.riderPaused}
                 onChange={event => setForm(current => ({...current, riderPaused: !event.target.checked}))} />Allow rider dispatch</label>
-            <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || form.productIds.length === 0 || retired.length > 0}
+            <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || (form.active && !form.riderPaused && form.productIds.length === 0) || retired.length > 0}
                 className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">{busy ? "Saving…" : "Save zone"}</button>
                 <button type="button" className={secondary} disabled={busy} onClick={() => {setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
             </div>
@@ -141,6 +152,6 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
         {features?.deliveryCapacity === true && selectedZone && <DeliveryCapacitySettings key={selectedZone.id}
             branchId={branchId} zoneId={selectedZone.id} authorization={authorization} />}
         {features?.deliveryAddressBoundaries === true && selectedZone && <DeliveryBoundarySettings key={`boundary-${selectedZone.id}`}
-            branchId={branchId} zoneId={selectedZone.id} authorization={authorization} />}
+            branchId={branchId} zoneId={selectedZone.id} authorization={authorization} center={center} />}
     </section>;
 }

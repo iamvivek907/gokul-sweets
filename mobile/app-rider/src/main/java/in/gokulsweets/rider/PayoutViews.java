@@ -260,8 +260,10 @@ final class PayoutViews {
                         InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         var cash = new android.widget.CheckBox(activity);
         cash.setText("Collect cash from branch");
-        cash.setChecked(saved.optString("method").isEmpty());
-        cash.setEnabled(!saved.optString("method").isEmpty());
+        boolean canPayOnline =
+                dashboard.optBoolean("onlineConfigured") && !saved.optString("method").isEmpty();
+        cash.setChecked(!canPayOnline);
+        cash.setEnabled(canPayOnline);
         form.addView(cash);
         dialog =
                 new AlertDialog.Builder(activity)

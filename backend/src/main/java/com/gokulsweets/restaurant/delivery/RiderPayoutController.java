@@ -51,6 +51,17 @@ LEFT JOIN delivery_trip_rescues rescue ON rescue.original_trip_id=t.id
 WHERE (t.state='COMPLETED' OR (t.state='RESCUED' AND rescue.original_compensation>0))
 """;
 
+    private static final int REQUEST_PAGE_SIZE = 100;
+
+    private static final String ADMIN_REQUESTS =
+            """
+SELECT p.id,p.amount,p.method,p.state,p.destination_label,p.requested_at,p.resolved_at,p.reference,
+       p.processing_by=? AS mine,r.display_name,
+       p.processing_at <= now() - interval '10 minutes' AS recoverable
+FROM rider_payout_requests p JOIN delivery_pilot_riders r ON p.rider_id=r.id
+WHERE p.branch_id=?
+""";
+
     private final RiderDevices devices;
 
     private final StaffAuthorizationService authorization;
@@ -253,6 +264,10 @@ SELECT amount,method,destination_version FROM rider_payout_requests WHERE id=? A
                     "This exceeds your available earnings.");
             Map<String, Object> destination = Map.of();
             if (!"CASH".equals(method)) {
+                require(
+                        !password.isBlank(),
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        "Online payouts are unavailable. Choose cash.");
                 var matches =
                         jdbc.queryForList(
                                 """
@@ -296,15 +311,28 @@ VALUES(?,?,?,?,?,?,?,?)
         }
     }
 
-    /**
-     * Loads branch earnings for confirmation and settlement history without payment credentials.
-     */
+    /** Loads a bounded page of requests, with unresolved payouts first. */
     @GetMapping(ADMIN)
     @Transactional(readOnly = true)
-    public ResponseEntity<?> queue(@PathVariable long branchId) {
-        final long started = MethodTiming.start(RiderPayoutController.class, "queue(long)");
+    public ResponseEntity<?> queue(
+            @PathVariable long branchId, @RequestParam(defaultValue = "0") int page) {
+        final long started = MethodTiming.start(RiderPayoutController.class, "queue(long,int)");
         try {
             String actor = payer(branchId);
+            require(page >= 0, HttpStatus.BAD_REQUEST, "Invalid page.");
+            var requests =
+                    jdbc.queryForList(
+                            ADMIN_REQUESTS
+                                    + """
+ ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN 0 ELSE 1 END,
+     CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN p.requested_at END,
+     p.requested_at DESC,p.id LIMIT ? OFFSET ?
+""",
+                            actor,
+                            branchId,
+                            REQUEST_PAGE_SIZE + 1,
+                            (long) page * REQUEST_PAGE_SIZE);
+            boolean hasNext = requests.size() > REQUEST_PAGE_SIZE;
             return result(
                     Map.of(
                             "trips",
@@ -314,19 +342,26 @@ VALUES(?,?,?,?,?,?,?,?)
                                             + " t.updated_at LIMIT 100",
                                     branchId),
                             "requests",
-                            jdbc.queryForList(
-                                    """
-SELECT p.id,p.amount,p.method,p.state,p.destination_label,p.requested_at,p.resolved_at,p.reference,
-       p.processing_by=? AS mine,r.display_name,
-       p.processing_at <= now() - interval '10 minutes' AS recoverable
-FROM rider_payout_requests p JOIN delivery_pilot_riders r ON p.rider_id=r.id
-WHERE p.branch_id=? ORDER BY CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN 0 ELSE 1 END,
-    CASE WHEN p.state IN ('REQUESTED','PROCESSING') THEN p.requested_at END, p.requested_at DESC LIMIT 100
-""",
-                                    actor,
-                                    branchId)));
+                            hasNext ? requests.subList(0, REQUEST_PAGE_SIZE) : requests,
+                            "hasNext",
+                            hasNext));
         } finally {
-            MethodTiming.finish(started, RiderPayoutController.class, "queue(long)");
+            MethodTiming.finish(started, RiderPayoutController.class, "queue(long,int)");
+        }
+    }
+
+    /** Checks current settlement state independently of queue sorting and pagination. */
+    @GetMapping(ADMIN + "/{id}")
+    @Transactional(readOnly = true)
+    public ResponseEntity<?> payout(@PathVariable long branchId, @PathVariable UUID id) {
+        final long started = MethodTiming.start(RiderPayoutController.class, "payout(long,UUID)");
+        try {
+            String actor = payer(branchId);
+            var rows = jdbc.queryForList(ADMIN_REQUESTS + " AND p.id=?", actor, branchId, id);
+            require(!rows.isEmpty(), HttpStatus.NOT_FOUND, "Payout request unavailable.");
+            return result(rows.getFirst());
+        } finally {
+            MethodTiming.finish(started, RiderPayoutController.class, "payout(long,UUID)");
         }
     }
 

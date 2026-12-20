@@ -62,7 +62,7 @@ export default function NativeStaffDevices({branchId, authorization, canManage}:
         }
     }
 
-    if (!available && !message) return null;
+    if (!available && !message) return <p role="status">Phone approval is unavailable for this account or deployment.</p>;
     return <section className="mb-4 rounded-xl border bg-white p-4">
         <h2 className="text-xl font-bold">Staff app devices</h2>
         <p className="my-2 text-sm">Create or select the branch staff account in Staff administration. Sign in with that account to approve its phone here, then share the app username and device password directly.</p>

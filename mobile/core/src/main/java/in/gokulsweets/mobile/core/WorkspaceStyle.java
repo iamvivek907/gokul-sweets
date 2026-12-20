@@ -102,17 +102,44 @@ public final class WorkspaceStyle {
         button.setStateListAnimator(null);
     }
 
-    /** Applies a compact icon and label while keeping a full-width bottom navigation target. */
+    /** Creates a continuous navigation surface with room around the system insets. */
+    public static void navigation(LinearLayout bar) {
+        var context = bar.getContext();
+        bar.setBackgroundColor(Color.WHITE);
+        bar.setElevation(dp(context, 6));
+        bar.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 8));
+    }
+
+    /** Keeps the selection on the icon so tab targets form one visual bar. */
     public static void tab(Button button, int accent, int icon, boolean selected) {
-        button(button, accent, selected);
-        var drawable = button.getContext().getDrawable(icon);
-        if (drawable != null) {
-            drawable = drawable.mutate();
-            drawable.setTint(selected ? Color.WHITE : accent);
-            button.setCompoundDrawablesWithIntrinsicBounds(null, drawable, null, null);
-        }
-        button.setCompoundDrawablePadding(dp(button.getContext(), 3));
+        var context = button.getContext();
+        var ripple = new RippleDrawable(ColorStateList.valueOf(0x22413238), null,
+                shape(context, Color.WHITE, 16, 0));
+        button.setBackground(ripple);
+        button.setMinHeight(dp(context, 56));
+        button.setMinimumHeight(dp(context, 56));
+        button.setPadding(dp(context, 4), dp(context, 5), dp(context, 4), dp(context, 5));
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setStateListAnimator(null);
         button.setTextSize(13);
+        button.setTextColor(selected ? accent : MUTED);
+        button.setTypeface(Typeface.create(selected ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        var glyph = context.getDrawable(icon);
+        if (glyph != null) {
+            glyph = glyph.mutate();
+            glyph.setTint(selected ? accent : MUTED);
+            int size = dp(context, 23);
+            glyph.setBounds(0, 0, size, size);
+            int tint = (accent & 0x00ffffff) | 0x18000000;
+            var indicator = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[] {shape(context, selected ? tint : Color.TRANSPARENT, 14, 0), glyph});
+            indicator.setLayerSize(1, size, size);
+            indicator.setLayerGravity(1, Gravity.CENTER);
+            indicator.setBounds(0, 0, dp(context, 48), dp(context, 28));
+            button.setCompoundDrawables(null, indicator, null, null);
+        }
+        button.setCompoundDrawablePadding(dp(context, 2));
     }
 
     private static GradientDrawable shape(Context context, int color, int radius, int stroke) {

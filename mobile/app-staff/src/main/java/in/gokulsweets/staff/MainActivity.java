@@ -287,11 +287,11 @@ public final class MainActivity extends Activity {
                         registerPush(true);
                     }
                 });
-        action(settings, "Send test alert", () -> pushAction("push/test", "POST", "Test queued"));
+        action(settings, "Send test alert", () -> pushAction("push/test", "POST"));
         action(
                 settings,
                 "Check alert health",
-                () -> pushAction("push", "GET", "Alert registration"));
+                () -> pushAction("push", "GET"));
         installLink = action(content, "App installation & updates", this::openCatalogue);
         action(settings, "App installation & updates", this::openCatalogue);
         action(
@@ -306,6 +306,7 @@ public final class MainActivity extends Activity {
                                 .show());
 
         navigation = new LinearLayout(this);
+        WorkspaceStyle.navigation(navigation);
         for (String name : new String[] {"Orders", "Pickups", "Profile"}) {
             int index = navigation.getChildCount();
             var button = new Button(this);
@@ -338,9 +339,12 @@ public final class MainActivity extends Activity {
         String name = username.getText().toString().trim();
         String secret = password.getText().toString().trim();
         if (name.isEmpty() || secret.isEmpty()) {
-            status.setText("Enter your username and device password.");
+            EditText missing = name.isEmpty() ? username : password;
+            missing.requestFocus();
+            missing.setError(name.isEmpty() ? "Enter your username" : "Enter your device password");
             return;
         }
+        status.setTextColor(WorkspaceStyle.MUTED);
         signingIn = true;
         refresh.setEnabled(false);
         status.setText("Signing in…");
@@ -351,11 +355,7 @@ public final class MainActivity extends Activity {
                     try {
                         session = PrivateApi.signIn("staff", name, secret, vault.installationId());
                     } catch (PrivateApi.Rejected rejected) {
-                        if (rejected.status == 401) {
-                            feedback =
-                                    "Check your username and device password, or ask your"
-                                            + " supervisor for a new approval.";
-                        }
+                        feedback = PrivateApi.signInFeedback(rejected.status);
                     } catch (Exception ignored) {
                         // Credentials and session responses stay out of logs.
                     }
@@ -367,10 +367,14 @@ public final class MainActivity extends Activity {
                                 refresh.setEnabled(true);
                                 if (isDestroyed() || !foreground) return;
                                 if (token.isEmpty()) {
+                                    status.setTextColor(WorkspaceStyle.STAFF);
                                     status.setText(message);
+                                    status.post(() -> status.requestRectangleOnScreen(
+                                            new android.graphics.Rect(0, 0, status.getWidth(), status.getHeight())));
                                     return;
                                 }
                                 vault.save(token);
+                                status.setTextColor(WorkspaceStyle.MUTED);
                                 password.setText("");
                                 ((android.view.inputmethod.InputMethodManager)
                                                 getSystemService(INPUT_METHOD_SERVICE))
@@ -1267,7 +1271,11 @@ public final class MainActivity extends Activity {
                     });
         }
         if (token.isEmpty() || FirebaseApp.getApps(this).isEmpty() || !alertsAllowed()) {
-            if (report) status.setText("Sign in and allow notifications on a push-enabled build.");
+            if (report) {
+                status.setText(token.isEmpty() ? "Sign in before enabling alerts."
+                        : !alertsAllowed() ? "Allow notifications and sound in Android settings."
+                        : "Install the current Gokul Staff build to enable alerts.");
+            }
             return;
         }
         FirebaseMessaging.getInstance()
@@ -1287,15 +1295,14 @@ public final class MainActivity extends Activity {
                                                             .put("platform", "ANDROID")
                                                             .put("token", provider),
                                                     null);
-                                            if (report)
-                                                runOnUiThread(
-                                                        () -> {
-                                                            if (token.equals(vault.read()))
-                                                                status.setText(
-                                                                        "Alerts registered. Send a"
-                                                                                + " test to verify"
-                                                                                + " sound.");
-                                                        });
+                                            if (report) {
+                                                var health = PrivateApi.request(
+                                                        "staff/push", "GET", token, null, null);
+                                                runOnUiThread(() -> {
+                                                    if (token.equals(vault.read()))
+                                                        status.setText(alertMessage(health));
+                                                });
+                                            }
                                         } catch (Exception ignored) {
                                             if (report)
                                                 runOnUiThread(
@@ -1307,7 +1314,11 @@ public final class MainActivity extends Activity {
                                                         });
                                         }
                                     });
-                        });
+                        })
+                .addOnFailureListener(this, error -> {
+                    if (report && token.equals(vault.read()))
+                        status.setText("Could not register with Firebase. Check your connection and retry.");
+                });
     }
 
     private boolean alertsAllowed() {
@@ -1325,7 +1336,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void pushAction(String path, String method, String label) {
+    private void pushAction(String path, String method) {
         String token = vault.read();
         if (token.isEmpty()) {
             status.setText("Sign in before checking alerts.");
@@ -1343,18 +1354,17 @@ public final class MainActivity extends Activity {
                     String text;
                     try {
                         var health = PrivateApi.request("staff/" + path, method, token, null, null);
-                        text =
-                                "GET".equals(method)
-                                        ? label
-                                                + ": "
-                                                + (health.optBoolean("registered")
-                                                                && health.optBoolean("configured")
-                                                        ? health.optString(
-                                                                "testState", "ready for a test")
-                                                        : "setup required")
-                                        : label;
+                        text = "GET".equals(method) ? alertMessage(health)
+                                : "Test queued. Listen for the alert on this phone.";
+                    } catch (PrivateApi.Rejected error) {
+                        text = switch (error.status) {
+                            case 409 -> "Test unavailable. Check alert status to see what needs setup.";
+                            case 429 -> "A test was just sent. Wait 30 seconds before trying again.";
+                            case 401, 403 -> "Device access expired. Sign in again to use alerts.";
+                            default -> "Alert service is temporarily unavailable. Try again shortly.";
+                        };
                     } catch (Exception ignored) {
-                        text = "Could not check alerts. Verify registration and try again.";
+                        text = "Could not reach the alert service. Check the connection and retry.";
                     }
                     String message = text;
                     runOnUiThread(
@@ -1363,6 +1373,17 @@ public final class MainActivity extends Activity {
                                     status.setText(message);
                             });
                 });
+    }
+
+    private String alertMessage(JSONObject health) {
+        if (!health.optBoolean("registered")) return "This phone is not registered. Select Enable staff alerts.";
+        if (!health.optBoolean("configured")) return "Alerts are registered on this phone. Ask your supervisor to finish server setup.";
+        return switch (health.optString("testState")) {
+            case "SENT" -> "The provider accepted the last test. Confirm it arrived on this phone.";
+            case "FAILED" -> "The last test failed. Ask your supervisor to check alert delivery.";
+            case "PENDING", "PROCESSING" -> "The last test is queued.";
+            default -> "Staff alerts are ready. Send a test to check this phone.";
+        };
     }
 
     @Override
