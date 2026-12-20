@@ -70,7 +70,7 @@ a signed build on an enrolled iPhone to verify delivery.
 ### Manual coverage and GET-48 rollout
 
 Open **Delivery dispatch → Set up riders and delivery zones → Zones and windows**,
-select a saved zone, and choose **Open coverage map**. Tap or drag the numbered
+choose **Coverage map** on the saved zone, then select **Open coverage map**. Tap or drag the numbered
 points, review the draft against the published outline, then publish. Draft
 drawing does not change live coverage. A concurrent publication forces a reload.
 The map uses OpenStreetMap tiles and needs no Google key.

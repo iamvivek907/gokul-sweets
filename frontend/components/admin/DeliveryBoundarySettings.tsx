@@ -6,8 +6,8 @@ import {adminFetch} from "@/services/adminApi";
 
 type Boundary = {vertices: DeliveryPoint[]; reviewed: boolean; revision?: string};
 
-export function DeliveryBoundarySettings({branchId, zoneId, authorization, center}:
-        {branchId: number; zoneId: number; authorization: string; center?: DeliveryPoint}) {
+export function DeliveryBoundarySettings({branchId, zoneId, authorization, center, label}:
+        {branchId: number; zoneId: number; authorization: string; center?: DeliveryPoint; label: string}) {
     const [published, setPublished] = useState<Boundary>();
     const [vertices, setVertices] = useState<DeliveryPoint[]>([]);
     const [step, setStep] = useState<"overview" | "draw" | "review">("overview");
@@ -60,7 +60,8 @@ export function DeliveryBoundarySettings({branchId, zoneId, authorization, cente
 
     return <section className="mt-6 space-y-4 rounded-2xl border border-stone-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-lg font-bold">Delivery coverage map</h3>
+            <div><h3 className="text-lg font-bold">Delivery coverage map</h3>
+                <p className="text-sm text-stone-600">{label}</p></div>
             {published && <span className="rounded-full bg-stone-100 px-3 py-1 text-sm font-semibold">
                 {published.reviewed ? "Published manual coverage" : "No reviewed coverage"}
             </span>}

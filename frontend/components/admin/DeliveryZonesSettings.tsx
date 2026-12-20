@@ -20,6 +20,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
     const [form, setForm] = useState<ZoneConfiguration>(empty);
     const [zoneId, setZoneId] = useState<number>();
     const [formOpen, setFormOpen] = useState(false);
+    const [mapZone, setMapZone] = useState<DeliveryZone>();
     const [productSearch, setProductSearch] = useState("");
     const [busy, setBusy] = useState(false);
     const [loaded, setLoaded] = useState(false);
@@ -48,6 +49,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
     }, [branchId, authorization, reload]);
 
     function edit(zone?: DeliveryZone) {
+        setMapZone(undefined);
         setZoneId(zone?.id);
         setForm(zone ? {locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt.slice(0, 5),
             closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds} : empty);
@@ -108,7 +110,15 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
                 </div>
                 <p className="mt-1 text-sm text-stone-700">{zone.opensAt.slice(0, 5)}–{zone.closesAt.slice(0, 5)} IST · {zone.productIds.length} products</p>
             </button>
+            {features?.deliveryAddressBoundaries === true && <button type="button" className="mt-1 min-h-11 px-3 text-sm font-semibold text-[#7a1625] underline"
+                disabled={busy} aria-label={`Coverage map for ${zone.locality}`}
+                aria-expanded={mapZone?.id === zone.id} onClick={() => {
+                    setMapZone(zone); setZoneId(zone.id); setFormOpen(false); setError(""); setNotice("");
+                }}>Coverage map</button>}
         </li>)}</ul>}
+        {features?.deliveryAddressBoundaries === true && mapZone && <DeliveryBoundarySettings key={`boundary-${mapZone.id}`}
+            branchId={branchId} zoneId={mapZone.id} label={`${mapZone.locality} · ${mapZone.postalCode}`}
+            authorization={authorization} center={center} />}
         {formOpen && <form onSubmit={save} className="grid gap-4 rounded-xl bg-stone-50 p-4 sm:grid-cols-2">
             <h4 className="text-lg font-bold sm:col-span-2">{selectedZone ? "Edit delivery zone" : "New delivery zone"}</h4>
             <label className="text-sm font-semibold">Locality<input className={field} required minLength={2} maxLength={120}
@@ -149,9 +159,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
                 <button type="button" className={secondary} disabled={busy} onClick={() => {setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
             </div>
         </form>}
-        {features?.deliveryCapacity === true && selectedZone && <DeliveryCapacitySettings key={selectedZone.id}
+        {formOpen && features?.deliveryCapacity === true && selectedZone && <DeliveryCapacitySettings key={selectedZone.id}
             branchId={branchId} zoneId={selectedZone.id} authorization={authorization} />}
-        {features?.deliveryAddressBoundaries === true && selectedZone && <DeliveryBoundarySettings key={`boundary-${selectedZone.id}`}
-            branchId={branchId} zoneId={selectedZone.id} authorization={authorization} center={center} />}
     </section>;
 }
