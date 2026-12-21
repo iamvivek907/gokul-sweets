@@ -85,22 +85,38 @@ public class DeliveryBoundaryService {
                             () ->
                                     new ResponseStatusException(
                                             HttpStatus.NOT_FOUND, "Zone not found."));
+            // The zone lock also serializes creation when there is no boundary row yet.
+            if (input.revision() != null) {
+                var versions =
+                        jdbc.queryForList(
+                                "SELECT updated_at::text FROM delivery_zone_boundaries WHERE"
+                                        + " zone_id=?",
+                                String.class,
+                                zoneId);
+                String current = versions.isEmpty() ? "new" : versions.getFirst();
+                if (!current.equals(input.revision()))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT, "Coverage changed. Reload before publishing.");
+            }
             String json;
             try {
                 json = mapper.writeValueAsString(input.vertices());
             } catch (Exception exception) {
                 throw new IllegalArgumentException("Invalid delivery boundary.", exception);
             }
-            jdbc.update(
-                    """
+            String revision =
+                    jdbc.queryForObject(
+                            """
 INSERT INTO delivery_zone_boundaries (zone_id, vertices, reviewed) VALUES (?, ?::jsonb, ?)
 ON CONFLICT (zone_id) DO UPDATE SET vertices = EXCLUDED.vertices,
-    reviewed = EXCLUDED.reviewed, updated_at = CURRENT_TIMESTAMP
+    reviewed = EXCLUDED.reviewed, updated_at = clock_timestamp()
+RETURNING updated_at::text
 """,
-                    zoneId,
-                    json,
-                    input.reviewed());
-            return input;
+                            String.class,
+                            zoneId,
+                            json,
+                            input.reviewed());
+            return new Boundary(input.vertices(), input.reviewed(), revision);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -129,10 +145,14 @@ ON CONFLICT (zone_id) DO UPDATE SET vertices = EXCLUDED.vertices,
             var rows =
                     jdbc.query(
                             """
-SELECT b.vertices::text, b.reviewed FROM delivery_zone_boundaries b
+SELECT b.vertices::text, b.reviewed, b.updated_at::text FROM delivery_zone_boundaries b
 JOIN delivery_zones z ON z.id = b.zone_id WHERE z.id = ? AND z.branch_id = ?
 """,
-                            (rs, row) -> decode(rs.getString(1), rs.getBoolean(2)),
+                            (rs, row) ->
+                                    new Boundary(
+                                            decode(rs.getString(1), rs.getBoolean(2)).vertices(),
+                                            rs.getBoolean(2),
+                                            rs.getString(3)),
                             zoneId,
                             branchId);
             if (rows.isEmpty())
@@ -412,9 +432,15 @@ SELECT vertices::text FROM delivery_zone_boundaries WHERE zone_id = ? AND review
      * Immutable boundary data contract.
      *
      * @param vertices the vertices
-     * @param reviewed the reviewed
+     * @param reviewed whether this shape can be used for address checks
+     * @param revision the published version, or "new" for a first publication
      */
     public record Boundary(
             @NotNull @Size(min = 3, max = 100) List<@NotNull @Valid Point> vertices,
-            boolean reviewed) {}
+            boolean reviewed,
+            String revision) {
+        public Boundary(List<Point> vertices, boolean reviewed) {
+            this(vertices, reviewed, null);
+        }
+    }
 }

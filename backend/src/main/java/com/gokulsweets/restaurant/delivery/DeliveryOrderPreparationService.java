@@ -2,6 +2,7 @@ package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.service.OrderCalculationService;
 import com.gokulsweets.restaurant.order.service.OrderValidationService;
@@ -50,6 +51,26 @@ public class DeliveryOrderPreparationService {
                         DeliveryOrderPreparationService.class,
                         "prepare(DeliveryCapacityService.QuoteRequest,long)");
         try {
+            return prepare(request, windowId, null);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryOrderPreparationService.class,
+                    "prepare(DeliveryCapacityService.QuoteRequest,long)");
+        }
+    }
+
+    /** Prices a route-checked candidate with the same guardrails used for payment preparation. */
+    @Transactional(readOnly = true)
+    Prepared prepare(
+            DeliveryCapacityService.QuoteRequest request,
+            long windowId,
+            DeliveryCapacityService.Quote verifiedQuote) {
+        long started =
+                MethodTiming.start(
+                        DeliveryOrderPreparationService.class,
+                        "prepare(DeliveryCapacityService.QuoteRequest,long,DeliveryCapacityService.Quote)");
+        try {
             if (!flags.isDeliveryRiderHolds()
                     || !flags.isDeliveryAddressBoundaries()
                     || !capacity.enabled())
@@ -60,8 +81,9 @@ public class DeliveryOrderPreparationService {
                     || windowId <= 0)
                 throw new IllegalArgumentException(
                         "Select a valid delivery date, cart and window.");
+            var quote = verifiedQuote == null ? capacity.quote(request) : verifiedQuote;
             var selected =
-                    capacity.quote(request).provisionalWindows().stream()
+                    quote.provisionalWindows().stream()
                             .filter(window -> window.id() == windowId)
                             .findFirst()
                             .orElseThrow(
@@ -89,18 +111,24 @@ public class DeliveryOrderPreparationService {
             var validated = new ValidatedOrderData(branch, null, null, items);
             boolean collectTax = calculation.collectingTax();
             var price = calculation.calculateDelivery(items, collectTax);
-            var assessment = economics.assess(price);
+            var road = quote.road();
+            if (road != null && price.subtotal().compareTo(road.minimum()) < 0)
+                throw new IllegalArgumentException(
+                        "This delivery area requires a cart subtotal of ₹" + road.minimum() + ".");
+            var assessment =
+                    road == null ? economics.assess(price) : economics.assess(price, road.fee());
             if (!assessment.viable()) throw new IllegalStateException(assessment.alternative());
             return new Prepared(
                     validated,
                     calculation.withPaymentFee(price, branch, assessment.fee(), collectTax),
                     selected,
-                    assessment);
+                    assessment,
+                    road);
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
+                    started,
                     DeliveryOrderPreparationService.class,
-                    "prepare(DeliveryCapacityService.QuoteRequest,long)");
+                    "prepare(DeliveryCapacityService.QuoteRequest,long,DeliveryCapacityService.Quote)");
         }
     }
 
@@ -116,5 +144,14 @@ public class DeliveryOrderPreparationService {
             ValidatedOrderData validated,
             OrderCalculationResult price,
             DeliveryCapacityService.Window window,
-            DeliveryEconomicsService.Assessment economics) {}
+            DeliveryEconomicsService.Assessment economics,
+            ZoneLookupService.Offer road) {
+        public Prepared(
+                ValidatedOrderData validated,
+                OrderCalculationResult price,
+                DeliveryCapacityService.Window window,
+                DeliveryEconomicsService.Assessment economics) {
+            this(validated, price, window, economics, null);
+        }
+    }
 }

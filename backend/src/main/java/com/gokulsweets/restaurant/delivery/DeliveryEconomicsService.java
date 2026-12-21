@@ -107,10 +107,27 @@ public class DeliveryEconomicsService {
      *     configured.}
      */
     public Assessment assess(OrderCalculationResult price) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryEconomicsService.class, "assess(OrderCalculationResult)");
         try {
+            return assess(price, null);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryEconomicsService.class, "assess(OrderCalculationResult)");
+        }
+    }
+
+    /** The published tier can raise the fee floor, subject to the configured checkout fee cap. */
+    public Assessment assess(OrderCalculationResult price, BigDecimal roadFee) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class,
+                        "assess(OrderCalculationResult,BigDecimal)");
+        try {
+            if (!flags.isDeliveryEconomics() && roadFee != null)
+                throw new IllegalStateException(
+                        "Delivery costs are not configured. Choose pickup.");
             if (!flags.isDeliveryEconomics())
                 return new Assessment(
                         "legacy",
@@ -167,7 +184,8 @@ public class DeliveryEconomicsService {
                             .add(journey)
                             .add(remedy);
             BigDecimal needed = costs.add(minimumContribution).subtract(price.subtotal());
-            BigDecimal fee = money(needed.max(feeFloor));
+            BigDecimal fee =
+                    money(needed.max(feeFloor).max(roadFee == null ? BigDecimal.ZERO : roadFee));
             boolean viable = fee.compareTo(feeCap) <= 0;
             if (!viable) fee = BigDecimal.ZERO.setScale(2);
             BigDecimal contribution = money(price.subtotal().add(fee).subtract(costs));
@@ -191,7 +209,7 @@ public class DeliveryEconomicsService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryEconomicsService.class,
-                    "assess(OrderCalculationResult)");
+                    "assess(OrderCalculationResult,BigDecimal)");
         }
     }
 

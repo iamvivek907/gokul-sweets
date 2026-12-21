@@ -1,0 +1,9 @@
+services:
+  - type: pserv
+    name: gokul-valhalla-dev
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    dockerfilePath: ./infra/dev-valhalla/Dockerfile
+    dockerContext: ./infra/dev-valhalla
+    autoDeployTrigger: 'off'

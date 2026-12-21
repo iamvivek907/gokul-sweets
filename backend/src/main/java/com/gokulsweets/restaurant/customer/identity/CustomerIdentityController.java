@@ -653,6 +653,30 @@ public class CustomerIdentityController {
         }
     }
 
+    /** Saves an exact map pin for the signed-in customer's selected address. */
+    @PutMapping("/account/addresses/{addressId}/pin")
+    public ResponseEntity<Void> saveAddressPin(
+            @PathVariable long addressId,
+            @RequestBody CustomerAccountHub.AddressPin input,
+            HttpServletRequest request) {
+        long started =
+                MethodTiming.start(
+                        CustomerIdentityController.class,
+                        "saveAddressPin(long,CustomerAccountHub.AddressPin,HttpServletRequest)");
+        try {
+            var environment = accountEnvironment();
+            requireTrustedMutation(request);
+            accountHub.saveAddressPin(
+                    environment.name(), requiredSubject(request, environment), addressId, input);
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CustomerIdentityController.class,
+                    "saveAddressPin(long,CustomerAccountHub.AddressPin,HttpServletRequest)");
+        }
+    }
+
     /**
      * Deletes address.
      *

@@ -10,7 +10,7 @@ type Request = {
     destination_label: string | null; reference: string | null; mine: boolean; recoverable: boolean | null;
     requested_at: string; resolved_at: string | null;
 };
-type Queue = {trips: Trip[]; requests: Request[]};
+type Queue = {trips: Trip[]; requests: Request[]; hasNext?: boolean};
 const rupees = new Intl.NumberFormat("en-IN", {style: "currency", currency: "INR"});
 const date = new Intl.DateTimeFormat("en-IN", {dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata"});
 const button = "min-h-11 rounded-lg border border-stone-300 px-3 py-2 font-semibold disabled:opacity-50";
@@ -21,6 +21,8 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
     const [hidden, setHidden] = useState(false);
     const [message, setMessage] = useState("");
     const [version, setVersion] = useState(0);
+    const [page, setPage] = useState(0);
+    const [loadedPage, setLoadedPage] = useState<number>();
     const [busy, setBusy] = useState(false);
     const [selected, setSelected] = useState<Request>();
     const [destination, setDestination] = useState("");
@@ -41,40 +43,73 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
         setRecoveryNote("");
     }, []);
 
+    useEffect(() => {
+        const request = new AbortController();
+        async function loadPage() {
+            try {
+                const response = await adminFetch(`${path}?page=${page}`, authorization, {signal: request.signal});
+                if (request.signal.aborted) return;
+                if (response.status === 404) {
+                    close();
+                    setHidden(true);
+                    return;
+                }
+                if (!response.ok) throw new Error();
+                const data = await response.json() as Queue;
+                if (request.signal.aborted) return;
+                setQueue(data);
+                setLoadedPage(page);
+                setHidden(false);
+            } catch {
+                if (!request.signal.aborted) setMessage("Could not load rider payouts. Refresh to retry.");
+            }
+        }
+        void loadPage();
+        return () => request.abort();
+    }, [path, authorization, version, page, close]);
+
     const selectedId = selected?.id;
     useEffect(() => {
+        if (!selectedId) return;
+        const id = selectedId;
         const controller = new AbortController();
         let loading = false;
+        function invalidateAttempt() {
+            attempts.current.delete(id);
+            setLocalAttempts([...attempts.current.keys()]);
+            close();
+            setVersion(value => value + 1);
+            setMessage("This payout changed. Review its current status before moving any money.");
+        }
         async function refresh() {
             if (loading || document.visibilityState !== "visible") return;
             loading = true;
             try {
                 const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]);
-                const response = await adminFetch(path, authorization, {signal});
+                const response = await adminFetch(`${path}/${id}`, authorization, {signal});
+                if (controller.signal.aborted) return;
                 if (response.status === 404) {
-                    if (!controller.signal.aborted) {close(); setHidden(true);}
+                    invalidateAttempt();
                     return;
                 }
                 if (!response.ok) throw new Error();
-                const data = await response.json() as Queue;
+                const current = await response.json() as Request;
                 if (controller.signal.aborted) return;
-                setQueue(data);
-                setHidden(false);
-                if (!selectedId) return;
-                const current = data.requests.find(row => row.id === selectedId);
-                const attempt = attempts.current.get(selectedId);
-                if (current?.state !== "PROCESSING"
+                const attempt = attempts.current.get(id);
+                if (current.state !== "PROCESSING"
                     || (reconciling ? !current.recoverable : !current.mine || !attempt)) {
-                    attempts.current.delete(selectedId);
-                    setLocalAttempts([...attempts.current.keys()]);
-                    close();
-                    setMessage("This payout changed. Review its current status before moving any money.");
+                    invalidateAttempt();
                     return;
                 }
                 if (!reconciling && attempt) {
-                    const details = await adminFetch(`${path}/${selectedId}/destination`, authorization, {
+                    const details = await adminFetch(`${path}/${id}/destination`, authorization, {
                         signal, headers: {"X-Payout-Attempt": attempt},
                     });
+                    if (controller.signal.aborted) return;
+                    if (details.status === 404) {
+                        invalidateAttempt();
+                        return;
+                    }
                     if (!details.ok) throw new Error();
                     const body = await details.json() as {details: string};
                     if (controller.signal.aborted) return;
@@ -82,12 +117,9 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
                 }
                 setVerified(true);
             } catch {
-                if (controller.signal.aborted) return;
-                if (selectedId) {
+                if (!controller.signal.aborted) {
                     close();
                     setMessage("Could not verify the active payout. Reopen it and check the existing payment before moving any money.");
-                } else {
-                    setMessage("Could not load rider payouts. Refresh to retry.");
                 }
             } finally {
                 loading = false;
@@ -95,13 +127,13 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
         }
         function onVisibility() {
             if (document.visibilityState === "visible") void refresh();
-            else if (selectedId) {
+            else {
                 controller.abort();
                 close();
             }
         }
         void refresh();
-        const timer = selectedId ? window.setInterval(() => void refresh(), 4000) : undefined;
+        const timer = window.setInterval(() => void refresh(), 4000);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
             controller.abort();
@@ -212,9 +244,10 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
         </section>}
         {queue && <>
             <h3 className="font-semibold">Payout requests</h3>
-            {!queue.requests.length && <p>No payout requests yet.</p>}
+            {loadedPage !== page && <p role="status">Loading payouts…</p>}
+            {loadedPage === page && !queue.requests.length && <p>No payout requests on this page.</p>}
             <ul className="space-y-2">
-                {queue.requests.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+                {loadedPage === page && queue.requests.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
                     <div>
                         <p className="font-semibold">{row.display_name} · {rupees.format(row.amount)}</p>
                         <p>{row.method === "CASH" ? "Cash" : row.destination_label} · {row.state.toLowerCase()}</p>
@@ -230,6 +263,13 @@ export default function RiderPayoutPanel({branchId, authorization, canReconcile}
                     </div>}
                 </li>)}
             </ul>
+            {(page > 0 || queue.hasNext) && <nav className="flex flex-wrap items-center gap-3" aria-label="Payout pages">
+                <button className={button} disabled={busy || page === 0}
+                    onClick={() => setPage(current => current - 1)}>Previous page</button>
+                <span>Page {page + 1}</span>
+                <button className={button} disabled={busy || loadedPage !== page || !queue.hasNext}
+                    onClick={() => setPage(current => current + 1)}>Next page</button>
+            </nav>}
             <details>
                 <summary className="min-h-11 cursor-pointer font-semibold">Confirm trip earnings ({queue.trips.length})</summary>
                 <ul className="space-y-2">

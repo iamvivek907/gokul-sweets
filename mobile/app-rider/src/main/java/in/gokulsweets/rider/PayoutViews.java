@@ -68,8 +68,8 @@ final class PayoutViews {
         settingsNotice = WorkspaceStyle.text(activity, "", 14, WorkspaceStyle.MUTED, false);
         settingsNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         WorkspaceStyle.add(profile, settingsNotice, 4);
-        button(profile, "Add UPI ID", () -> edit("UPI"), false);
-        button(profile, "Add bank account", () -> edit("BANK"), false);
+        WorkspaceStyle.setting(button(profile, "Add UPI ID", () -> edit("UPI"), false), WorkspaceStyle.RIDER);
+        WorkspaceStyle.setting(button(profile, "Add bank account", () -> edit("BANK"), false), WorkspaceStyle.RIDER);
         render();
     }
 
@@ -260,8 +260,10 @@ final class PayoutViews {
                         InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         var cash = new android.widget.CheckBox(activity);
         cash.setText("Collect cash from branch");
-        cash.setChecked(saved.optString("method").isEmpty());
-        cash.setEnabled(!saved.optString("method").isEmpty());
+        boolean canPayOnline =
+                dashboard.optBoolean("onlineConfigured") && !saved.optString("method").isEmpty();
+        cash.setChecked(!canPayOnline);
+        cash.setEnabled(canPayOnline);
         form.addView(cash);
         dialog =
                 new AlertDialog.Builder(activity)
@@ -425,11 +427,12 @@ final class PayoutViews {
                 8);
     }
 
-    private void button(LinearLayout parent, String text, Runnable action, boolean primary) {
+    private Button button(LinearLayout parent, String text, Runnable action, boolean primary) {
         var button = new Button(activity);
         button.setText(text);
         WorkspaceStyle.button(button, WorkspaceStyle.RIDER, primary);
         button.setOnClickListener(view -> action.run());
         WorkspaceStyle.add(parent, button, 6);
+        return button;
     }
 }

@@ -25,6 +25,48 @@ class CustomerAccountHubIntegrationTest {
     @Autowired com.gokulsweets.restaurant.order.service.OrderQueryService orderQueries;
 
     @Test
+    void savedPinFollowsOnlyTheVerifiedAddressAndClearsWhenItMoves() {
+        UUID owner = UUID.randomUUID();
+        jdbc.update(
+                "INSERT INTO verified_customer_subjects(id,environment,verified_phone) VALUES"
+                        + " (?,'DEV','+919811110048')",
+                owner);
+        var address =
+                hub.addAddress(
+                        "DEV",
+                        owner,
+                        new CustomerAccountHub.AddressInput(
+                                "Home", "Market Road", "Tamkuhi", "274407"));
+        var selection =
+                new CustomerAccountHub.AddressPin("Market Road", "Tamkuhi", "274407", 26.85, 80.94);
+        assertThatThrownBy(
+                        () -> hub.saveAddressPin("DEV", UUID.randomUUID(), address.id(), selection))
+                .isInstanceOf(ResponseStatusException.class);
+        hub.saveAddressPin("DEV", owner, address.id(), selection);
+        assertThat(hub.addresses("DEV", owner).getFirst().latitude()).isEqualTo(26.85);
+        assertThat(
+                        hub.updateAddress(
+                                        "DEV",
+                                        owner,
+                                        address.id(),
+                                        new CustomerAccountHub.AddressInput(
+                                                "Work", "Market Road", "Tamkuhi", "274407"))
+                                .longitude())
+                .isEqualTo(80.94);
+        assertThat(
+                        hub.updateAddress(
+                                        "DEV",
+                                        owner,
+                                        address.id(),
+                                        new CustomerAccountHub.AddressInput(
+                                                "Work", "Another Road", "Tamkuhi", "274407"))
+                                .latitude())
+                .isNull();
+        assertThatThrownBy(() -> hub.saveAddressPin("DEV", owner, address.id(), selection))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
     void thousandOrderHistoryKeepsPageSixAndFiltersBeforePaging() {
         var subject = UUID.randomUUID();
         var branch =

@@ -46,6 +46,12 @@ public class DeliveryOrderCreationService {
 
     private final DeliveryOrderPreparationService preparation;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gokulsweets.restaurant.delivery.topology.RoadTopologySettings roadTopology;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryCapacityService capacity;
+
     private final DeliveryAcceptedQuoteService acceptedQuotes;
 
     private final DeliveryRiderHoldService riders;
@@ -113,16 +119,42 @@ public class DeliveryOrderCreationService {
                 throw new ResponseStatusException(
                         HttpStatus.GONE,
                         "This delivery attempt expired. Review the current price again.");
-            var prepared = preparation.prepare(request.quote(), request.windowId());
-            acceptedQuotes.accept(
-                    request, prepared.price(), prepared.economics(), prepared.window());
+            // Serialize a new reservation with topology publication and operational tier changes.
+            // Existing idempotent orders return before obtaining this lock.
+            boolean checkTopology = roadTopology != null && roadTopology.ready();
+            var road = checkTopology ? capacity.checkRoad(request.quote()) : null;
+            if (checkTopology) jdbc.query("SELECT pg_advisory_xact_lock_shared(4872048)", rs -> {});
+            var prepared =
+                    checkTopology
+                            ? preparation.prepare(
+                                    request.quote(),
+                                    request.windowId(),
+                                    capacity.reservationQuote(request.quote(), road))
+                            : preparation.prepare(request.quote(), request.windowId());
+            if (prepared.road() == null) {
+                acceptedQuotes.accept(
+                        request, prepared.price(), prepared.economics(), prepared.window());
+            } else {
+                acceptedQuotes.accept(
+                        request,
+                        prepared.price(),
+                        prepared.economics(),
+                        prepared.window(),
+                        prepared.road());
+            }
             String holdKey = "delivery-" + digest(idempotencyKey);
             // Preserve the selected promise. A new payment cannot start after its window opens,
             // and the checkout deadline always fits within the rider hold's 15-minute lifetime.
             LocalDateTime expiresAt = LocalDateTime.now(inventoryClock).plusMinutes(14);
             var startsAt = prepared.window().serviceDate().atTime(prepared.window().startsAt());
             if (startsAt.isBefore(expiresAt)) expiresAt = startsAt;
-            if (!riders.hold(holdKey, fingerprint, request.quote(), request.windowId()))
+            boolean held =
+                    checkTopology
+                            ? riders.hold(
+                                    holdKey, fingerprint, request.quote(), request.windowId(), road)
+                            : riders.hold(
+                                    holdKey, fingerprint, request.quote(), request.windowId());
+            if (!held)
                 throw new IllegalStateException(
                         "The selected delivery window is no longer available.");
             var order = new Order();

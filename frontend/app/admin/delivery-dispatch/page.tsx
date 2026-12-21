@@ -3,8 +3,6 @@ import DeliveryOperationsPanel from "@/components/admin/DeliveryOperationsPanel"
 import DeliveryEconomicsPanel from "@/components/admin/DeliveryEconomicsPanel";
 import RiderPayoutPanel from "@/components/admin/RiderPayoutPanel";
 import DeliveryTripBoard from "@/components/admin/DeliveryTripBoard";
-import RiderDeviceRoster from "@/components/admin/RiderDeviceRoster";
-import {DeliveryZonesSettings} from "@/components/admin/DeliveryZonesSettings";
 import {T} from "@/lib/language";
 
 
@@ -76,16 +74,8 @@ export default function DeliveryDispatchPage() {
         {branchError && <p role="alert">{branchError} <button type="button" className="underline" onClick={retryBranches}>Retry</button></p>}
         <button type="button" className="rounded border px-3 py-2" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button>
         {message && <p role="status">{message}</p>}
-        {activeBranch && authorization && <>
-            {hasPermission("BRANCH_MANAGE") && <section id="delivery-setup" className="scroll-mt-6 rounded-2xl border border-stone-200 bg-stone-50 p-4 sm:p-5">
-                <h2 className="text-xl font-bold">Branch delivery setup</h2>
-                <p className="mt-1 text-sm text-stone-700">Set delivery coverage and open a window before assigning riders.</p>
-                <DeliveryZonesSettings key={`zones:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} />
-            </section>}
-            <RiderDeviceRoster key={`riders:${profile?.staffId}:${activeBranch}`} path={path} branchId={activeBranch}
-                authorization={authorization} canManage={hasPermission("BRANCH_MANAGE")}
-                onRiderAdded={() => {void refresh().catch(() => setMessage("Rider added. Refresh the dispatch board to update assignment choices."));}} />
-        </>}
+        {activeBranch && authorization && <Link href="/admin/delivery-dispatch/setup"
+            className="inline-flex min-h-11 items-center rounded-lg border px-4 font-semibold">Set up riders and delivery zones</Link>}
         {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
         {activeBranch && authorization && hasPermission("PAYROLL_MANAGE") && <RiderPayoutPanel

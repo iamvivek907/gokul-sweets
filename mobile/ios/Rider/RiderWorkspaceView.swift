@@ -133,12 +133,13 @@ struct RiderWorkspaceView: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.large)
                                 .disabled(busy)
+                            if !status.isEmpty { Text(status).foregroundStyle(.primary) }
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
                     } else if tab == "Today" {
                         Button("Refresh trips") { Task { await refresh() } }.disabled(busy)
                     }
-                    Text(status).foregroundStyle(.secondary)
+                    if !DeviceAccess.read().isEmpty { Text(status).foregroundStyle(.secondary) }
                     if tab == "Today" && !DeviceAccess.read().isEmpty && (tripUpdatePending || !tripRecovery.isEmpty) {
                         Section("Trip update") {
                             Text(tripUpdatePending ? "Trip update unconfirmed. Check the current trip before trying again." : tripRecovery)
@@ -267,10 +268,8 @@ struct RiderWorkspaceView: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if !token.isEmpty {
-                        Picker("Workspace", selection: $tab) {
-                            ForEach(["Today", "Earnings", "Profile"], id: \.self) { Text($0).tag($0) }
-                        }
-                        .pickerStyle(.segmented).padding().background(.regularMaterial)
+                        WorkspaceTabBar(titles: ["Today", "Earnings", "Profile"], icons: ["house", "wallet.bifold", "person.crop.circle"],
+                                        selection: $tab, accent: accent)
                         .onChange(of: tab) { _ in Task { await loadEarnings() } }
                     }
                 }
@@ -358,8 +357,8 @@ struct RiderWorkspaceView: View {
         } catch {
             busy = false
             guard !Task.isCancelled, phase == .active, revision == currentRevision else { return }
-            if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
-                status = "Check the username and device password, or ask your supervisor for a new approval."
+            if let failure = error as? DeviceAPI.Failure, [400, 401, 403].contains(failure.status) {
+                status = "The username or device password is incorrect. Check the details from your supervisor."
             } else {
                 status = "Could not sign in. Check your connection and try again."
             }

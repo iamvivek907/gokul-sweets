@@ -82,12 +82,17 @@ public final class WorkspaceStyle {
     public static void button(Button button, int accent, boolean primary) {
         var context = button.getContext();
         var states = new StateListDrawable();
+        int container = primary ? accent : (accent & 0x00ffffff) | 0x0d000000;
+        int outline = primary ? 0 : (accent & 0x00ffffff) | 0x40000000;
         states.addState(
-                new int[] {-android.R.attr.state_enabled}, shape(context, 0xffe4dee2, 12, 0));
+                new int[] {-android.R.attr.state_enabled}, shape(context, 0xffe8e2df, 15, 0));
         states.addState(
-                new int[] {},
-                shape(context, primary ? accent : Color.WHITE, 12, primary ? 0 : accent));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x244d3e4b), states, null));
+                new int[] {android.R.attr.state_focused}, shape(context, container, 15,
+                        primary ? 0xfff8ce89 : accent));
+        states.addState(new int[] {}, shape(context, container, 15, outline));
+        int ripple = primary ? 0x3fffffff : (accent & 0x00ffffff) | 0x26000000;
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(ripple), states, shape(context, Color.WHITE, 15, 0)));
         button.setTextColor(
                 new ColorStateList(
                         new int[][] {new int[] {-android.R.attr.state_enabled}, new int[] {}},
@@ -100,19 +105,67 @@ public final class WorkspaceStyle {
         int inset = dp(context, 12);
         button.setPadding(inset, inset, inset, inset);
         button.setStateListAnimator(null);
+        button.setElevation(primary ? dp(context, 2) : 0);
     }
 
-    /** Applies a compact icon and label while keeping a full-width bottom navigation target. */
+    /** Treats secondary settings as list rows so the main workspace actions remain prominent. */
+    public static void setting(Button button, int accent) {
+        var context = button.getContext();
+        int tint = accent & 0x00ffffff;
+        var fill = new StateListDrawable();
+        fill.addState(new int[] {android.R.attr.state_focused}, shape(context, tint | 0x12000000, 12, accent));
+        fill.addState(new int[] {}, shape(context, tint | 0x0c000000, 12, 0));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(tint | 0x26000000), fill,
+                shape(context, Color.WHITE, 12, 0)));
+        button.setElevation(0);
+        button.setAllCaps(false);
+        button.setStateListAnimator(null);
+        button.setMinHeight(dp(context, 48));
+        button.setMinimumHeight(dp(context, 48));
+        button.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTextColor(accent);
+        button.setTextSize(15);
+    }
+
+    /** Creates a continuous navigation surface with room around the system insets. */
+    public static void navigation(LinearLayout bar) {
+        var context = bar.getContext();
+        bar.setBackgroundColor(Color.WHITE);
+        bar.setElevation(dp(context, 6));
+        bar.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 8));
+    }
+
+    /** Keeps the selection on the icon so tab targets form one visual bar. */
     public static void tab(Button button, int accent, int icon, boolean selected) {
-        button(button, accent, selected);
-        var drawable = button.getContext().getDrawable(icon);
-        if (drawable != null) {
-            drawable = drawable.mutate();
-            drawable.setTint(selected ? Color.WHITE : accent);
-            button.setCompoundDrawablesWithIntrinsicBounds(null, drawable, null, null);
-        }
-        button.setCompoundDrawablePadding(dp(button.getContext(), 3));
+        var context = button.getContext();
+        var ripple = new RippleDrawable(ColorStateList.valueOf(0x22413238), null,
+                shape(context, Color.WHITE, 16, 0));
+        button.setBackground(ripple);
+        button.setMinHeight(dp(context, 56));
+        button.setMinimumHeight(dp(context, 56));
+        button.setPadding(dp(context, 4), dp(context, 5), dp(context, 4), dp(context, 5));
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setStateListAnimator(null);
         button.setTextSize(13);
+        button.setTextColor(selected ? accent : MUTED);
+        button.setTypeface(Typeface.create(selected ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        var glyph = context.getDrawable(icon);
+        if (glyph != null) {
+            glyph = glyph.mutate();
+            glyph.setTint(selected ? accent : MUTED);
+            int size = dp(context, 23);
+            glyph.setBounds(0, 0, size, size);
+            int tint = (accent & 0x00ffffff) | 0x18000000;
+            var indicator = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[] {shape(context, selected ? tint : Color.TRANSPARENT, 14, 0), glyph});
+            indicator.setLayerSize(1, size, size);
+            indicator.setLayerGravity(1, Gravity.CENTER);
+            indicator.setBounds(0, 0, dp(context, 48), dp(context, 28));
+            button.setCompoundDrawables(null, indicator, null, null);
+        }
+        button.setCompoundDrawablePadding(dp(context, 2));
     }
 
     private static GradientDrawable shape(Context context, int color, int radius, int stroke) {

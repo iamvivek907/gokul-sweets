@@ -45,6 +45,41 @@ To test online details in DEV, configure a stable, high-entropy `GOKUL_RIDER_PAY
 
 ### Branch delivery setup and payout reconciliation
 
-Open **Delivery dispatch → Branch delivery setup** to create a zone, choose eligible products, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
+Open **Delivery dispatch → Set up riders and delivery zones → Zones and windows** to create a zone, choose eligible products, draw and review its boundary on the map, and add an open delivery window. In **Rider onboarding**, create the rider, approve their phone, and assign the window. The rider can then sign in and allow precise location before going online.
 
 Begin a payout in one Admin tab. If the tab or approver is unavailable, a branch supervisor with payroll access can reconcile after ten minutes. Check the original bank, UPI, or cash records and record the payment reference or reason and verification note. The reconciliation screen does not authorize a new transfer. Confirm positive rescue compensation at the amount already recorded during the custody transfer.
+
+### DEV phone alert setup
+
+Android uses the Firebase client configuration in each signed APK and a server-side
+FCM sender shared by Staff and Rider. On the DEV Render backend, verify
+`GOKUL_FEATURES_STAFF_ORDER_ALERTS=true` and that
+`GOKUL_STAFF_NATIVE_PUSH_FCM_ACCOUNT_BASE64` contains the existing DEV Firebase
+service-account JSON in base64. The sender needs FCM send access to the Firebase
+project used by the APKs, with the Firebase Cloud Messaging API enabled. Use Render's
+secret entry and never include the value in a ticket or test log. A server-only
+configuration change needs a DEV backend redeploy. Rebuild the APKs if their client
+configuration changes.
+
+On Staff, allow notifications and sound, open Profile, enable alerts, check alert
+health, and send a test. A queued test is not a receipt. Confirm it arrives with the
+screen locked. On Rider, enable alerts in Profile and confirm an actual DEV offer
+triggers a locked-screen alert. iOS uses separate DEV APNs configuration and needs
+a signed build on an enrolled iPhone to verify delivery.
+
+### Manual coverage and GET-48 rollout
+
+Open **Delivery dispatch → Set up riders and delivery zones → Zones and windows**,
+choose **Coverage map** on the saved zone, then select **Open coverage map**. Tap or drag the numbered
+points, review the draft against the published outline, then publish. Draft
+drawing does not change live coverage. A concurrent publication forces a reload.
+The map uses OpenStreetMap tiles and needs no Google key.
+
+This is the manual editor for the existing coverage engine. Before applying a
+PostGIS schema migration for GET-48, verify PostGIS is available on the DEV
+database and installable by the migration role, use a matching PostGIS service in
+CI and in both deployment smoke profiles, and rehearse restoring the spatial
+schema to a disposable database. Use measured two-wheeler routes for Tamkuhi Road
+and Tamkuhi Raj before starting shadow comparison. Verified rings, shared
+corridors, route-ranked checkout and branch switchback remain separate rollout
+work. Existing reviewed coverage and reservation rules still apply.

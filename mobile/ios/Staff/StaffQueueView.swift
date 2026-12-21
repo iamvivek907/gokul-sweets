@@ -73,6 +73,7 @@ struct StaffQueueView: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.large)
                                 .disabled(request != nil)
+                            if !status.isEmpty { Text(status).foregroundStyle(.primary) }
                             Link("App installation & updates", destination: EnvironmentProbe.catalogue)
                         }
                     } else if tab == "Orders" {
@@ -105,9 +106,9 @@ struct StaffQueueView: View {
                         }
                         Button("Refresh queue") { openQueuePage(0, search: activeSearch) }.disabled(request != nil)
                     }
-                    Text(status)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("staff.queue.status")
+                    if !DeviceAccess.read().isEmpty {
+                        Text(status).foregroundStyle(.secondary).accessibilityIdentifier("staff.queue.status")
+                    }
                     if tab == "Orders", let queue, !queue.orders.isEmpty {
                         Section("Branch \(queue.branchId)") {
                             ForEach(queue.orders) { order in
@@ -192,9 +193,8 @@ struct StaffQueueView: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if !credential.isEmpty {
-                        Picker("Workspace", selection: $tab) {
-                            ForEach(["Orders", "Pickups", "Profile"], id: \.self) { Text($0).tag($0) }
-                        }.pickerStyle(.segmented).padding().background(.regularMaterial)
+                        WorkspaceTabBar(titles: ["Orders", "Pickups", "Profile"], icons: ["square.grid.2x2", "shippingbox", "person.crop.circle"],
+                                        selection: $tab, accent: accent)
                     }
                 }
                 .navigationTitle("Gokul Staff")
@@ -343,8 +343,8 @@ struct StaffQueueView: View {
                 loadQueue()
             } catch {
                 guard !Task.isCancelled, scenePhase == .active else { return }
-                if let failure = error as? DeviceAPI.Failure, failure.status == 401 {
-                    status = "Check the username and device password, or ask your supervisor for a new approval."
+                if let failure = error as? DeviceAPI.Failure, [400, 401, 403].contains(failure.status) {
+                    status = "The username or device password is incorrect. Check the details from your supervisor."
                 } else {
                     status = "Could not sign in. Check your connection and try again."
                 }
@@ -528,12 +528,23 @@ struct StaffQueueView: View {
                 let data = try await DeviceAPI.request("staff/push", token: token)
                 struct Health: Decodable { let registered: Bool; let configured: Bool; let testState: String? }
                 let health = try JSONDecoder().decode(Health.self, from: data)
-                result = health.registered && health.configured
-                    ? "Alert health: \(health.testState?.capitalized ?? "ready for a test")"
-                    : "Alert setup required. Check permissions and provider configuration."
+                if !health.registered {
+                    result = "This phone is not registered. Select Enable staff alerts."
+                } else if !health.configured {
+                    result = "Alerts are registered on this phone. Ask your supervisor to finish server setup."
+                } else {
+                    result = "Alert health: \(health.testState?.capitalized ?? "ready for a test")"
+                }
+            }
+        } catch let error as DeviceAPI.Failure {
+            switch error.status {
+            case 409: result = "Test unavailable. Check alert status to see what needs setup."
+            case 429: result = "A test was just sent. Wait 30 seconds before trying again."
+            case 401, 403: result = "Device access expired. Sign in again to use alerts."
+            default: result = "Alert service is temporarily unavailable. Try again shortly."
             }
         } catch {
-            result = "Could not check alerts. Verify registration and try again."
+            result = "Could not reach the alert service. Check the connection and retry."
         }
         if token == DeviceAccess.read() { alertStatus = result }
     }

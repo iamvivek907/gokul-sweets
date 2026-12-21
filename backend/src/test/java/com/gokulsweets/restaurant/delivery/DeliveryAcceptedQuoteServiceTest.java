@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
 import com.gokulsweets.restaurant.order.service.model.CalculatedOrderItem;
 import com.gokulsweets.restaurant.order.service.model.OrderCalculationResult;
@@ -20,6 +21,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.UUID;
 
 class DeliveryAcceptedQuoteServiceTest {
     private final EnhancementProperties flags = new EnhancementProperties();
@@ -156,6 +158,46 @@ class DeliveryAcceptedQuoteServiceTest {
                 later, "signingKey", "delivery-quote-test-signing-key-at-least-32-characters");
         assertThatThrownBy(() -> later.accept(accepted, price, legacy(), window))
                 .isInstanceOf(IllegalStateException.class);
+        var road =
+                new ZoneLookupService.Offer(
+                        1,
+                        "Branch",
+                        UUID.randomUUID(),
+                        2,
+                        BigDecimal.TEN,
+                        BigDecimal.ZERO,
+                        15,
+                        650,
+                        10,
+                        true);
+        when(preparation.prepare(quote, 2L))
+                .thenReturn(
+                        new DeliveryOrderPreparationService.Prepared(
+                                null, price, window, legacy(), road));
+        var routed =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote,
+                        2L,
+                        "Customer",
+                        "9999999999",
+                        "12 Main Road",
+                        service.preview(draft).token());
+        service.accept(routed, price, legacy(), window, road);
+        var replacement =
+                new ZoneLookupService.Offer(
+                        1,
+                        "Branch",
+                        UUID.randomUUID(),
+                        2,
+                        BigDecimal.TEN,
+                        BigDecimal.ZERO,
+                        15,
+                        650,
+                        10,
+                        true);
+        assertThatThrownBy(() -> service.accept(routed, price, legacy(), window, replacement))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("changed");
     }
 
     private static DeliveryEconomicsService.Assessment legacy() {

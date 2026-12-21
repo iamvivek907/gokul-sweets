@@ -30,7 +30,26 @@ public class CustomerAccountHub {
      * @param postalCode the postal code
      */
     public record Address(
-            long id, String label, String addressLine, String locality, String postalCode) {}
+            long id,
+            String label,
+            String addressLine,
+            String locality,
+            String postalCode,
+            Double latitude,
+            Double longitude) {
+        public Address(
+                long id, String label, String addressLine, String locality, String postalCode) {
+            this(id, label, addressLine, locality, postalCode, null, null);
+        }
+    }
+
+    /** A pin is saved against the exact address text the customer selected. */
+    public record AddressPin(
+            String addressLine,
+            String locality,
+            String postalCode,
+            Double latitude,
+            Double longitude) {}
 
     /**
      * Immutable preferences data contract.
@@ -146,7 +165,7 @@ WHERE environment = ? AND subject_id = ?
         try {
             return jdbc.query(
                     """
-SELECT id, label, address_line, locality, postal_code FROM verified_customer_addresses
+SELECT id, label, address_line, locality, postal_code, latitude, longitude FROM verified_customer_addresses
 WHERE environment = ? AND subject_id = ? ORDER BY id DESC
 """,
                     (rs, row) ->
@@ -155,7 +174,9 @@ WHERE environment = ? AND subject_id = ? ORDER BY id DESC
                                     rs.getString(2),
                                     rs.getString(3),
                                     rs.getString(4),
-                                    rs.getString(5)),
+                                    rs.getString(5),
+                                    rs.getObject(6, Double.class),
+                                    rs.getObject(7, Double.class)),
                     environment,
                     subject);
         } finally {
@@ -291,19 +312,21 @@ DELETE FROM verified_customer_favourites WHERE environment = ? AND subject_id = 
             var existing =
                     jdbc.query(
                             """
-                            SELECT id, label, address_line, locality, postal_code
-                            FROM verified_customer_addresses
-                            WHERE environment = ? AND subject_id = ? AND label = ?
-                              AND address_line = ? AND locality = ? AND postal_code = ?
-                            ORDER BY id DESC LIMIT 1
-                            """,
+SELECT id, label, address_line, locality, postal_code, latitude, longitude
+FROM verified_customer_addresses
+WHERE environment = ? AND subject_id = ? AND label = ?
+  AND address_line = ? AND locality = ? AND postal_code = ?
+ORDER BY id DESC LIMIT 1
+""",
                             (rs, row) ->
                                     new Address(
                                             rs.getLong(1),
                                             rs.getString(2),
                                             rs.getString(3),
                                             rs.getString(4),
-                                            rs.getString(5)),
+                                            rs.getString(5),
+                                            rs.getObject(6, Double.class),
+                                            rs.getObject(7, Double.class)),
                             environment,
                             subject,
                             input.label().trim(),
@@ -324,7 +347,7 @@ SELECT COUNT(*) >= 5 FROM verified_customer_addresses WHERE environment = ? AND 
             return jdbc.queryForObject(
                     """
 INSERT INTO verified_customer_addresses(environment, subject_id, label, address_line, locality, postal_code)
-VALUES (?, ?, ?, ?, ?, ?) RETURNING id, label, address_line, locality, postal_code
+VALUES (?, ?, ?, ?, ?, ?) RETURNING id, label, address_line, locality, postal_code, latitude, longitude
 """,
                     (rs, row) ->
                             new Address(
@@ -332,7 +355,9 @@ VALUES (?, ?, ?, ?, ?, ?) RETURNING id, label, address_line, locality, postal_co
                                     rs.getString(2),
                                     rs.getString(3),
                                     rs.getString(4),
-                                    rs.getString(5)),
+                                    rs.getString(5),
+                                    rs.getObject(6, Double.class),
+                                    rs.getObject(7, Double.class)),
                     environment,
                     subject,
                     input.label().trim(),
@@ -368,18 +393,28 @@ VALUES (?, ?, ?, ?, ?, ?) RETURNING id, label, address_line, locality, postal_co
             var updated =
                     jdbc.query(
                             """
-                            UPDATE verified_customer_addresses
-                            SET label = ?, address_line = ?, locality = ?, postal_code = ?
-                            WHERE id = ? AND environment = ? AND subject_id = ?
-                            RETURNING id, label, address_line, locality, postal_code
-                            """,
+UPDATE verified_customer_addresses
+SET latitude = CASE WHEN address_line = ? AND locality = ? AND postal_code = ? THEN latitude END,
+    longitude = CASE WHEN address_line = ? AND locality = ? AND postal_code = ? THEN longitude END,
+    label = ?, address_line = ?, locality = ?, postal_code = ?
+WHERE id = ? AND environment = ? AND subject_id = ?
+RETURNING id, label, address_line, locality, postal_code, latitude, longitude
+""",
                             (rs, row) ->
                                     new Address(
                                             rs.getLong(1),
                                             rs.getString(2),
                                             rs.getString(3),
                                             rs.getString(4),
-                                            rs.getString(5)),
+                                            rs.getString(5),
+                                            rs.getObject(6, Double.class),
+                                            rs.getObject(7, Double.class)),
+                            input.addressLine().trim(),
+                            input.locality().trim(),
+                            input.postalCode(),
+                            input.addressLine().trim(),
+                            input.locality().trim(),
+                            input.postalCode(),
                             input.label().trim(),
                             input.addressLine().trim(),
                             input.locality().trim(),
@@ -394,6 +429,50 @@ VALUES (?, ?, ?, ?, ?, ?) RETURNING id, label, address_line, locality, postal_co
                     __gokulMethodStartedNanos,
                     CustomerAccountHub.class,
                     "updateAddress(String,UUID,long,AddressInput)");
+        }
+    }
+
+    /**
+     * Stops a lost or delayed location-picker request from attaching a pin to an address edited in
+     * another tab. The database row must still belong to the verified account and match the street,
+     * locality and PIN that were displayed when the point was selected.
+     */
+    @Transactional
+    public void saveAddressPin(String environment, UUID subject, long addressId, AddressPin input) {
+        long started =
+                MethodTiming.start(
+                        CustomerAccountHub.class, "saveAddressPin(String,UUID,long,AddressPin)");
+        try {
+            if (input.latitude() == null
+                    || input.longitude() == null
+                    || !Double.isFinite(input.latitude())
+                    || !Double.isFinite(input.longitude())
+                    || Math.abs(input.latitude()) > 90
+                    || Math.abs(input.longitude()) > 180)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a valid map pin.");
+            int updated =
+                    jdbc.update(
+                            """
+UPDATE verified_customer_addresses SET latitude=?, longitude=?
+WHERE id=? AND environment=? AND subject_id=? AND address_line=? AND locality=? AND postal_code=?
+""",
+                            input.latitude(),
+                            input.longitude(),
+                            addressId,
+                            environment,
+                            subject,
+                            input.addressLine(),
+                            input.locality(),
+                            input.postalCode());
+            if (updated != 1)
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Reload your saved address.");
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    CustomerAccountHub.class,
+                    "saveAddressPin(String,UUID,long,AddressPin)");
         }
     }
 

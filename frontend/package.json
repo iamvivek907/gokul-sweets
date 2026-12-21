@@ -11,6 +11,7 @@
     "predev": "node ../print-agent/package.cjs"
   },
   "dependencies": {
+    "leaflet": "1.9.4",
     "next": "16.4.5",
     "pdfkit": "0.20.2",
     "react": "19.2.8",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
+    "@types/leaflet": "1.9.21",
     "@types/node": "^20",
     "@types/pdfkit": "0.17.3",
     "@types/react": "^19",

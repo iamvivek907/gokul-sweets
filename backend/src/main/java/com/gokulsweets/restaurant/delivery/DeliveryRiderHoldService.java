@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
 import lombok.RequiredArgsConstructor;
@@ -64,6 +65,29 @@ public class DeliveryRiderHoldService {
                         DeliveryRiderHoldService.class,
                         "hold(String,String,DeliveryCapacityService.QuoteRequest,long)");
         try {
+            var road = request == null ? null : capacity.checkRoad(request);
+            return hold(holdKey, fingerprint, request, windowId, road);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryRiderHoldService.class,
+                    "hold(String,String,DeliveryCapacityService.QuoteRequest,long)");
+        }
+    }
+
+    /** Holds the window with relational revalidation of the route obtained before taking locks. */
+    @Transactional
+    public boolean hold(
+            String holdKey,
+            String fingerprint,
+            DeliveryCapacityService.QuoteRequest request,
+            long windowId,
+            ZoneLookupService.Result road) {
+        long started =
+                MethodTiming.start(
+                        DeliveryRiderHoldService.class,
+                        "hold(String,String,DeliveryCapacityService.QuoteRequest,long,ZoneLookupService.Result)");
+        try {
             if (!flags.isDeliveryRiderHolds()
                     || !flags.isDeliveryAddressBoundaries()
                     || !capacity.enabled())
@@ -122,7 +146,7 @@ public class DeliveryRiderHoldService {
             jdbc.queryForObject(
                     "SELECT id FROM branches WHERE id=? FOR SHARE", Long.class, request.branchId());
             boolean eligible =
-                    capacity.quote(request).provisionalWindows().stream()
+                    capacity.reservationQuote(request, road).provisionalWindows().stream()
                             .anyMatch(w -> w.id() == windowId);
             if (!eligible) return false;
             Instant expiresAt = inventoryClock.instant().plus(HOLD_TTL);
@@ -153,9 +177,9 @@ WHERE id = ? AND NOT paused AND reserved_count < rider_capacity
             return true;
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
+                    started,
                     DeliveryRiderHoldService.class,
-                    "hold(String,String,DeliveryCapacityService.QuoteRequest,long)");
+                    "hold(String,String,DeliveryCapacityService.QuoteRequest,long,ZoneLookupService.Result)");
         }
     }
 
