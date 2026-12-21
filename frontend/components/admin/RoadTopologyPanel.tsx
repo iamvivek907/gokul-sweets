@@ -39,45 +39,78 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [loadError, setLoadError] = useState("");
+    const [mapError, setMapError] = useState("");
     const [feedback, setFeedback] = useState("");
 
     useEffect(() => {
-        const request = new AbortController();
-        async function load() {
-            const response = await adminFetch(`${base}/generation`, authorization, {signal: request.signal});
-            if (request.signal.aborted) return;
-            if (response.status === 404) {
-                setStatus(undefined);
-                setFeatures(undefined);
+        const controller = new AbortController();
+        let timer: number | undefined;
+
+        // Schedule the next poll only after this request completes.
+        async function loadStatus() {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+            try {
+                const response = await adminFetch(`${base}/generation`, authorization, {signal});
+                if (controller.signal.aborted) return;
+                if (response.status === 404) {
+                    setStatus(undefined);
+                    setFeatures(undefined);
+                    setLoadError("");
+                    setMapError("");
+                    return;
+                }
+                if (!response.ok) throw new Error("Could not read automated coverage settings.");
+                const current: Status = await response.json();
+                if (controller.signal.aborted) return;
+                setStatus(current);
                 setLoadError("");
-                return;
+
+                const generating = current.state === "RUNNING" || current.state === "QUEUED";
+                if (generating || current.mode === "PILOT") {
+                    const untilExpiry = current.coverage_status === "ACTIVE" && current.published_expires_at_ms
+                        ? Math.max(1000, current.published_expires_at_ms - Date.now() + 250) : 30000;
+                    timer = window.setTimeout(loadStatus, generating ? 5000 : Math.min(30000, untilExpiry));
+                }
+            } catch {
+                if (controller.signal.aborted) return;
+                setLoadError("Could not read automated coverage settings.");
+                timer = window.setTimeout(loadStatus, 30000);
             }
-            if (!response.ok) throw new Error("Could not read automated coverage settings.");
-            const current: Status = await response.json();
-            const map = await adminFetch("/api/admin/topology/map", authorization, {signal: request.signal});
-            if (!map.ok) throw new Error("The coverage map could not load.");
-            const shapes: FeatureCollection = await map.json();
-            if (request.signal.aborted) return;
-            setStatus(current);
-            setFeatures(shapes);
-            setLoadError("");
         }
-        void load().catch(failure => {if (!request.signal.aborted) setLoadError(failure.message);});
-        return () => request.abort();
+
+        void loadStatus();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
     }, [authorization, base, revision]);
 
-    useEffect(() => {
-        if (!status) return;
-        const generating = status.state === "RUNNING" || status.state === "QUEUED";
-        if (!generating && status.mode !== "PILOT") return;
-        const untilExpiry = !loadError && status.coverage_status === "ACTIVE" && status.published_expires_at_ms
-            ? Math.max(1000, status.published_expires_at_ms - Date.now() + 250) : 30000;
-        const timer = window.setTimeout(() => setRevision(current => current + 1),
-            generating ? 5000 : Math.min(30000, untilExpiry));
-        return () => window.clearTimeout(timer);
-    }, [loadError, revision, status]);
-
     const enabled = status !== undefined;
+    const draftId = status?.draft_id;
+    const publishedId = status?.published_id;
+    const publishedExpiry = status?.published_expires_at_ms;
+    useEffect(() => {
+        if (!enabled) return;
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+
+        async function loadMap() {
+            try {
+                const response = await adminFetch("/api/admin/topology/map", authorization, {signal});
+                if (!response.ok) throw new Error("The coverage map could not load.");
+                const shapes: FeatureCollection = await response.json();
+                if (controller.signal.aborted) return;
+                setFeatures(shapes);
+                setMapError("");
+            } catch {
+                if (!controller.signal.aborted) setMapError("The coverage map could not load. Refresh to try again.");
+            }
+        }
+
+        void loadMap();
+        return () => controller.abort();
+    }, [authorization, base, draftId, enabled, publishedExpiry, publishedId, revision]);
+
     useEffect(() => {
         const controller = new AbortController();
         if (enabled) void listEligibleDeliveryProducts(branchId, authorization, controller.signal)
@@ -111,21 +144,22 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         }
     }
 
-    if (!status || !features) return loadError ? <p role="alert">{loadError}</p> : null;
+    if (!status) return loadError ? <p role="alert">{loadError}</p> : null;
 
-    const branch = features.features.find(item => item.properties?.kind === "branch" && item.properties.branchId === branchId);
+    const mapFeatures = features?.features ?? [];
+    const branch = mapFeatures.find(item => item.properties?.kind === "branch" && item.properties.branchId === branchId);
     const center = branch?.geometry.type === "Point"
         ? {longitude: branch.geometry.coordinates[0], latitude: branch.geometry.coordinates[1]} : undefined;
-    const active = features.features.filter(item => item.properties?.kind === "tier"
+    const active = mapFeatures.filter(item => item.properties?.kind === "tier"
         && item.properties.branchId === branchId && item.properties.published);
-    const draft = features.features.filter(item => item.properties?.kind === "tier"
+    const draft = mapFeatures.filter(item => item.properties?.kind === "tier"
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
-    const pairs = features.features.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
+    const pairs = mapFeatures.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
     const canPublish = draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
     const coverageStatus = loadError ? undefined : status.coverage_status;
     const live = coverageStatus === "ACTIVE";
     const configured = status.mode === "PILOT";
-    const displayed = {...features, features: features.features.filter(item => item.properties?.kind !== "pair"
+    const displayed: FeatureCollection = {type: "FeatureCollection", features: mapFeatures.filter(item => item.properties?.kind !== "pair"
         || item.properties.paired).map(item => configured && !live && item.properties?.kind === "tier"
             && item.properties.branchId === branchId && item.properties.published
             ? {...item, properties: {...item.properties, unavailable: true}} : item)};
@@ -153,13 +187,15 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         </div>
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
             readOnly={!drawing} onPick={pick} onMovePoint={(index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
-            : <p>Set the branch pin to centre the coverage map.</p>}
+            : mapError ? <p role="alert">{mapError}</p>
+                : <p>{features ? "Set the branch pin to centre the coverage map." : "Loading coverage map…"}</p>}
+        {center && mapError && <p role="alert">{mapError}</p>}
         <p className="text-sm text-stone-700">Green shows published tiers, gray shows unavailable pilot tiers, and blue shows drafts. Purple shows shared coverage and paired links. Dashed amber shows unverified distance estimates.</p>
         {pairs.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Paired branches</summary>
             <ul className="mt-2 space-y-2 text-sm">{pairs.map(({properties}) => {
                 const other = properties?.branches.find((id: number) => id !== branchId);
-                const name = features.features.find(item => item.properties?.kind === "branch" &&
+                const name = mapFeatures.find(item => item.properties?.kind === "branch" &&
                     item.properties.branchId === other)?.properties?.name;
                 return <li key={other}><strong>{name}</strong> · {(properties?.straightMetres / 1000).toFixed(1)} km straight line
                     {properties?.roadMetres == null ? " · Road time unverified"
