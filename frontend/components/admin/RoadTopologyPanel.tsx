@@ -92,9 +92,11 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     useEffect(() => {
         if (!enabled) return;
         const controller = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+        let timer: number | undefined;
 
+        // The map includes neighboring branches, even when this branch's version is unchanged.
         async function loadMap() {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
             try {
                 const response = await adminFetch("/api/admin/topology/map", authorization, {signal});
                 if (!response.ok) throw new Error("The coverage map could not load.");
@@ -102,13 +104,19 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
                 if (controller.signal.aborted) return;
                 setFeatures(shapes);
                 setMapError("");
+                timer = window.setTimeout(loadMap, 30000);
             } catch {
-                if (!controller.signal.aborted) setMapError("The coverage map could not load. Refresh to try again.");
+                if (controller.signal.aborted) return;
+                setMapError("The coverage map could not refresh. Retrying…");
+                timer = window.setTimeout(loadMap, 10000);
             }
         }
 
         void loadMap();
-        return () => controller.abort();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
     }, [authorization, base, draftId, enabled, publishedExpiry, publishedId, revision]);
 
     useEffect(() => {
