@@ -101,6 +101,15 @@ try {
   await headerPicker.click();
   await page.locator('[popover]:popover-open').getByRole('button',{name:/Test branch 1/}).click();
   await sweets.waitFor();
+  if (width === 390) {
+   const search = home.getByRole('search', {name: ''});
+   await search.getByRole('searchbox', {name: 'Search the menu'}).fill('Sweets');
+   await search.getByRole('button', {name: 'Search', exact: true}).click();
+   await page.waitForURL('**/menu?q=Sweets');
+   await page.getByText('Sweets sample', {exact:true}).first().waitFor();
+   await page.goBack();
+   await sweets.waitFor();
+  }
   await sweets.click();
   await page.waitForURL('**/menu?category=7');
   assert.equal(await page.locator('.customer-bottom-navigation [data-nav-icon=home]').getAttribute('href'),'/');

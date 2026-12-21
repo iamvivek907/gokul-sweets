@@ -1,6 +1,7 @@
 "use client";
 import HomeQuickActions from "@/components/customer/HomeQuickActions";
 import DietaryLabel from "./DietaryLabel";
+import CustomerIcon from "@/components/customer/CustomerIcon";
 import LinkFeedback from "@/components/common/LinkFeedback";
 
 import {T,useTranslation} from "@/lib/language";
@@ -8,7 +9,8 @@ import {T,useTranslation} from "@/lib/language";
 import StorefrontWelcome from "@/components/common/StorefrontWelcome";
 import Image from "next/image";
 import Link from "next/link";
-import {useEffect, useState, useSyncExternalStore, type ReactNode} from "react";
+import {useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode} from "react";
+import {useRouter} from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
@@ -26,6 +28,18 @@ import type {HomepageCampaign} from "@/types/campaign";
 import styles from "./CustomerHomeExperience.module.css";
 
 interface Highlights {trendingProductIds: number[]; newProductIds: number[]}
+
+const homeFoodPhotos = {
+    sweets: "/menu-sweets-banner.webp",
+    snacks: "/menu-snacks-banner.webp",
+    feast: "/arrival-mithai.webp"
+};
+
+function categoryFallback(name: string) {
+    if (/sweet|mithai|मिठाई|dessert/i.test(name)) return homeFoodPhotos.sweets;
+    if (/namkeen|snack|biscuit|नमकीन/i.test(name)) return homeFoodPhotos.snacks;
+    return null;
+}
 
 const orderingCategories = [
     {label: "Sweets", names: [/\bsweets?\b/i, /मिठाई/]},
@@ -63,6 +77,9 @@ function Storefront({features}: {features: StorefrontFeatures}) {
     const deliveryLocation = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
     const locationFirst = features.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout;
     const directOrdering = usesDirectOrderingHome(features);
+    const compactHome = directOrdering && (features.futuristicStorefrontV2 || features.checkoutExperienceV2);
+    const router = useRouter();
+    const [moreCategories, setMoreCategories] = useState(false);
     const {branch} = useSelectedBranch();
     const campaignBranchId = branch?.id;
     const cart = useCart();
@@ -84,7 +101,11 @@ function Storefront({features}: {features: StorefrontFeatures}) {
     const special = candidates.find(campaign => campaign.type === "FEATURE");
     const photographed = products.filter(product => product.imageUrl && !failedPhotos.includes(product.imageUrl));
     const heroProduct = photographed[0];
-    const featuredIds = [...new Set([...(ranked?.trendingProductIds ?? []), ...(ranked?.newProductIds ?? [])])].slice(0, 3);
+    const featuredIds = [...new Set([...(ranked?.trendingProductIds ?? []), ...(ranked?.newProductIds ?? []),
+        ...(compactHome ? photographed.map(product => product.id) : [])])]
+        .filter(id => products.some(product => product.id === id)).slice(0, 3);
+    const categoryEntries = homeCategoryEntries(categories, directOrdering);
+    const visibleCategories = compactHome && !moreCategories ? categoryEntries.slice(0, 8) : categoryEntries;
     const menuError = error?.branchId === branch?.id ? error?.message : null;
 
     useEffect(() => {
@@ -129,36 +150,67 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         setFailedMedia(current => [...current, `${campaign.id}:${campaign.updatedAt}`]);
     }
 
+    function searchMenu(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const query = String(new FormData(event.currentTarget).get("q") ?? "").trim().slice(0, 100);
+        router.push(query ? `/menu?${new URLSearchParams({q: query})}` : "/menu");
+    }
+
     const categorySection = (
         <section className={styles.categorySection}>
-            <div className={styles.sectionHeading}><div><p className={styles.eyebrow}><T text="Something for every mood" /></p><h2><T text="What are you craving?" /></h2></div><Link href="/menu"><T text="View menu" /><LinkFeedback /></Link></div>
+            <div className={styles.sectionHeading}><div>{!compactHome && <p className={styles.eyebrow}><T text="Something for every mood" /></p>}<h2><T text="What are you craving?" /></h2></div><Link href="/menu"><T text="View menu" /><LinkFeedback /></Link></div>
             {!branch && <p><T text="Choose a branch to see its menu and prices." /></p>}
-            {branch && menu?.branchId !== branch.id && !menuError && <p role="status"><T text="Loading your branch menu..." /></p>}
+            {branch && menu?.branchId !== branch.id && !menuError && (compactHome
+                ? <div className={styles.categoryLoading} role="status"><span className="sr-only"><T text="Loading your branch menu..." /></span><span/><span/><span/><span/></div>
+                : <p role="status"><T text="Loading your branch menu..." /></p>)}
             {menuError && <div role="alert"><p>{menuError}</p><button onClick={() => setReload(value => value + 1)} className="min-h-11 underline"><T text="Try again" /></button> · <Link href="/menu" className="underline"><T text="Open menu" /><LinkFeedback /></Link></div>}
-            <div className={styles.categories}>{homeCategoryEntries(categories, directOrdering).map(({category, label}, index) => {
+            <div className={styles.categories}>{visibleCategories.map(({category, label}, index) => {
                 const photo = photographed.find(product => product.categoryId === category.id);
+                const imageUrl = photo?.imageUrl ?? (compactHome ? categoryFallback(category.name) : null);
                 return <Link key={category.id} href={`/menu?category=${category.id}`} className={styles.category}>
-                    <div className={styles.categoryPhoto}>{photo?.imageUrl
-                        ? <Image src={photo.imageUrl} alt={photo.name} fill sizes="(max-width: 640px) 40vw, 200px" className="object-cover"
-                            onError={() => setFailedPhotos(current => [...current, photo.imageUrl!])} />
-                        : <span aria-hidden="true">{directOrdering ? category.name.trim().charAt(0) : String(index + 1).padStart(2, "0")}</span>}</div>
+                    <div className={styles.categoryPhoto}>{imageUrl
+                        ? <Image src={imageUrl} alt="" fill sizes={compactHome ? "(max-width: 640px) 24vw, 140px" : "(max-width: 640px) 40vw, 200px"}
+                            className={photo ? "object-cover" : styles.categoryFallback}
+                            onError={photo ? () => setFailedPhotos(current => [...current, imageUrl]) : undefined} />
+                        : <span aria-hidden="true">{compactHome ? <CustomerIcon kind="menu"/> : directOrdering
+                            ? category.name.trim().charAt(0) : String(index + 1).padStart(2, "0")}</span>}</div>
                     <span>{label ? <T text={label} /> : category.name}</span>
                 <LinkFeedback /></Link>;
             })}</div>
+            {compactHome && categoryEntries.length > 8 && <button type="button" className={styles.moreCategories}
+                aria-expanded={moreCategories} onClick={() => setMoreCategories(value => !value)}>
+                <T text={moreCategories ? "Show fewer categories" : "Show more categories"} />
+            </button>}
             {menu && menu.branchId === branch?.id && !products.length && <p><T text="No items are currently available at this branch." /></p>}
         </section>
     );
 
     return <AppShell editorial showSocialPopup={false}>
-        <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""}`}>
+        <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""} ${compactHome ? styles.shopHome : ""}`}>
+        <div className={compactHome ? styles.orderingTop : undefined}>
         {locationFirst && <Link href="/delivery/check?location=1&from=home" className={styles.deliveryEntry}>
-            <span><strong>{deliveryLocation ? <><T text="Deliver to"/> {deliveryLocation.locality}</> : <T text="Where should we deliver?"/>}</strong>
+            {compactHome && <span className={styles.deliveryIcon} aria-hidden="true"><CustomerIcon kind="pin"/></span>}
+            <span className={styles.deliveryCopy}><strong>{deliveryLocation ? <><T text="Deliver to"/> {deliveryLocation.locality}</> : <T text="Where should we deliver?"/>}</strong>
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
-            <span aria-hidden="true">→</span><LinkFeedback />
+            <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>
+        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text="Pickup"/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
+            : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
+        {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
+            <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
+            <input id="home-menu-search" type="search" name="q" maxLength={100} autoComplete="off"
+                   placeholder={translate("Search sweets, snacks and meals")} enterKeyHint="search" />
+            <button type="submit"><T text="Search"/></button>
+        </form>}
+        </div>
         {directOrdering && categorySection}
-        <section className={styles.hero}>
+        {compactHome ? <section className={styles.shopHero}>
+            <Image src={homeFoodPhotos.feast} alt="" fill sizes="(max-width: 640px) 100vw, 900px" className={styles.shopHeroImage}/>
+            <div className={styles.shopHeroCopy}>
+                <h1><T text="Sweets for every occasion"/></h1>
+                <Link href="/menu" className={styles.shopOrder}><T text="Order Now" /> <span aria-hidden="true">→</span><LinkFeedback /></Link>
+            </div>
+        </section> : <section className={styles.hero}>
             <div className={styles.heroCopy}>
                 <p className={styles.eyebrow}>Gokul Sweets &nbsp; / &nbsp; Made for your cravings</p>
                 <h1>{hero?.title ?? <><T text="Sweet moments." /><br /><em><T text="Savour every bite." /></em></>}</h1>
@@ -185,26 +237,33 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                             onError={() => setFailedPhotos(current => [...current, photographed[1].imageUrl!])} />
                     </div>}
                 </div> : <div className={styles.wordmark} aria-hidden="true"><span>A little</span><strong>sweet.<br />A little<br /><em>savoury.</em></strong><span>A whole lot of Gokul.</span></div>}
-        </section>
-        <HomeQuickActions/>
+        </section>}
+        {compactHome && hero && <section className={styles.shopCampaign}>
+            <CampaignMedia key={`${hero.id}:${hero.updatedAt}`} campaign={hero} hero accessible={features.accessibleOrderingV2}
+                onUnavailable={() => mediaFailure(hero)} />
+            <div><h2>{hero.title}</h2>{hero.subtitle && <p>{hero.subtitle}</p>}
+                {hero.ctaTarget && <Link href={hero.ctaTarget}>{hero.ctaLabel ?? translate("Explore Menu")}<LinkFeedback /></Link>}
+            </div>
+        </section>}
+        <HomeQuickActions hideBranchSummary={compactHome}/>
         {!directOrdering && <nav aria-label="Ordering steps" className={styles.steps}>
             <span><b>01</b> <T text="Find your favourites" /></span><span><b>02</b> <T text="Pick your time" /></span><span><b>03</b> <T text="Collect & enjoy" /></span>
         </nav>}
         {!directOrdering && categorySection}
         {featuredIds.length > 0 && <section className={styles.categorySection}>
-            <div className={styles.sectionHeading}><div><p className={styles.eyebrow}>A little inspiration</p><h2>Worth a taste</h2></div></div>
+            <div className={styles.sectionHeading}><div>{!compactHome && <p className={styles.eyebrow}>A little inspiration</p>}<h2><T text={compactHome ? "From our menu" : "Worth a taste"}/></h2></div></div>
             <div className={styles.highlights}>{featuredIds.flatMap(id => products.filter(product => product.id === id)).map(product =>
                 <Link key={product.id} href={`/menu?category=${product.categoryId}`} className={styles.highlight}>
                     {product.imageUrl && !failedPhotos.includes(product.imageUrl) && <div className={styles.highlightImage}><Image src={product.imageUrl} alt={product.name} fill sizes="(max-width: 767px) 96px, 33vw" className="object-cover"
                         onError={() => setFailedPhotos(current => [...current, product.imageUrl!])} /></div>}
-                    <div className="p-5"><p className={styles.eyebrow}>{ranked?.trendingProductIds.includes(product.id) ? "Branch favourite" : "New to the menu"}</p>
+                    <div className={compactHome ? styles.shopProductCopy : "p-5"}>{!compactHome && <p className={styles.eyebrow}>{ranked?.trendingProductIds.includes(product.id) ? "Branch favourite" : "New to the menu"}</p>}
                         <DietaryLabel vegetarian={product.vegetarian}/><h3 className="mt-2 text-xl font-bold">{product.name}</h3><span className="mt-3 inline-block text-sm"><T text="Discover on the menu" /></span></div>
                 <LinkFeedback /></Link>)}</div>
         </section>}
-        <section className={styles.later}>
+        {!compactHome && <section className={styles.later}>
             <div><p className={styles.eyebrow}>Good things are worth planning</p><h2>Your next sweet occasion,<br /><em>sorted.</em></h2><p><T text="Choose your favourites. We'll show pickup dates that fit your whole cart." /></p></div>
             <Link href={cart.isEmpty ? "/menu" : "/checkout/pickup"} className={styles.primary}><T text="Order for later" /><LinkFeedback /></Link>
-        </section>
+        </section>}
         {special && <section className="mb-8 grid items-center gap-5 rounded-3xl border border-[#eadfd6] bg-white p-5 md:grid-cols-2">
             <CampaignMedia key={`${special.id}:${special.updatedAt}`} campaign={special} accessible={features.accessibleOrderingV2} onUnavailable={() => mediaFailure(special)} />
             <div><p className="text-xs font-bold uppercase text-[#c88a20]"><T text="Gokul specials" /></p><h2 className="mt-2 text-2xl font-bold">{special.title}</h2>

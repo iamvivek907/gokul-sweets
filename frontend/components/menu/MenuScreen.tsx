@@ -701,6 +701,7 @@ export default function MenuScreen() {
         saved?: boolean; categoryId?: number | null; family?: string | null;
     } = {}) {
         const url = new URL(location.href);
+        url.searchParams.delete("q");
         if (saved) {
             url.searchParams.set("saved", "1");
             url.searchParams.delete("category");
@@ -775,7 +776,8 @@ export default function MenuScreen() {
         const wantsSaved=parameters.get("saved")==="1";
         const categoryParam=parameters.get("category");
         const familyParam=parameters.get("browse");
-        const explicit=wantsSaved||categoryParam!==null||familyParam!==null;
+        const requestedSearch=parameters.get("q")?.trim().slice(0,100)??"";
+        const explicit=wantsSaved||categoryParam!==null||familyParam!==null||!!requestedSearch;
         const ids=new Set(categories.map(category=>category.id));
         const saved=entry??(!explicit?readMenuBrowse(storage,branch.id):null);
         const familyCategory=wantsSaved||!familyParam?undefined:categories.find(category=>
@@ -785,7 +787,7 @@ export default function MenuScreen() {
         const matchingSelection=familyCategory ? entry?.browseId===familyCategory.id
             : entry?.categoryId===selected || (entry?.categories?.length===1&&entry.categories[0]===selected);
         const preferences=!explicit||(!wantsSaved&&matchingSelection)?saved:null;
-        if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??"");
+        if(searchEditedBranch.current!==branch.id)setSearch(preferences?.search??requestedSearch);
         searchEditedBranch.current=null;
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setSelectedCategoryId(selected);

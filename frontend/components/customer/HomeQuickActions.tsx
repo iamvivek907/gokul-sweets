@@ -27,7 +27,7 @@ const unfinished = () => {
     return true;
   }
 };
-export default function HomeQuickActions() {
+export default function HomeQuickActions({hideBranchSummary = false}: {hideBranchSummary?: boolean} = {}) {
   const t = useTranslation(),
     { branch } = useSelectedBranch(),
     features = useStorefrontFeatures(),
@@ -92,12 +92,13 @@ export default function HomeQuickActions() {
     snapshot?.branchId === branch.id && snapshot.revision === revision
       ? snapshot
       : null;
+  if (hideBranchSummary && saved.ids.length === 0 && !previous) return null;
   return (
     <section
       className={`home-quick-actions ${styles.panel}`}
       aria-label={t("Continue with Gokul")}
     >
-      <div className={styles.branch}>
+      {!hideBranchSummary && <div className={styles.branch}>
         <div className={styles.identity}>
           <p><T text="Selected pickup branch" /></p>
           <h2>{branch.name}</h2>
@@ -110,7 +111,7 @@ export default function HomeQuickActions() {
           </Link>
           <div className={styles.switch}><BranchSelector compact /></div>
         </div>
-      </div>
+      </div>}
       {saved.ids.length > 0 && (
         <Link href="/menu?saved=1">
           <T text="Saved dishes" /> · {saved.ids.length}
