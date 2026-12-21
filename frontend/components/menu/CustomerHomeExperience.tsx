@@ -11,7 +11,7 @@ import Link from "next/link";
 import {useEffect, useState, useSyncExternalStore, type ReactNode} from "react";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
-import {hasDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import FloatingCartButton from "@/components/menu/FloatingCartButton";
 import CampaignMedia from "@/components/menu/CampaignMedia";
 import {useStorefrontConfiguration, type StorefrontFeatures} from "@/hooks/useStorefrontFeatures";
@@ -60,7 +60,7 @@ export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}
 
 function Storefront({features}: {features: StorefrontFeatures}) {
     const translate = useTranslation();
-    const locationSet = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryLocationDraft, () => false);
+    const deliveryLocation = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
     const locationFirst = features.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout;
     const directOrdering = usesDirectOrderingHome(features);
     const {branch} = useSelectedBranch();
@@ -151,12 +151,12 @@ function Storefront({features}: {features: StorefrontFeatures}) {
 
     return <AppShell editorial showSocialPopup={false}>
         <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""}`}>
-        <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>
-        {locationFirst && <Link href="/delivery/check?location=1" className={styles.deliveryEntry}>
-            <span><strong><T text={locationSet ? "Delivery location set" : "Where should we deliver?"}/></strong>
-                <span><T text="Use a saved address or choose on the map"/></span></span>
+        {locationFirst && <Link href="/delivery/check?location=1&from=home" className={styles.deliveryEntry}>
+            <span><strong>{deliveryLocation ? <><T text="Deliver to"/> {deliveryLocation.locality}</> : <T text="Where should we deliver?"/>}</strong>
+                <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">→</span><LinkFeedback />
         </Link>}
+        <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>
         {directOrdering && categorySection}
         <section className={styles.hero}>
             <div className={styles.heroCopy}>

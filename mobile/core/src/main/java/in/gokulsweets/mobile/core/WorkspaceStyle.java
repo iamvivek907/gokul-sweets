@@ -98,12 +98,14 @@ public final class WorkspaceStyle {
                         new int[][] {new int[] {-android.R.attr.state_enabled}, new int[] {}},
                         new int[] {MUTED, primary ? Color.WHITE : accent}));
         button.setAllCaps(false);
-        button.setTextSize(16);
-        button.setMinHeight(dp(context, 52));
+        button.setTextSize(primary ? 15 : 14);
+        button.setMinHeight(dp(context, 48));
+        button.setMinimumHeight(dp(context, 48));
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
         int inset = dp(context, 12);
-        button.setPadding(inset, inset, inset, inset);
+        int verticalInset = dp(context, 8);
+        button.setPadding(inset, verticalInset, inset, verticalInset);
         button.setStateListAnimator(null);
         button.setElevation(primary ? dp(context, 2) : 0);
     }
@@ -125,7 +127,7 @@ public final class WorkspaceStyle {
         button.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setTextColor(accent);
-        button.setTextSize(15);
+        button.setTextSize(14);
     }
 
     /** Creates a continuous navigation surface with room around the system insets. */

@@ -131,6 +131,7 @@ struct RiderWorkspaceView: View {
                                 .onSubmit { Task { await signIn() } }
                             Button("Sign in") { Task { await signIn() } }
                                 .buttonStyle(.borderedProminent)
+                                .font(.subheadline.weight(.semibold))
                                 .controlSize(.large)
                                 .disabled(busy)
                             if !status.isEmpty { Text(status).foregroundStyle(.primary) }

@@ -1,3 +1,5 @@
+import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
+
 /** A pre-checkout location lives only in this tab's running storefront. */
 export type DeliveryLocationDraft = {
     owner: string | undefined;
@@ -5,9 +7,11 @@ export type DeliveryLocationDraft = {
     postalCode: string;
     addressLine: string;
     point: {latitude: number; longitude: number};
+    schedule?: {date: string; windowId: number; branchId: number; fingerprint: string; label: string};
 };
 
 let draft: DeliveryLocationDraft | undefined;
+let stopIdentityWatch: (() => void) | undefined;
 const listeners = new Set<() => void>();
 
 export function getDeliveryLocationDraft() {
@@ -16,6 +20,13 @@ export function getDeliveryLocationDraft() {
 
 export function setDeliveryLocationDraft(value: DeliveryLocationDraft | undefined) {
     draft = value;
+    if (value && !stopIdentityWatch) {
+        stopIdentityWatch = subscribeCustomerIdentityChanges(
+            () => setDeliveryLocationDraft(undefined), {revalidateOnResume: false});
+    } else if (!value && stopIdentityWatch) {
+        stopIdentityWatch();
+        stopIdentityWatch = undefined;
+    }
     listeners.forEach(listener => listener());
 }
 

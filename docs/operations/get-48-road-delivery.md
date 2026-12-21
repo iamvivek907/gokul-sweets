@@ -40,3 +40,16 @@ Pairing is independent of checkout. The graph uses a 12 km straight-line thresho
 2. Measure actual two-wheeler rides during and outside the delivery rush, including both branch directions and nearby boundary pins. Compare estimates and handover time to observed results. Agree with the owner on acceptable checkout latency, false out-of-area rejections and late-delivery rates.
 3. Set one approved branch to **Live branch pilot**. Verify the saved address, exact pin, unavailable delivery and pickup, last rider slot, stale quote reconfirmation, and payment recovery. Correlate bounded outcome counts and timing with the existing checkout metrics using branch IDs without customer pins.
 4. Switch the branch to **Review only** to use baseline checkout. Review the previous published version if a border correction caused the issue. Record the switchback and rehearse database restore and provider timeout before expanding.
+
+## Verify the Neon DEV migration role
+
+1. In Neon, create a disposable branch from the DEV database branch. Keep the same database name and inherited roles. Find the configured DEV JDBC username in Render without revealing the password. In the Neon SQL Editor, choose the disposable branch, the same database and that exact role. Use a direct connection with the same role if the editor cannot select it.
+2. Run the SQL below on the disposable branch. Check that `current_user` matches the Render JDBC username and that PostGIS reports its version.
+
+   ```sql
+   SELECT current_database(), current_user, version();
+   CREATE EXTENSION IF NOT EXISTS postgis;
+   SELECT postgis_full_version(), has_schema_privilege(current_user, 'public', 'CREATE');
+   ```
+
+3. To verify the complete migration, point a disposable backend at the disposable branch with the same JDBC role and enable topology. Successful startup and a successful version 1 row in `delivery_topology_schema_history` verify the migration beyond the extension check. Run this against the disposable branch before removing the explicit DEV override. No password or connection string belongs in Jira, PRs, or screenshots.
