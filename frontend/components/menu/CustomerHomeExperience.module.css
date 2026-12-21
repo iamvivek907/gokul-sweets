@@ -133,3 +133,21 @@
 :global(.future-storefront[data-customer-design=reference]) .future .insetPhoto{border-color:#ffe1d2}
 
 .orderingHome .categorySection:first-of-type { margin-top: 16px; }
+
+.deliveryEntry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 56px;
+    margin: 0 0 14px;
+    padding: 12px 16px;
+    border: 1px solid #e7d3d7;
+    border-radius: 14px;
+    background: #fff5f6;
+    color: #771e39;
+    text-decoration: none;
+}
+.deliveryEntry > span:first-child { display: grid; gap: 3px; }
+.deliveryEntry > span:first-child > span { font-size: .85rem; color: #69534f; }
+.deliveryEntry:focus-visible { outline: 2px solid #771e39; outline-offset: 3px; }

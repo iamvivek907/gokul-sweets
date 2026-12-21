@@ -621,6 +621,20 @@ try {
     await locationSelected.waitFor();
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    // Confirm a saved pin before browsing and carry it to the cart without showing the map again.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("10");
+    await page.getByLabel("Delivery location map").waitFor();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.waitForURL("**/delivery/check");
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    assert.equal(await page.getByLabel("Delivery location map").count(), 0);
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByRole("button", {name: "Change location"}).click();
+    await page.getByLabel("Delivery location map").waitFor();
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
 } finally {

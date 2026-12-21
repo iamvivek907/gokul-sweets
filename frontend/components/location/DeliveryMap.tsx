@@ -54,6 +54,14 @@ export default function DeliveryMap({center, points, boundary = false, previous,
         return () => {stopped = true; current?.remove();};
     }, [readOnly]);
 
+    const centreLatitude = center?.latitude;
+    const centreLongitude = center?.longitude;
+    useEffect(() => {
+        if (!map || centreLatitude == null || centreLongitude == null) return;
+        // Saved addresses and a fresh GPS fix can arrive after the map has mounted.
+        map.map.setView([centreLatitude, centreLongitude], Math.max(14, map.map.getZoom()), {animate: false});
+    }, [map, centreLatitude, centreLongitude]);
+
     useEffect(() => {
         if (!map) return;
         const coordinates = points.map(({latitude, longitude}): [number, number] => [latitude, longitude]);

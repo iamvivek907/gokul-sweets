@@ -1,6 +1,6 @@
 # Road-aware delivery in DEV
 
-Enable the spatial schema on a disposable copy of the DEV database first. Confirm PostgreSQL 17, the installed PostGIS extension version, the migration role's ability to use or provision the extension, and a successful restore. The application uses its existing PostgreSQL JDBC connection. The spatial Flyway history is independent so a database without PostGIS can continue running the baseline checkout. Keep the feature off until the database prerequisites pass.
+Enable the spatial schema on a disposable copy of the DEV database first. Confirm PostgreSQL 17, the installed PostGIS extension version, the migration role's ability to use or provision the extension, and a successful restore. The application uses its existing PostgreSQL JDBC connection. The spatial Flyway history is independent so a database without PostGIS can continue running the baseline checkout. Declared DEV deployments default to topology enabled. Set the explicit Render override `GOKUL_DELIVERY_TOPOLOGY_ENABLED=false` before deploying to a DEV database that has yet to pass these checks. Remove that override once the database is ready. Other environments remain opt-in.
 
 | DEV setting | Purpose |
 | --- | --- |

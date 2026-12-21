@@ -8,9 +8,10 @@ import {T,useTranslation} from "@/lib/language";
 import StorefrontWelcome from "@/components/common/StorefrontWelcome";
 import Image from "next/image";
 import Link from "next/link";
-import {useEffect, useState, type ReactNode} from "react";
+import {useEffect, useState, useSyncExternalStore, type ReactNode} from "react";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
+import {hasDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import FloatingCartButton from "@/components/menu/FloatingCartButton";
 import CampaignMedia from "@/components/menu/CampaignMedia";
 import {useStorefrontConfiguration, type StorefrontFeatures} from "@/hooks/useStorefrontFeatures";
@@ -59,6 +60,8 @@ export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}
 
 function Storefront({features}: {features: StorefrontFeatures}) {
     const translate = useTranslation();
+    const locationSet = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryLocationDraft, () => false);
+    const locationFirst = features.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout;
     const directOrdering = usesDirectOrderingHome(features);
     const {branch} = useSelectedBranch();
     const campaignBranchId = branch?.id;
@@ -149,6 +152,11 @@ function Storefront({features}: {features: StorefrontFeatures}) {
     return <AppShell editorial showSocialPopup={false}>
         <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""}`}>
         <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>
+        {locationFirst && <Link href="/delivery/check?location=1" className={styles.deliveryEntry}>
+            <span><strong><T text={locationSet ? "Delivery location set" : "Where should we deliver?"}/></strong>
+                <span><T text="Use a saved address or choose on the map"/></span></span>
+            <span aria-hidden="true">→</span><LinkFeedback />
+        </Link>}
         {directOrdering && categorySection}
         <section className={styles.hero}>
             <div className={styles.heroCopy}>
@@ -162,7 +170,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <p className={styles.pickupNote}><span aria-hidden="true" /> {features.contextualStorefrontV2
                     ? `Browsing ${branch?.name ?? "your chosen branch"} · Branch prices and pickup choices confirmed before payment`
                     : `Pickup at ${branch?.name ?? "your chosen branch"} · Order now or plan ahead`}</p>
-                {features.deliveryLocalityCheck && <Link href="/delivery/check" className={styles.secondary}><T text="Explore delivery by area" /><LinkFeedback /></Link>}
+                {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className={styles.secondary}><T text="Explore delivery by area" /><LinkFeedback /></Link>}
             </div>
             {hero ? <div className={styles.heroMedia}><CampaignMedia key={`${hero.id}:${hero.updatedAt}`} campaign={hero} hero accessible={features.accessibleOrderingV2} onUnavailable={() => mediaFailure(hero)} /></div>
                 : heroProduct?.imageUrl ? <div className={styles.heroMedia}>

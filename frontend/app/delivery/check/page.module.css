@@ -51,3 +51,14 @@
 @media (prefers-reduced-motion: no-preference) {
     .card :is(.action, .mapAction, .outline):active:enabled { transform: translateY(1px); }
 }
+
+.addressFields { display: grid; gap: 11px; }
+.addressFields[hidden] { display: none; }
+.addressSummary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; }
+.addressSummary > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+:global(.future-storefront) .page { background: #faf6f0; color: #322126; }
+:global(.future-storefront) .card { border-color: #e5d8d9; box-shadow: none; }
+:global(.future-storefront) .card .action,
+:global(.future-storefront) .card .mapAction { background: #771e39; }
+:global(.future-storefront) .card .outline { border-color: #771e39; color: #771e39; }
+@media (max-width: 760px) { :global(.future-storefront) .card { padding: 18px; } }
