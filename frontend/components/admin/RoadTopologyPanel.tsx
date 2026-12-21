@@ -7,9 +7,19 @@ import {adminFetch} from "@/services/adminApi";
 import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/services/adminDeliveryZonesApi";
 
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
+const coverageLabels = {
+    REVIEW_ONLY: "Review only",
+    BRANCH_CLOSED: "Pilot configured · Branch closed",
+    PAUSED: "Pilot configured · Checkout paused",
+    EXPIRED: "Pilot configured · Coverage expired",
+    UNVERIFIED: "Pilot configured · Coverage unverified",
+    NO_ENABLED_TIERS: "Pilot configured · No open tiers",
+    ACTIVE: "Live pilot",
+} as const;
 type Status = {
     state?: string; draft_id?: string; published_id?: string; previous_id?: string;
     mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
+    coverage_status?: keyof typeof coverageLabels; published_expires_at_ms?: number;
 };
 
 const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up to 30 min"];
@@ -28,13 +38,20 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const [revision, setRevision] = useState(0);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+    const [loadError, setLoadError] = useState("");
     const [feedback, setFeedback] = useState("");
 
     useEffect(() => {
         const request = new AbortController();
         async function load() {
             const response = await adminFetch(`${base}/generation`, authorization, {signal: request.signal});
-            if (response.status === 404) return;
+            if (request.signal.aborted) return;
+            if (response.status === 404) {
+                setStatus(undefined);
+                setFeatures(undefined);
+                setLoadError("");
+                return;
+            }
             if (!response.ok) throw new Error("Could not read automated coverage settings.");
             const current: Status = await response.json();
             const map = await adminFetch("/api/admin/topology/map", authorization, {signal: request.signal});
@@ -43,16 +60,22 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
             if (request.signal.aborted) return;
             setStatus(current);
             setFeatures(shapes);
+            setLoadError("");
         }
-        void load().catch(failure => {if (!request.signal.aborted) setError(failure.message);});
+        void load().catch(failure => {if (!request.signal.aborted) setLoadError(failure.message);});
         return () => request.abort();
     }, [authorization, base, revision]);
 
     useEffect(() => {
-        if (!status || (status.state !== "RUNNING" && status.state !== "QUEUED")) return;
-        const timer = window.setTimeout(() => setRevision(current => current + 1), 5000);
+        if (!status) return;
+        const generating = status.state === "RUNNING" || status.state === "QUEUED";
+        if (!generating && status.mode !== "PILOT") return;
+        const untilExpiry = !loadError && status.coverage_status === "ACTIVE" && status.published_expires_at_ms
+            ? Math.max(1000, status.published_expires_at_ms - Date.now() + 250) : 30000;
+        const timer = window.setTimeout(() => setRevision(current => current + 1),
+            generating ? 5000 : Math.min(30000, untilExpiry));
         return () => window.clearTimeout(timer);
-    }, [status]);
+    }, [loadError, revision, status]);
 
     const enabled = status !== undefined;
     useEffect(() => {
@@ -88,7 +111,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         }
     }
 
-    if (!status || !features) return error ? <p role="alert">{error}</p> : null;
+    if (!status || !features) return loadError ? <p role="alert">{loadError}</p> : null;
 
     const branch = features.features.find(item => item.properties?.kind === "branch" && item.properties.branchId === branchId);
     const center = branch?.geometry.type === "Point"
@@ -99,17 +122,27 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
     const pairs = features.features.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
     const canPublish = draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
+    const coverageStatus = loadError ? undefined : status.coverage_status;
+    const live = coverageStatus === "ACTIVE";
+    const configured = status.mode === "PILOT";
     const displayed = {...features, features: features.features.filter(item => item.properties?.kind !== "pair"
-        || item.properties.paired)};
+        || item.properties.paired).map(item => configured && !live && item.properties?.kind === "tier"
+            && item.properties.branchId === branchId && item.properties.published
+            ? {...item, properties: {...item.properties, unavailable: true}} : item)};
     const pick = (point: DeliveryPoint) => setPoints(current => current.length < 100 ? [...current, point] : current);
 
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header className="flex flex-wrap items-start justify-between gap-3">
             <div><h2 className="text-2xl font-bold">Road-aware coverage</h2>
                 <p className="mt-1 text-stone-700">Review drive-time zones before using them in checkout.</p></div>
-            <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-900">
-                {status.mode === "PILOT" ? "Live pilot" : "Review only"}</span>
+            <span role="status" className={`rounded-full px-3 py-1 font-semibold ${live
+                ? "bg-emerald-50 text-emerald-900" : configured
+                    ? "bg-amber-50 text-amber-950" : "bg-stone-100 text-stone-700"}`}>
+                {coverageStatus ? coverageLabels[coverageStatus]
+                    : configured ? "Pilot configured · Status unavailable" : "Review only"}
+            </span>
         </header>
+        {loadError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{loadError}</p>}
         {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{error}</p>}
         {feedback && <p role="status" className="rounded-lg bg-emerald-50 p-3">{feedback}</p>}
         <div className="flex flex-wrap items-center gap-2">
@@ -121,7 +154,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
             readOnly={!drawing} onPick={pick} onMovePoint={(index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
             : <p>Set the branch pin to centre the coverage map.</p>}
-        <p className="text-sm text-stone-700">Green shows published tiers, blue shows drafts, purple shows shared coverage and paired links, and dashed amber shows unverified distance estimates.</p>
+        <p className="text-sm text-stone-700">Green shows published tiers, gray shows unavailable pilot tiers, and blue shows drafts. Purple shows shared coverage and paired links. Dashed amber shows unverified distance estimates.</p>
         {pairs.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Paired branches</summary>
             <ul className="mt-2 space-y-2 text-sm">{pairs.map(({properties}) => {

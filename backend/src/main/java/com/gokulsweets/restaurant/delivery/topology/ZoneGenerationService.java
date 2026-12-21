@@ -62,7 +62,7 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
     /** Confirmation ties publication and rollback to the draft the supervisor reviewed. */
     public record Publication(UUID expectedDraft, boolean rollback) {}
 
-    /** Returns current settings, queue state and draft pointer for one authorized branch. */
+    /** Separates the configured pilot mode from coverage currently eligible for checkout. */
     public Map<String, Object> status(long branch) {
         long started = MethodTiming.start(ZoneGenerationService.class, "status(long)");
         try {
@@ -71,11 +71,30 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
                     jdbc.queryForList(
                             """
 SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
-       coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins
+       extract(epoch FROM v.expires_at) * 1000 AS published_expires_at_ms,
+       coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins,
+       CASE
+           WHEN p.mode IS DISTINCT FROM 'PILOT' THEN 'REVIEW_ONLY'
+           WHEN NOT (b.active AND b.operational) THEN 'BRANCH_CLOSED'
+           WHEN EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
+             OR EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+               THEN 'PAUSED'
+           WHEN v.expires_at<=now() THEN 'EXPIRED'
+           WHEN NOT ? OR v.id IS NULL OR v.input_revision IS DISTINCT FROM (%s) THEN 'UNVERIFIED'
+           WHEN NOT EXISTS (
+               SELECT 1 FROM branch_zones z
+               LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
+               WHERE z.version_id=v.id AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+           ) THEN 'NO_ENABLED_TIERS'
+           ELSE 'ACTIVE'
+       END AS coverage_status
 FROM branches b LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
 LEFT JOIN branch_zone_versions v ON v.id=j.published_id
 LEFT JOIN branch_zone_policy p ON p.branch_id=b.id WHERE b.id=?
-""",
+"""
+                                    .formatted(BRANCH_INPUT),
+                            settings.verified(),
+                            settings.revision(),
                             branch);
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             return rows.getFirst();

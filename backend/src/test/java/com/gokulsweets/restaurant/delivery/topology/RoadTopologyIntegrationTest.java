@@ -333,6 +333,30 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     }
 
     @Test
+    void adminStatusSeparatesConfiguredPilotFromEffectiveCoverage() {
+        long branch = branch("Admin coverage status", 26, 84);
+        UUID approved = publish(branch, 26, 84);
+        assertThat(generation.status(branch))
+                .containsEntry("mode", "PILOT")
+                .containsEntry("coverage_status", "ACTIVE");
+        assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
+
+        jdbc.update(
+                "UPDATE branch_zone_versions SET expires_at=now()-interval '1 second' WHERE id=?",
+                approved);
+        assertThat(generation.status(branch))
+                .containsEntry("mode", "PILOT")
+                .containsEntry("published_id", approved)
+                .containsEntry("coverage_status", "EXPIRED");
+        assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates()).isEmpty();
+
+        generation.rollout(branch, false, 30, "test");
+        assertThat(generation.status(branch))
+                .containsEntry("mode", "SHADOW")
+                .containsEntry("coverage_status", "REVIEW_ONLY");
+    }
+
+    @Test
     void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
         long branch = branch("Shadow", 26, 84);
         publish(branch, 26, 84);

@@ -63,7 +63,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                 interactive: false,
                 style: feature => {
                     const props = feature?.properties;
-                    const color = props?.source === "FALLBACK_BUFFER" ? "#a16207"
+                    const color = props?.unavailable ? "#57534e" : props?.source === "FALLBACK_BUFFER" ? "#a16207"
                         : props?.kind === "pair" || props?.shared ? "#7c3aed"
                         : props?.published ? "#166455" : "#0369a1";
                     return {color, weight: props?.kind === "partition" ? 1 : 2,
