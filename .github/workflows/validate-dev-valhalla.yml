@@ -1,0 +1,45 @@
+name: Validate DEV Valhalla at 512 MB
+
+on:
+  push:
+    branches: [ops/validate-dev-valhalla-512mb]
+
+permissions:
+  contents: read
+
+jobs:
+  route-and-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the PR's Valhalla image
+        run: docker build --tag gokul-valhalla-test infra/dev-valhalla
+      - name: Check routing and isochrones at the Render instance limits
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name gokul-valhalla-test --memory=512m --memory-swap=512m --cpus=0.5 \
+            --publish 127.0.0.1:8002:8002 gokul-valhalla-test
+          trap 'docker logs gokul-valhalla-test; docker inspect --format "{{json .State}}" gokul-valhalla-test; docker rm -f gokul-valhalla-test' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8002/status >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          base_url=http://127.0.0.1:8002
+          bash infra/dev-valhalla/smoke.sh "$base_url"
+          for wave in {1..3}; do
+            bash infra/dev-valhalla/smoke.sh "$base_url" &
+            first=$!
+            bash infra/dev-valhalla/smoke.sh "$base_url" &
+            second=$!
+            wait "$first"
+            wait "$second"
+          done
+          docker stats --no-stream gokul-valhalla-test
+          docker exec gokul-valhalla-test sh -ec 'printf "Peak cgroup memory in bytes: "; cat /sys/fs/cgroup/memory.peak'
+          test "$(docker inspect --format '{{.State.Running}} {{.State.OOMKilled}}' gokul-valhalla-test)" = "true false"
