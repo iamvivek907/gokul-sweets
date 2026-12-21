@@ -65,6 +65,7 @@ function DeliveryFlow() {
     const [mapOpen, setMapOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [savedId, setSavedId] = useState<number | null>(null);
+    const [editSavedDetails, setEditSavedDetails] = useState(false);
     const [pinFeedback, setPinFeedback] = useState("");
     const [savingPin, setSavingPin] = useState(false);
     const [postalCode, setPostalCode] = useState("");
@@ -350,6 +351,7 @@ function DeliveryFlow() {
         const point = typeof address.latitude === "number" && typeof address.longitude === "number"
             ? {latitude: address.latitude, longitude: address.longitude} : null;
         setSavedId(id);
+        setEditSavedDetails(false);
         setDetailsOpen(true);
         setMapOpen(!!features?.deliveryAddressBoundaries && (locationOnly || !point));
         setDevicePoint(point);
@@ -784,6 +786,8 @@ function DeliveryFlow() {
     }
 
     const chooseLocationFirst = locationOnly && features?.deliveryAddressBoundaries === true && features.deliveryCheckout;
+    const hideSavedFields = chooseLocationFirst && savedId !== null && !!devicePoint && !mapOpen
+        && !!addressLine && !!locality && (!features?.deliveryZones || /^\d{6}$/.test(postalCode)) && !editSavedDetails;
     const showCheckout = !!(!chooseLocationFirst && !recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
 
     return <AppShell showSocialPopup={false}>
@@ -812,7 +816,8 @@ function DeliveryFlow() {
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                 <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
-                <p className={styles.intro}>{chooseLocationFirst ? "Set your delivery spot before browsing the menu." : "Choose where to deliver to see available times."}</p>
+                <p className={styles.intro}>{chooseLocationFirst ? "Set your delivery spot before browsing the menu." : locationConfirmed
+                    ? "Pick a date to see available delivery times." : "Choose where to deliver to see available times."}</p>
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
                     <p>{error ?? "Checking storefront settings..."}</p>
                     {error && <button type="button" onClick={retry}><T text="Try again" /></button>}
@@ -870,14 +875,19 @@ function DeliveryFlow() {
                         </div>}
                         </>}
                         <form onSubmit={submit} hidden={features.deliveryAddressBoundaries && !detailsOpen}>
-                            <h3 className={styles.detailsHeading}>{chooseLocationFirst ? "Address details" : locationConfirmed ? "Delivery date" : "Address and delivery date"}</h3>
-                            {chooseLocationFirst && <>
+                            {hideSavedFields && <div className={styles.addressSummary}>
+                                <div><strong>{addressLine}</strong><span>{locality} · {postalCode}</span></div>
+                                <button type="button" className={styles.outline} onClick={() => setEditSavedDetails(true)}>Edit details</button>
+                            </div>}
+                            {!hideSavedFields && <h3 className={styles.detailsHeading}>{chooseLocationFirst
+                                ? "Address details" : locationConfirmed ? "Delivery date" : "Address and delivery date"}</h3>}
+                            {chooseLocationFirst && <div className={styles.addressFields} hidden={hideSavedFields}>
                                 <label htmlFor="browse-delivery-address">House, street or landmark</label>
                                 <input id="browse-delivery-address" autoComplete="street-address" value={addressLine}
                                        onChange={event => {setAddressLine(event.target.value); setSavedId(null);}}
                                        minLength={2} maxLength={300} required />
-                            </>}
-                            <div className={styles.addressFields} hidden={locationConfirmed}>
+                            </div>}
+                            <div className={styles.addressFields} hidden={locationConfirmed || hideSavedFields}>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
                             <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality}
                                    onChange={event => {setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
@@ -892,7 +902,7 @@ function DeliveryFlow() {
                                        min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
                                        onChange={event => {setServiceDate(event.target.value); invalidateArea();}} required />
 </>}
-                            <button type="submit" disabled={pending || (chooseLocationFirst && !identityChecked)} className={styles.action}>{chooseLocationFirst ? "Use this location" : pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            <button type="submit" disabled={pending || (chooseLocationFirst && !identityChecked)} className={styles.action}>{chooseLocationFirst ? "Use this location" : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&

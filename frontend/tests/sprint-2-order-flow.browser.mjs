@@ -626,6 +626,7 @@ try {
     await savedAddress.selectOption("10");
     await page.getByLabel("Delivery location map").waitFor();
     await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    assert.equal(await page.getByLabel("House, street or landmark").isVisible(), false);
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
