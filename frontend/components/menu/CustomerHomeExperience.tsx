@@ -202,6 +202,14 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                    placeholder={translate("Search sweets, snacks and meals")} enterKeyHint="search" />
             <button type="submit"><T text="Search"/></button>
         </form>}
+        {compactHome && <div className="flex flex-wrap gap-x-5 text-sm font-semibold text-[#771e39]">
+            {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">
+                <T text="Explore delivery by area"/><LinkFeedback/>
+            </Link>}
+            <Link href={cart.isEmpty ? "/menu" : "/checkout/pickup"} className="inline-flex min-h-11 items-center underline">
+                <T text="Order for later"/><LinkFeedback/>
+            </Link>
+        </div>}
         </div>
         {directOrdering && categorySection}
         {compactHome ? <section className={styles.shopHero}>

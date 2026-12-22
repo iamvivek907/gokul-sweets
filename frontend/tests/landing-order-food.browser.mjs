@@ -16,6 +16,7 @@ try {
  for(const width of [320,390,768,1280]) {
   const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block',reducedMotion:'reduce'}),page=await context.newPage();
   let gateway=true;
+  let deliveryMode="area";
   const branches=[1,2,3,4].map(id=>({id,name:`Test branch ${id}`,code:`TEST${id}`,active:true,operational:id!==4,pickupAvailable:id!==4,address:'Test pickup address',openingTime:'09:00:00',closingTime:'21:00:00'}));
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await context.addInitScript(()=>{localStorage.setItem('gokul-ordering-tour:v1','seen');localStorage.setItem('gokul-social-follow-popup-seen','true');});
@@ -24,7 +25,7 @@ try {
    const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
    let json=[];
-   if(path==='/api/storefront/features')json={customerHomeV2:!gateway,preHomeIntentGateway:gateway,futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,branchExperience:true};
+   if(path==='/api/storefront/features')json={customerHomeV2:!gateway,preHomeIntentGateway:gateway,futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,branchExperience:true,deliveryLocalityCheck:deliveryMode!=="off",deliveryAddressBoundaries:deliveryMode==="map",deliveryCheckout:deliveryMode==="map"};
    else if(path==='/api/storefront/customer-identity')json={enabled:false,guestCheckoutEnabled:true};
    else if(path==='/api/customer/identity/me')json={authenticated:false};
    else if(path==='/api/branches')json=branches;
@@ -65,6 +66,23 @@ try {
   await page.goto(base);
   const home=page.locator('.gokul-editorial-home');
   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
+  assert.equal(await home.getByRole('link',{name:'Explore delivery by area'}).getAttribute('href'),'/delivery/check');
+  assert.equal(await home.getByRole('link',{name:'Order for later'}).getAttribute('href'),'/menu');
+  if(width===390) {
+   deliveryMode="off";
+   await page.reload();
+   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
+   assert.equal(await home.getByRole('link',{name:'Explore delivery by area'}).count(),0);
+   assert.equal(await home.getByRole('link',{name:/Where should we deliver/}).count(),0);
+   deliveryMode="map";
+   await page.reload();
+   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
+   assert.equal(await home.getByRole('link',{name:/Where should we deliver/}).getAttribute('href'),'/delivery/check?location=1&from=home');
+   assert.equal(await home.getByRole('link',{name:'Explore delivery by area'}).count(),0);
+   deliveryMode="area";
+   await page.reload();
+   await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
+  }
   await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
   assert.equal(await page.locator('.gokul-arrival').count(),0);
   const contrast=await contrastFor(home.getByRole('link',{name:'Order Now',exact:true}));
