@@ -139,3 +139,41 @@
 .future-storefront[data-customer-design=reference] .mobile-checkout-pay > button {min-width:0;white-space:normal;overflow-wrap:anywhere;min-height:48px;}
 .future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:disabled {background:var(--ux-disabled)!important;color:var(--ux-muted)!important;opacity:1;}
 .future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:active:enabled {background:var(--ux-pressed)!important;color:white;}
+
+
+/* Keep floating controls clear of the order dock, including when the dock mounts late. */
+.future-storefront .menu-floating-categories {
+    padding-top: 0;
+    padding-bottom: calc(var(--floating-menu-bottom, 80px) + var(--category-trigger-height, 48px) + 8px);
+}
+.future-storefront .menu-floating-category-trigger {
+    padding: 8px 12px;
+    background: var(--ux-primary);
+    color: #fff;
+    transition: background-color .12s, transform .12s;
+}
+.future-storefront .menu-floating-category-trigger:focus-visible {
+    outline: 2px solid var(--ux-primary);
+    outline-offset: 3px;
+}
+.future-storefront .menu-floating-category-trigger:active {
+    background: var(--ux-pressed);
+    color: #fff;
+    transform: scale(.97);
+}
+.future-storefront .storefront-fulfilment-tabs > :is(a,button):active,
+.future-storefront .storefront-fulfilment-address:active {background: #f1dce2;color: var(--ux-primary);}
+.future-storefront .storefront-fulfilment-time button {
+    min-height: 44px; padding: 6px 12px; border: 1px solid var(--ux-primary);
+    border-radius: 8px; color: var(--ux-primary); font-weight: 700;
+}
+@media(max-width: 640px) {
+    .future-storefront[data-customer-design=reference]:has(.gokul-floating-cart) .notification-opt-in.permission-surface {
+        bottom: calc(152px + env(safe-area-inset-bottom));
+        max-height: calc(100dvh - 176px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    }
+}
+@media(prefers-reduced-motion: reduce) {
+    .future-storefront .menu-floating-category-trigger {transition: none;}
+    .future-storefront .menu-floating-category-trigger:active {transform: none;}
+}

@@ -2,7 +2,7 @@
 
 import {Suspense, useSyncExternalStore} from "react";
 import Link from "next/link";
-import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {getDeliveryLocationDraft, hasDeliveryModePreference, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {useCart} from "@/hooks/useCart";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
@@ -14,7 +14,8 @@ import MenuScreen
     from "@/components/menu/MenuScreen";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import StorefrontFulfilment from "@/components/menu/StorefrontFulfilment";
-import {modernDeliveryEnabled, storefrontFulfilment} from "@/lib/storefrontFulfilment";
+import {deliveryScheduleIsFuture, modernDeliveryEnabled, storefrontFulfilment} from "@/lib/storefrontFulfilment";
+import {usePickupClock} from "@/hooks/usePickupClock";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 
 
@@ -24,12 +25,14 @@ export default function MenuPage() {
     const cart = useCart();
     const {branch} = useSelectedBranch();
     const draft = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
+    const preference = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryModePreference, () => false);
+    const now = usePickupClock(Boolean(draft?.schedule));
     const schedule = draft?.schedule;
     const scheduleMatchesCart = !!schedule && schedule.branchId === cart.branchId
         && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
-        && schedule.fingerprint === createCartFingerprint(cart.items) && schedule.date >= (features?.today ?? "");
+        && schedule.fingerprint === createCartFingerprint(cart.items) && deliveryScheduleIsFuture(schedule, now);
     const modern = modernDeliveryEnabled(features);
-    const deliveryMode = storefrontFulfilment(features, draft) === "delivery";
+    const deliveryMode = storefrontFulfilment(features, draft, preference) === "delivery";
     const deliveryReady = features?.deliveryLocalityCheck && features?.deliveryAddressBoundaries && features.deliveryCheckout;
 
     return (

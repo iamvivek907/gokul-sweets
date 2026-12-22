@@ -7,9 +7,12 @@ export type DeliveryLocationDraft = {
     postalCode: string;
     addressLine: string;
     point: {latitude: number; longitude: number};
-    schedule?: {date: string; windowId: number; branchId: number; fingerprint: string; label: string};
+    schedule?: {date: string; startsAt: string; windowId: number; branchId: number; fingerprint: string; label: string};
 };
 
+// Persist only the non-personal ordering method in this tab. Never persist an address,
+// coordinates, customer identity, or a provisional reservation in browser storage.
+const modeKey = "gokul-delivery-mode";
 let draft: DeliveryLocationDraft | undefined;
 let stopIdentityWatch: (() => void) | undefined;
 const listeners = new Set<() => void>();
@@ -18,15 +21,26 @@ export function getDeliveryLocationDraft() {
     return draft;
 }
 
-export function setDeliveryLocationDraft(value: DeliveryLocationDraft | undefined) {
-    draft = value;
-    if (value && !stopIdentityWatch) {
+export function hasDeliveryModePreference() {
+    if (draft) return true;
+    try {return typeof window !== "undefined" && sessionStorage.getItem(modeKey) === "delivery";}
+    catch {return false;}
+}
+
+function watchIdentity() {
+    if (typeof window !== "undefined" && !stopIdentityWatch) {
         stopIdentityWatch = subscribeCustomerIdentityChanges(
             () => setDeliveryLocationDraft(undefined), {revalidateOnResume: false});
-    } else if (!value && stopIdentityWatch) {
-        stopIdentityWatch();
-        stopIdentityWatch = undefined;
     }
+}
+
+export function setDeliveryLocationDraft(value: DeliveryLocationDraft | undefined) {
+    draft = value;
+    try {
+        if (value) sessionStorage.setItem(modeKey, "delivery");
+        else sessionStorage.removeItem(modeKey);
+    } catch { /* Storage denial must not prevent the in-memory journey. */ }
+    watchIdentity();
     listeners.forEach(listener => listener());
 }
 
@@ -35,6 +49,7 @@ export function hasDeliveryLocationDraft() {
 }
 
 export function subscribeDeliveryLocationDraft(listener: () => void) {
+    watchIdentity();
     listeners.add(listener);
     return () => {listeners.delete(listener);};
 }

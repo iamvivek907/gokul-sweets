@@ -6,6 +6,7 @@ import {useEffect, useState, type FormEvent} from "react";
 import {listDeliveryZones, listEligibleDeliveryProducts, saveDeliveryZone, type DeliveryZone, type EligibleDeliveryProduct, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
 import {DeliveryCapacitySettings} from "@/components/admin/DeliveryCapacitySettings";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import {zoneConfigurationChanged} from "@/lib/deliveryZoneForm";
 import {DeliveryBoundarySettings} from "@/components/admin/DeliveryBoundarySettings";
 
 const empty: ZoneConfiguration = {locality: "", postalCode: "", opensAt: "10:00", closesAt: "20:00",
@@ -13,11 +14,12 @@ const empty: ZoneConfiguration = {locality: "", postalCode: "", opensAt: "10:00"
 const field = "mt-1 block min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-stone-900";
 const secondary = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
 
-export function DeliveryZonesSettings({branchId, authorization}: {branchId: number; authorization: string}) {
+export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}: {branchId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void}) {
     const features = useStorefrontFeatures();
     const [zones, setZones] = useState<DeliveryZone[]>([]);
     const [products, setProducts] = useState<EligibleDeliveryProduct[]>([]);
     const [form, setForm] = useState<ZoneConfiguration>(empty);
+    const [baseline, setBaseline] = useState<ZoneConfiguration>(empty);
     const [zoneId, setZoneId] = useState<number>();
     const [formOpen, setFormOpen] = useState(false);
     const [mapZone, setMapZone] = useState<DeliveryZone>();
@@ -49,11 +51,27 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
         return () => controller.abort();
     }, [branchId, authorization, reload]);
 
-    function edit(zone?: DeliveryZone) {
+    const dirty = formOpen && zoneConfigurationChanged(baseline, form);
+    useEffect(() => {
+        onUnsavedChange?.(dirty || busy);
+        return () => onUnsavedChange?.(false);
+    }, [dirty, busy, onUnsavedChange]);
+    useEffect(() => {
+        if (!dirty && !busy) return;
+        const beforeUnload = (event: BeforeUnloadEvent) => {event.preventDefault(); event.returnValue = "";};
+        window.addEventListener("beforeunload", beforeUnload);
+        return () => window.removeEventListener("beforeunload", beforeUnload);
+    }, [dirty, busy]);
+    function canLeave() {
+        return !busy && (!dirty || window.confirm("Discard your unsaved delivery zone changes?"));
+    }
+    function edit(zone?: DeliveryZone, saved = false) {
+        if (!saved && !canLeave()) return;
         setMapZone(undefined); setScheduleZone(undefined);
         setZoneId(zone?.id);
-        setForm(zone ? {locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt.slice(0, 5),
-            closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds} : empty);
+        const next = zone ? {locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt.slice(0, 5),
+            closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds} : empty;
+        setBaseline(next); setForm(next);
         setFormOpen(true);
         setProductSearch("");
         setNotice("");
@@ -76,7 +94,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
             });
             setZones(current => [...current.filter(zone => zone.id !== updated.id), updated]
                 .sort((a, b) => a.locality.localeCompare(b.locality)));
-            edit(updated);
+            edit(updated, true);
             setNotice("Zone saved. Review coverage and configure recurring delivery hours and riders once.");
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : "Could not save the delivery zone.");
@@ -116,11 +134,12 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
             {features?.deliveryAddressBoundaries === true && <button type="button" className="mt-1 min-h-11 px-3 text-sm font-semibold text-[#7a1625] underline"
                 disabled={busy} aria-label={`Coverage map for ${zone.locality}`}
                 aria-expanded={mapZone?.id === zone.id} onClick={() => {
+                    if (!canLeave()) return;
                     setMapZone(zone); setScheduleZone(undefined); setZoneId(zone.id); setFormOpen(false); setError(""); setNotice("");
                 }}>Coverage map</button>}
             {features?.deliveryCapacity === true && <button type="button" className="min-h-11 rounded-lg px-3 text-sm font-semibold text-[#7a1625] underline" disabled={busy}
                 aria-label={`Delivery schedule for ${zone.locality}`} aria-expanded={scheduleZone?.id === zone.id}
-                onClick={()=>{setScheduleZone(zone);setMapZone(undefined);setZoneId(zone.id);setFormOpen(false);setError("");setNotice("");}}>Schedule & riders</button>}
+                onClick={()=>{if (!canLeave()) return;setScheduleZone(zone);setMapZone(undefined);setZoneId(zone.id);setFormOpen(false);setError("");setNotice("");}}>Schedule & riders</button>}
             </div>
         </li>)}</ul>}
         {features?.deliveryAddressBoundaries === true && mapZone && <DeliveryBoundarySettings key={`boundary-${mapZone.id}`}
@@ -128,6 +147,7 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
             authorization={authorization} center={center} />}
         {formOpen && <form onSubmit={save} className="grid gap-4 rounded-xl bg-stone-50 p-4 sm:grid-cols-2">
             <h4 className="text-lg font-bold sm:col-span-2">{selectedZone ? "Edit delivery zone" : "New delivery zone"}</h4>
+            {dirty && <p className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950 sm:col-span-2" role="status">Unsaved changes</p>}
             <label className="text-sm font-semibold">Locality<input className={field} required minLength={2} maxLength={120}
                 value={form.locality} readOnly={Boolean(selectedZone)}
                 onChange={event => setForm(current => ({...current, locality: event.target.value}))} /></label>
@@ -168,10 +188,10 @@ export function DeliveryZonesSettings({branchId, authorization}: {branchId: numb
             <p className="text-sm text-stone-700 sm:col-span-2">Enabling a zone does not guarantee checkout availability. Published coverage, active windows and eligible riders are checked separately.</p>
             <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || (form.active && !form.riderPaused && form.productIds.length === 0) || retired.length > 0}
                 className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">{busy ? "Saving…" : "Save zone"}</button>
-                <button type="button" className={secondary} disabled={busy} onClick={() => {setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
+                <button type="button" className={secondary} disabled={busy} onClick={() => {if (!canLeave()) return;setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
             </div>
         </form>}
-        {formOpen && features?.deliveryCapacity === true && selectedZone && <button type="button" className={secondary} disabled={busy} onClick={()=>{setScheduleZone(selectedZone);setFormOpen(false);}}>Open schedule & riders</button>}
+        {formOpen && features?.deliveryCapacity === true && selectedZone && <button type="button" className={secondary} disabled={busy} onClick={()=>{if (!canLeave()) return;setScheduleZone(selectedZone);setFormOpen(false);}}>Open schedule & riders</button>}
         {scheduleZone && features?.deliveryCapacity === true && <div className="rounded-xl bg-stone-50 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Schedule · {scheduleZone.locality}</h3><button type="button" className={secondary} onClick={()=>{setScheduleZone(undefined);setZoneId(undefined);}}>Close schedule</button></div>
             <DeliveryCapacitySettings key={scheduleZone.id} branchId={branchId} zoneId={scheduleZone.id} authorization={authorization}/>

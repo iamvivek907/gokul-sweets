@@ -257,6 +257,25 @@ WHERE w.id = ? AND z.branch_id = ? AND (NOT ? OR (
                                     java.time.OffsetDateTime.now(inventoryClock))
                             != 1)
                 throw new IllegalArgumentException("Rider or branch window is unavailable.");
+            // The recurring generator takes the same rider lock and rejects overlapping
+            // availability. Manual changes must not create the capacity it deliberately skips.
+            if (available
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+                                    SELECT EXISTS(
+                                        SELECT 1 FROM delivery_rider_availability a
+                                        JOIN delivery_capacity_windows w ON w.id=a.window_id
+                                        JOIN delivery_capacity_windows target ON target.id=?
+                                        WHERE a.rider_id=? AND a.available AND w.id<>target.id
+                                        AND w.service_date=target.service_date
+                                        AND w.starts_at<target.ends_at AND w.ends_at>target.starts_at)
+                                    """,
+                                    Boolean.class,
+                                    windowId,
+                                    riderId)))
+                throw new IllegalArgumentException(
+                        "Rider is already available in an overlapping delivery window.");
             if (!available
                     && jdbc.queryForObject(
                                     """

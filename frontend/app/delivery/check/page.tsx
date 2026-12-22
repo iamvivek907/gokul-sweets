@@ -960,7 +960,7 @@ function DeliveryFlow() {
             locality,
             postalCode,
             point: {latitude, longitude},
-            schedule: {date: window.serviceDate, windowId: window.id, branchId, fingerprint: checked.fingerprint,
+            schedule: {date: window.serviceDate, startsAt: window.startsAt, windowId: window.id, branchId, fingerprint: checked.fingerprint,
                 label: `${window.startsAt.slice(0, 5)}–${window.endsAt.slice(0, 5)} IST`},
         });
         router.push("/menu");

@@ -11,7 +11,7 @@ import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {useState, useEffect, useSyncExternalStore} from "react";
 import {startOfferArrival} from "@/lib/offerArrival";
 import Image from "next/image";
-import {hasDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {hasDeliveryLocationDraft, hasDeliveryModePreference, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import {useCart} from "@/hooks/useCart";
 
@@ -49,6 +49,8 @@ export default function FloatingCartButton() {
         return () => media.removeEventListener("change", update);
     }, []);
     const locationSet = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryLocationDraft, () => false);
+    const preferred = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryModePreference, () => false);
+    const restoreDelivery = modernDeliveryEnabled(features) && preferred && !locationSet;
     const delivery = features?.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout && locationSet && (modernDeliveryEnabled(features) || !cart.meals?.length);
     const quick = mobile && features?.simplifiedCheckout;
     const consolidated=quick&&features?.checkoutExperienceV2&&features.acceptedCheckoutQuote;
@@ -76,8 +78,8 @@ export default function FloatingCartButton() {
 
             <Link
                 data-ordering-target="cart"
-                onNavigate={()=>{if(consolidated && !delivery)startOfferArrival();}}
-                href={delivery ? "/delivery/check" : consolidated ? "/checkout/mobile" : quick ? "/checkout/pickup" : "/cart"}
+                onNavigate={()=>{if(consolidated && !delivery && !restoreDelivery)startOfferArrival();}}
+                href={restoreDelivery ? "/delivery/check?location=1" : delivery ? "/delivery/check" : consolidated ? "/checkout/mobile" : quick ? "/checkout/pickup" : "/cart"}
                 className="
                     flex
                     min-h-16
@@ -104,7 +106,7 @@ export default function FloatingCartButton() {
                         <span className="reference-cart-photos flex shrink-0 gap-1" aria-hidden="true">{cart.items.slice(0,2).map(item=><span className="relative grid size-8 place-items-center overflow-hidden rounded-lg" key={item.product.id}>{item.product.imageUrl?<Image src={item.product.imageUrl} alt="" width={32} height={32} className="size-full object-cover"/>:<span>G</span>}</span>)}</span>
                         <strong><span className="reference-cart-count">{cartDisplayCount(cart).meals>0?<>{cartDisplayCount(cart).meals} <T text={cartDisplayCount(cart).meals===1?"meal":"meals"}/>{cartDisplayCount(cart).items>0&&<> + {cartDisplayCount(cart).items} <T text="items"/></>}</>:<>{itemCount} <T text={itemCount===1?"item":"items"}/></>}</span><span className="reference-cart-total">{formatCurrency(total)}</span></strong>
                     </span>
-                    <span className="reference-cart-action"><T text="View cart"/> <span aria-hidden="true">→</span></span>
+                    <span className="reference-cart-action"><T text={restoreDelivery ? "Choose address" : "View cart"}/> <span aria-hidden="true">→</span></span>
                 </> : <>
                 <div
                     className="
@@ -161,7 +163,7 @@ export default function FloatingCartButton() {
                                 text-white!
                             "
                         >
-                            <T text={delivery ? "View cart" : consolidated ? premium ? "View cart" : "Continue" : quick ? "Choose pickup" : "View Cart"} /></p>
+                            <T text={restoreDelivery ? "Choose delivery address" : delivery ? "View cart" : consolidated ? premium ? "View cart" : "Continue" : quick ? "Choose pickup" : "View Cart"} /></p>
 
                     </div>
 

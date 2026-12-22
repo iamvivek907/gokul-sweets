@@ -1016,6 +1016,9 @@ try {
     await page.setViewportSize({width:390,height:844});
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
+    await page.reload();
+    await fulfilment.getByText("Choose delivery address",{exact:true}).waitFor();
+    assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);
     await fulfilment.getByRole("button", {name: "Pickup", exact: true}).click();
     await fulfilment.getByRole("link", {name: "Delivery", exact: true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road", {exact: true}).count(), 0);

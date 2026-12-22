@@ -12,22 +12,27 @@ export default function FloatingMenuCategories({categories,selectedId,allSelecte
     const triggerRef=useRef<HTMLButtonElement>(null);
     const [triggerSize,setTriggerSize]=useState({width:136,height:48});
     useEffect(()=>{
-        const dock=hasCart?document.querySelector<HTMLElement>(".gokul-floating-cart"):null;
-        const navigation=document.querySelector<HTMLElement>(".customer-bottom-navigation");
+        let dock: HTMLElement | null = null, navigation: HTMLElement | null = null;
+        let frame = 0;
         const update=()=>{
+            frame=0;
+            const nextDock=hasCart?document.querySelector<HTMLElement>(".gokul-floating-cart"):null;
+            const nextNavigation=document.querySelector<HTMLElement>(".customer-bottom-navigation");
+            if (dock!==nextDock) {if(dock)observer.unobserve(dock);dock=nextDock;if(dock)observer.observe(dock);}
+            if (navigation!==nextNavigation) {if(navigation)observer.unobserve(navigation);navigation=nextNavigation;if(navigation)observer.observe(navigation);}
             const rect=triggerRef.current?.getBoundingClientRect();
             if(rect)setTriggerSize(previous=>{const width=Math.ceil(rect.width),height=Math.ceil(rect.height);return previous.width===width&&previous.height===height?previous:{width,height};});
             setCartHeight(dock?Math.ceil(dock.getBoundingClientRect().height):0);
             setBottom(Math.ceil(Math.max(dock?innerHeight-dock.getBoundingClientRect().top+12:0,(navigation?.offsetHeight??56)+12)));
         };
-        const observer=new ResizeObserver(update);
-        if(dock)observer.observe(dock);
-        if(navigation)observer.observe(navigation);
+        const schedule=()=>{if(!frame)frame=requestAnimationFrame(update);};
+        const observer=new ResizeObserver(schedule);
         if(triggerRef.current)observer.observe(triggerRef.current);
-        const mutations=new MutationObserver(update);mutations.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["style"]});
-        window.addEventListener("resize",update);
-        queueMicrotask(update);
-        return()=>{mutations.disconnect();observer.disconnect();window.removeEventListener("resize",update);};
+        const mutations=new MutationObserver(schedule);mutations.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["style"]});
+        window.addEventListener("resize",schedule);
+        window.visualViewport?.addEventListener("resize",schedule);
+        schedule();
+        return()=>{cancelAnimationFrame(frame);mutations.disconnect();observer.disconnect();window.removeEventListener("resize",schedule);window.visualViewport?.removeEventListener("resize",schedule);};
     },[hasCart]);
     function select(id:number|null){setOpener(null);onSelect(id);}
     return <div className="menu-floating-categories" style={{"--category-trigger-width":`${triggerSize.width}px`,"--category-trigger-height":`${triggerSize.height}px`,"--floating-cart-height":`${cartHeight}px`,"--floating-menu-bottom":`${bottom}px`} as CSSProperties}>

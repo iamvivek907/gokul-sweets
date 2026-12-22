@@ -114,6 +114,18 @@ try {
     await page.waitForTimeout(200);
     assert.equal(await page.getByText("OLD-BRANCH-101",{exact:true}).count(),0);
     assert.equal(await page.getByText("NEW-BRANCH-202",{exact:true}).count(),1);
+    await page.getByRole("link",{name:"Set up riders and delivery zones"}).click();
+    await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    await page.getByRole("button",{name:"New zone"}).click();
+    await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await page.getByLabel("Locality",{exact:true}).inputValue(),"Unsaved locality");
+    page.once("dialog",dialog=>dialog.accept());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    await page.getByLabel("Locality",{exact:true}).waitFor({state:"hidden"});
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-setup-390.png",fullPage:true});
+
 } finally {
     await browser.close();
 }

@@ -13,7 +13,8 @@ import {useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNod
 import {useRouter} from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
-import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {getDeliveryLocationDraft, hasDeliveryModePreference, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import StorefrontFulfilment from "./StorefrontFulfilment";
 import FloatingCartButton from "@/components/menu/FloatingCartButton";
 import CampaignMedia from "@/components/menu/CampaignMedia";
@@ -76,6 +77,7 @@ export default function CustomerHomeExperience({fallback}: {fallback: ReactNode}
 function Storefront({features}: {features: StorefrontFeatures}) {
     const translate = useTranslation();
     const deliveryLocation = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
+    const deliveryPreferred = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryModePreference, () => false);
     const locationFirst = features.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout;
     const directOrdering = usesDirectOrderingHome(features);
     const compactHome = directOrdering && (features.futuristicStorefrontV2 || features.checkoutExperienceV2);
@@ -208,7 +210,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
             {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">
                 <T text="Explore delivery by area"/><LinkFeedback/>
             </Link>}
-            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : "/checkout/pickup"} className="inline-flex min-h-11 items-center underline">
+            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : locationFirst && modernDeliveryEnabled(features) && deliveryPreferred ? "/delivery/check?location=1&from=home" : "/checkout/pickup"} className="inline-flex min-h-11 items-center underline">
                 <T text="Order for later"/><LinkFeedback/>
             </Link>
         </div>}
@@ -272,7 +274,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         </section>}
         {!compactHome && <section className={styles.later}>
             <div><p className={styles.eyebrow}>Good things are worth planning</p><h2>Your next sweet occasion,<br /><em>sorted.</em></h2><p><T text="Choose your favourites. We'll show pickup dates that fit your whole cart." /></p></div>
-            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : "/checkout/pickup"} className={styles.primary}><T text="Order for later" /><LinkFeedback /></Link>
+            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : locationFirst && modernDeliveryEnabled(features) && deliveryPreferred ? "/delivery/check?location=1&from=home" : "/checkout/pickup"} className={styles.primary}><T text="Order for later" /><LinkFeedback /></Link>
         </section>}
         {special && <section className="mb-8 grid items-center gap-5 rounded-3xl border border-[#eadfd6] bg-white p-5 md:grid-cols-2">
             <CampaignMedia key={`${special.id}:${special.updatedAt}`} campaign={special} accessible={features.accessibleOrderingV2} onUnavailable={() => mediaFailure(special)} />
