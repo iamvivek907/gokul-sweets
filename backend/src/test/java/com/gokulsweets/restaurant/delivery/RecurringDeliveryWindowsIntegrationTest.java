@@ -121,6 +121,15 @@ WHERE w.zone_id=? AND a.rider_id=? AND a.available
                                 List.of(rider)));
         recurring.materialize(overlap.id());
         assertThat(count(zone)).isEqualTo(7);
+        var latePlan =
+                new RecurringDeliveryWindows.Configuration(
+                        LocalTime.of(12, 0), LocalTime.of(13, 0), 127, 1, true, List.of(rider));
+        var late = recurring.save(branch, zone, latePlan);
+        jdbc.update("UPDATE branches SET closing_time='11:30' WHERE id=?", branch);
+        assertThatThrownBy(() -> recurring.save(branch, zone, latePlan))
+                .isInstanceOf(IllegalArgumentException.class);
+        recurring.materialize(late.id());
+        assertThat(count(zone)).isEqualTo(7);
         flags.setDeliveryDispatchPilot(false);
         assertThat(recurring.activeTemplateIds()).isEmpty();
     }

@@ -20,6 +20,8 @@ try {
     let returned = false;
     let reprepare = false;
     let branchRace = false;
+    let routingReady = false;
+    let draftVersion = "draft-2";
     let releaseOld;
     let oldRequested;
     const oldResponse = new Promise(resolve => {releaseOld = resolve;});
@@ -38,11 +40,16 @@ try {
                 permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
         }
+        if (path === "/api/storefront/features") {
+            return route.fulfill({headers,json:{deliveryLocalityCheck:true}});
+        }
         if (path === "/api/admin/branches/2/zones/generation") {
-            return route.fulfill({headers,json:{state:"READY",draft_id:"draft-2",mode:"SHADOW",max_ride_mins:30,tiers:[],coverage_status:"REVIEW_ONLY",routing_configured:false,routing_verified:false,draft_has_verified_geometry:false}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,mode:"SHADOW",max_ride_mins:30,tiers:[],coverage_status:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/topology/map") {
-            return route.fulfill({headers,json:{type:"FeatureCollection",features:[{type:"Feature",geometry:{type:"Point",coordinates:[84,26]},properties:{kind:"branch",branchId:2}}]}});
+            const features=[{type:"Feature",geometry:{type:"Point",coordinates:[84,26]},properties:{kind:"branch",branchId:2}}];
+            if(routingReady)features.push({type:"Feature",geometry:{type:"Polygon",coordinates:[[[84,26],[84.01,26],[84.01,26.01],[84,26]]]},properties:{kind:"tier",branchId:2,version:draftVersion,source:"VALHALLA",tier:1,zoneId:1,published:false}});
+            return route.fulfill({headers,json:{type:"FeatureCollection",features}});
         }
         if (branchRace && path === dispatch) {
             oldRequested();
@@ -127,6 +134,18 @@ try {
     assert.equal(await readiness.getByRole("button",{name:"Review & publish coverage"}).isDisabled(),true);
     await readiness.getByRole("button",{name:"Check routing configuration"}).click();
     await readiness.getByText("Routing service: Missing",{exact:true}).waitFor();
+    const coverage=page.getByRole("region",{name:"Automated coverage"});
+    routingReady=true;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
+    await readiness.getByRole("button",{name:"Review & publish coverage"}).click();
+    const publish=coverage.getByRole("button",{name:"Publish coverage",exact:true});
+    assert.equal(await publish.isEnabled(),true);
+    draftVersion="draft-3";
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
+    assert.equal(await publish.isDisabled(),true,"a newer draft invalidates the old review");
+    await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByRole("button",{name:"New zone"}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
     page.once("dialog",dialog=>dialog.dismiss());
@@ -136,6 +155,14 @@ try {
     await page.getByRole("button",{name:"Riders",exact:true}).click();
     await page.getByLabel("Locality",{exact:true}).waitFor({state:"hidden"});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-setup-390.png",fullPage:true});
+    await page.goto(base+"/admin");
+    for(const label of ["Open order desk","Live dispatch"]){
+        const action=page.getByRole("link",{name:label,exact:true});
+        await action.waitFor();
+        const colors=await action.evaluate(node=>({foreground:getComputedStyle(node).color,background:getComputedStyle(node).backgroundColor}));
+        assert.equal(colors.foreground,"rgb(255, 255, 255)","primary link must use white text");
+        assert.equal(colors.background,"rgb(20, 57, 54)","primary link must use dark teal");
+    }
 
 } finally {
     await browser.close();

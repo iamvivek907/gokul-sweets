@@ -61,7 +61,7 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
     return <section aria-label="Recurring delivery schedule" className="space-y-3 rounded-xl border border-stone-300 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div><h3 className="font-bold text-stone-900">Recurring delivery schedule</h3>
-                <p className="mt-1 text-sm text-stone-700">Set your usual delivery hours and riders once. New windows are generated for the next seven days.</p></div>
+                <p className="mt-1 text-sm text-stone-700">Set your usual delivery hours and riders once. New windows are generated for the next seven days, within branch hours. Changes affect new windows only; existing bookings and manual overrides remain unchanged.</p></div>
             {available && <button type="button" disabled={busy} onClick={() => {setForm(empty);setEditingId(null);setEditing(true);setMessage("");}}
                 className="min-h-11 rounded-lg border border-[#7a1625] px-3 font-semibold text-[#7a1625]">Add recurring window</button>}
         </div>

@@ -126,6 +126,18 @@ class DeliveryCapacityServiceIntegrationTest {
         flags.setDeliveryAddressBoundaries(false);
         jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        assertThatThrownBy(
+                        () ->
+                                service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(11, 0),
+                                                LocalTime.NOON,
+                                                1,
+                                                false)))
+                .isInstanceOf(IllegalArgumentException.class);
         jdbc.update("UPDATE branches SET closing_time='21:00' WHERE id=?", branch);
         when(stock.windowUnavailable(eq(branch), eq(TODAY), any(), any(), eq(items), eq(false)))
                 .thenReturn(true);

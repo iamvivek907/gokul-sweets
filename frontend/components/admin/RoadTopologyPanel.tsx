@@ -39,6 +39,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const [reviewedVersion, setReviewedVersion] = useState<string>();
     const [showRouting, setShowRouting] = useState(false);
     const [revision, setRevision] = useState(0);
+    const [loadedRevision, setLoadedRevision] = useState(-1);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [loadError, setLoadError] = useState("");
@@ -66,15 +67,14 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
                 const current: Status = await response.json();
                 if (controller.signal.aborted) return;
                 setStatus(current);
+                setLoadedRevision(revision);
                 setFeedback(previous => current.state === "READY" && /queued/i.test(previous) ? "" : previous);
                 setLoadError("");
 
                 const generating = current.state === "RUNNING" || current.state === "QUEUED";
-                if (generating || current.mode === "PILOT") {
-                    const untilExpiry = current.coverage_status === "ACTIVE" && current.published_expires_at_ms
-                        ? Math.max(1000, current.published_expires_at_ms - Date.now() + 250) : 30000;
-                    timer = window.setTimeout(loadStatus, generating ? 5000 : Math.min(30000, untilExpiry));
-                }
+                const untilExpiry = current.coverage_status === "ACTIVE" && current.published_expires_at_ms
+                    ? Math.max(1000, current.published_expires_at_ms - Date.now() + 250) : 30000;
+                timer = window.setTimeout(loadStatus, generating ? 5000 : Math.min(30000, untilExpiry));
             } catch {
                 if (controller.signal.aborted) return;
                 setLoadError("Could not read automated coverage settings.");
@@ -168,10 +168,11 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
     const pairs = mapFeatures.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
     const canPublish = !!status.draft_id && status.draft_id !== status.published_id
-        && status.state === "READY" && !loadError && !mapError && !!center
+        && status.state === "READY" && loadedRevision === revision && !loadError && !mapError && !!center
         && status.routing_verified === true && status.draft_has_verified_geometry === true
         && draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
-    const blockedReason = !center ? "Set the branch location before reviewing coverage."
+    const blockedReason = loadedRevision !== revision ? "Refreshing coverage status…"
+        : !center ? "Set the branch location before reviewing coverage."
         : loadError || mapError ? "Refresh the coverage status and map before publishing."
         : status.routing_configured === false ? "The road routing service is not configured."
         : status.routing_verified !== true ? "The road routing profile has not been verified."
@@ -209,17 +210,18 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         </div>
         <div className="space-y-3 rounded-xl border border-stone-300 bg-stone-50 p-4" aria-label="Coverage readiness">
             <h3 className="font-bold">{live ? "Coverage is live" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
-            {!canPublish && !live && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
+            {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
             <dl className="grid gap-2 text-sm">
                 {[["Branch location", center ? "Available" : "Required"], ["Coverage draft", status.draft_id ? "Generated" : "Required"],
                     ["Verified road routing", status.routing_verified === true && status.draft_has_verified_geometry === true ? "Available" : "Required"],
-                    ["Coverage approval", status.published_id ? "Published" : "Pending"]].map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-2"><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
+                    ["Coverage approval", status.draft_id && status.draft_id !== status.published_id ? "Pending" : status.published_id ? "Published" : "Pending"]].map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-2"><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
             </dl>
             <button type="button" className={control} aria-expanded={showRouting} onClick={()=>setShowRouting(v=>!v)}>Check routing configuration</button>
             {showRouting && <div className="text-sm text-stone-800 space-y-2"><p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
                 <p>Routing profile: {status.routing_verified ? "Verified" : "Not verified"}</p>
                 <p>Draft road geometry: {status.draft_has_verified_geometry ? "Verified geometry available" : "No verified geometry"}</p>
-                <p>Ask the deployment operator to check Valhalla availability, dataset revision and measured two-wheeler routes. Unverified estimates cannot enable delivery.</p></div>}
+                <p>Ask the deployment operator to check Valhalla availability, dataset revision and measured two-wheeler routes. Unverified estimates cannot enable delivery.</p>
+                <ul className="list-disc pl-5 break-all"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul></div>}
             <button type="button" className={primary} disabled={busy||!canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
         </div>
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}

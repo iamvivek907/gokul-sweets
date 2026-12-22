@@ -222,7 +222,8 @@ public class DeliveryStockCheck {
                             policy.getControlMode() == InventoryControlMode.DAILY_PRODUCTION;
                     boolean futurePlanMissing =
                             date.isAfter(today)
-                                    && (!dailyProduction || allocation.getExpectedReadyAt() == null);
+                                    && (!dailyProduction
+                                            || allocation.getExpectedReadyAt() == null);
                     if (futurePlanMissing
                             || (allocation.getExpectedReadyAt() != null
                                     && windowStart.isBefore(allocation.getExpectedReadyAt()))

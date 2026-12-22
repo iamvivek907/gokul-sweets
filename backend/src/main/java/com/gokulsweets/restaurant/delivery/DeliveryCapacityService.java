@@ -105,7 +105,9 @@ public class DeliveryCapacityService {
                     jdbc
                             .query(
                                     """
-SELECT opens_at, closes_at FROM delivery_zones WHERE id = ? AND branch_id = ? FOR UPDATE
+SELECT greatest(z.opens_at,b.opening_time), least(z.closes_at,b.closing_time)
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.branch_id=? FOR UPDATE OF z
 """,
                                     (rs, row) ->
                                             new LocalTime[] {
@@ -120,7 +122,8 @@ SELECT opens_at, closes_at FROM delivery_zones WHERE id = ? AND branch_id = ? FO
             if (!input.endsAt().isAfter(input.startsAt())
                     || input.startsAt().isBefore(zone[0])
                     || input.endsAt().isAfter(zone[1]))
-                throw new IllegalArgumentException("Window must fit inside zone operating hours.");
+                throw new IllegalArgumentException(
+                        "Window must fit inside branch and zone operating hours.");
             var result =
                     jdbc.query(
                             """
@@ -440,7 +443,8 @@ RETURNING id, reserved_count
                     }
                 }
                 if (matching.size() > 1)
-                    return unavailable("This pin matches multiple delivery areas. Contact the branch.");
+                    return unavailable(
+                            "This pin matches multiple delivery areas. Contact the branch.");
                 zoneIds = matching;
             }
             if (zoneIds.isEmpty()) {

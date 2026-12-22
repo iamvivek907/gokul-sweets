@@ -82,9 +82,12 @@ public class RecurringDeliveryWindows {
         try {
             return jdbc
                     .query(
-                            "SELECT opens_at, closes_at FROM delivery_zones WHERE id=? AND"
-                                    + " branch_id=?"
-                                    + (lock ? " FOR UPDATE" : ""),
+                            """
+SELECT greatest(z.opens_at,b.opening_time), least(z.closes_at,b.closing_time)
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.branch_id=?
+"""
+                                    + (lock ? " FOR UPDATE OF z" : ""),
                             (rs, row) ->
                                     new LocalTime[] {
                                         rs.getTime(1).toLocalTime(), rs.getTime(2).toLocalTime()
@@ -142,7 +145,8 @@ public class RecurringDeliveryWindows {
                                     || input.endsAt().isAfter(hours[1])))
                     || input.weekdayMask() < 1
                     || input.weekdayMask() > 127)
-                throw new IllegalArgumentException("Recurring hours must fit inside zone hours.");
+                throw new IllegalArgumentException(
+                        "Recurring hours must fit inside branch and zone hours.");
             var riders = input.riderIds().stream().distinct().sorted().toList();
             if (riders.size() != input.riderIds().size()
                     || riders.size() > 100
@@ -325,7 +329,9 @@ RETURNING id
 INSERT INTO delivery_capacity_windows
     (zone_id, service_date, starts_at, ends_at, rider_capacity, paused)
 SELECT z.id, ?, ?, ?, ?, false FROM delivery_zones z
-WHERE z.id=? AND z.active AND NOT z.rider_paused AND z.opens_at<=? AND z.closes_at>=?
+JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.active AND NOT z.rider_paused
+  AND greatest(z.opens_at,b.opening_time)<=? AND least(z.closes_at,b.closing_time)>=?
 ON CONFLICT (zone_id, service_date, starts_at, ends_at) DO NOTHING
 RETURNING id
 """,

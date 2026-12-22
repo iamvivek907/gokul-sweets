@@ -235,6 +235,7 @@ html:lang(hi) :is(h1,h2,h3){line-height:1.4;font-weight:700}html:lang(hi) .langu
 
 /* Explicit foreground on admin action links: global unlayered anchor reset must not
    override utility-layer text-white. Scope to the admin shell and paired action skin. */
+.gokul-admin-shell a.text-white { color:#fff; }
 .gokul-admin-shell .gokul-admin-primary { background:#143936; color:#fff; }
 .gokul-admin-shell .gokul-admin-primary:hover { background:#20504b; color:#fff; }
 .gokul-admin-shell .gokul-admin-primary:active { background:#102e2b; color:#fff; }
