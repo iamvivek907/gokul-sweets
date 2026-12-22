@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import {useSyncExternalStore} from "react";
+import {setDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {T} from "@/lib/language";
 import {getPendingOrderSnapshot, getServerPendingOrderSnapshot, parsePendingOrder, subscribeToPendingOrder} from "@/lib/pendingOrderStorage";
 
@@ -24,7 +25,7 @@ export default function FulfillmentNavigation({mode, available}: {mode: "pickup"
     return <nav aria-label="Fulfilment" className="mx-auto flex max-w-5xl gap-2 px-4 py-3">
         {mode === "pickup"
             ? <span aria-current="page" className={`${tab} bg-[#7a1625] text-white`}><T text="Pickup" /></span>
-            : <Link href="/cart" className={`${tab} border border-current`}><T text="Pickup" /></Link>}
+            : <Link href="/cart" onNavigate={() => setDeliveryLocationDraft(undefined)} className={`${tab} border border-current`}><T text="Pickup" /></Link>}
         {mode === "delivery"
             ? <span aria-current="page" className={`${tab} bg-[#7a1625] text-white`}><T text="Delivery" /></span>
             : <Link href="/delivery/check" className={`${tab} border border-current`}><T text="Delivery" /></Link>}

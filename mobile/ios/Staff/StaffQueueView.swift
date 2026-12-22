@@ -71,6 +71,7 @@ struct StaffQueueView: View {
                                 .onSubmit(signIn)
                             Button("Sign in", action: signIn)
                                 .buttonStyle(.borderedProminent)
+                                .font(.subheadline.weight(.semibold))
                                 .controlSize(.large)
                                 .disabled(request != nil)
                             if !status.isEmpty { Text(status).foregroundStyle(.primary) }

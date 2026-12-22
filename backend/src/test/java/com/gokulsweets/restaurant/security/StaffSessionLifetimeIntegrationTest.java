@@ -555,6 +555,62 @@ WHERE o.order_number=?
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    void riderNavigationUsesConfirmedPinOfOnlyTheNextActiveStop() {
+        var fixture = tripFixture(3);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        assertThat(deliveryTrips.riderTrips(fixture.token()).getFirst().stops())
+                .allSatisfy(
+                        stop -> {
+                            assertThat(stop.latitude()).isNull();
+                            assertThat(stop.longitude()).isNull();
+                        });
+        deliveryTrips.decide(fixture.token(), trip, true);
+        assertThat(deliveryTrips.riderTrips(fixture.token()).getFirst().stops())
+                .allSatisfy(
+                        stop -> {
+                            assertThat(stop.latitude()).isNull();
+                            assertThat(stop.longitude()).isNull();
+                        });
+        // Simulate the persisted state after dispatch, without the pickup-code workflow.
+        jdbc.update("UPDATE delivery_trips SET state='IN_PROGRESS' WHERE id=?", trip);
+        jdbc.update(
+                "UPDATE orders SET order_status='OUT_FOR_DELIVERY' WHERE id IN"
+                        + " (SELECT order_id FROM delivery_trip_stops WHERE trip_id=?)",
+                trip);
+        var stops = deliveryTrips.riderTrips(fixture.token()).getFirst().stops();
+        var next = stops.getFirst();
+        assertThat(next.latitude()).isEqualTo(26.801);
+        assertThat(next.longitude())
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                "SELECT longitude FROM delivery_order_points WHERE order_id=?",
+                                Double.class,
+                                next.orderId()));
+        assertThat(stops.subList(1, stops.size()))
+                .allSatisfy(
+                        stop -> {
+                            assertThat(stop.latitude()).isNull();
+                            assertThat(stop.longitude()).isNull();
+                        });
+        assertThat(deliveryTrips.staffBoard(fixture.branch()).getFirst().stops())
+                .allSatisfy(
+                        stop -> {
+                            assertThat(stop.latitude()).isNull();
+                            assertThat(stop.longitude()).isNull();
+                        });
+        jdbc.update("UPDATE orders SET order_status='DELIVERED' WHERE id=?", next.orderId());
+        var remaining = deliveryTrips.riderTrips(fixture.token()).getFirst().stops();
+        assertThat(remaining.getFirst().latitude()).isNull();
+        assertThat(remaining.get(1).longitude())
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                "SELECT longitude FROM delivery_order_points WHERE order_id=?",
+                                Double.class,
+                                remaining.get(1).orderId()));
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
     void groupedTripReservesAllOrdersAndBlocksDispatchAfterRiderLogout() {
         var fixture = tripFixture(3);
         long branch = fixture.branch(), window = fixture.window(), rider = fixture.rider();

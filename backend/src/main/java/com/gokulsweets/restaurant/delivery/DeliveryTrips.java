@@ -95,7 +95,9 @@ public class DeliveryTrips {
             int sequence,
             long eta,
             String address,
-            String customerPhone) {
+            String customerPhone,
+            Double latitude,
+            Double longitude) {
         /** Creates a stop summary with no rider contact information. */
         public StopView(
                 long orderId,
@@ -104,7 +106,7 @@ public class DeliveryTrips {
                 int sequence,
                 long eta,
                 String address) {
-            this(orderId, orderNumber, state, sequence, eta, address, null);
+            this(orderId, orderNumber, state, sequence, eta, address, null, null, null);
         }
     }
 
@@ -1110,12 +1112,17 @@ ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
                                             """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint,
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
-CASE WHEN t.rider_id=? AND t.state='IN_PROGRESS' AND o.order_status='OUT_FOR_DELIVERY'
+CASE WHEN next_stop.allowed THEN o.customer_phone END,
+CASE WHEN next_stop.allowed THEN p.latitude END,
+CASE WHEN next_stop.allowed THEN p.longitude END
+FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
+LEFT JOIN delivery_order_points p ON p.order_id=o.id
+CROSS JOIN LATERAL (
+    SELECT t.rider_id=? AND t.state='IN_PROGRESS' AND o.order_status='OUT_FOR_DELIVERY'
      AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops earlier JOIN orders open_order ON open_order.id=earlier.order_id
                     WHERE earlier.trip_id=t.id AND earlier.sequence<s.sequence
-                    AND open_order.order_status='OUT_FOR_DELIVERY')
-     THEN o.customer_phone END
-FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
+                    AND open_order.order_status='OUT_FOR_DELIVERY') AS allowed
+) next_stop
 WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
 """,
                                             (stop, i) ->
@@ -1126,7 +1133,9 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getInt(4),
                                                             stop.getLong(5),
                                                             stop.getString(6),
-                                                            stop.getString(7)),
+                                                            stop.getString(7),
+                                                            stop.getObject(8, Double.class),
+                                                            stop.getObject(9, Double.class)),
                                             rider,
                                             rider,
                                             rs.getObject(1, UUID.class),

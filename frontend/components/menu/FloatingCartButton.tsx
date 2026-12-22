@@ -8,9 +8,10 @@ import LinkFeedback from "@/components/common/LinkFeedback";
 
 import Link from "next/link";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
-import {useState, useEffect} from "react";
+import {useState, useEffect, useSyncExternalStore} from "react";
 import {startOfferArrival} from "@/lib/offerArrival";
 import Image from "next/image";
+import {hasDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {useCart} from "@/hooks/useCart";
 
 
@@ -46,6 +47,8 @@ export default function FloatingCartButton() {
         update(); media.addEventListener("change", update);
         return () => media.removeEventListener("change", update);
     }, []);
+    const locationSet = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryLocationDraft, () => false);
+    const delivery = features?.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout && locationSet && !cart.meals?.length;
     const quick = mobile && features?.simplifiedCheckout;
     const consolidated=quick&&features?.checkoutExperienceV2&&features.acceptedCheckoutQuote;
     const premium=mobile&&(features?.futuristicStorefrontV2===true||features?.checkoutExperienceV2===true)&&features?.contextualStorefrontV2===true;
@@ -72,8 +75,8 @@ export default function FloatingCartButton() {
 
             <Link
                 data-ordering-target="cart"
-                onNavigate={()=>{if(consolidated)startOfferArrival();}}
-                href={consolidated ? "/checkout/mobile" : quick ? "/checkout/pickup" : "/cart"}
+                onNavigate={()=>{if(consolidated && !delivery)startOfferArrival();}}
+                href={delivery ? "/delivery/check" : consolidated ? "/checkout/mobile" : quick ? "/checkout/pickup" : "/cart"}
                 className="
                     flex
                     min-h-16
@@ -97,7 +100,7 @@ export default function FloatingCartButton() {
             >
                 {premium ? <>
                     <span className="reference-cart-summary">
-                        <span className="reference-cart-photos" aria-hidden="true">{cart.items.slice(0,2).map(item=><span key={item.product.id}>{item.product.imageUrl?<Image src={item.product.imageUrl} alt="" fill sizes="36px"/>:<span>G</span>}</span>)}</span>
+                        <span className="reference-cart-photos flex shrink-0 gap-1" aria-hidden="true">{cart.items.slice(0,2).map(item=><span className="relative grid size-8 place-items-center overflow-hidden rounded-lg" key={item.product.id}>{item.product.imageUrl?<Image src={item.product.imageUrl} alt="" width={32} height={32} className="size-full object-cover"/>:<span>G</span>}</span>)}</span>
                         <strong><span className="reference-cart-count">{cartDisplayCount(cart).meals>0?<>{cartDisplayCount(cart).meals} <T text={cartDisplayCount(cart).meals===1?"meal":"meals"}/>{cartDisplayCount(cart).items>0&&<> + {cartDisplayCount(cart).items} <T text="items"/></>}</>:<>{itemCount} <T text={itemCount===1?"item":"items"}/></>}</span><span className="reference-cart-total">{formatCurrency(total)}</span></strong>
                     </span>
                     <span className="reference-cart-action"><T text="View cart"/> <span aria-hidden="true">→</span></span>

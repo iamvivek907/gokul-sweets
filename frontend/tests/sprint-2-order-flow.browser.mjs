@@ -20,6 +20,11 @@ const headers = {
 
 try {
     const context = await browser.newContext({viewport: {width: 390, height: 900}, serviceWorkers: "block"});
+    // The marker/confirmation tests need a loaded map, not network access to a live tile provider.
+    await context.route("https://tile.openstreetmap.org/**", route => route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'
+    }));
     await context.addInitScript(({branch, product}) => {
         Object.defineProperty(window, "BroadcastChannel", {value: undefined});
         if (!localStorage.getItem("gokul-selected-branch")) {
@@ -27,8 +32,15 @@ try {
             localStorage.setItem("gokul-cart", JSON.stringify({branchId: branch.id, items: [{product, quantity: 1}]}));
         }
         Object.defineProperty(navigator, "geolocation", {
-            value: {getCurrentPosition: (success, failure) => {
-                if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94}});
+            value: {getCurrentPosition: (success, failure, options) => {
+                window.__deliveryGpsOptions = options;
+                if (window.__deliveryTestGps === "hold") {
+                    const finish = (latitude = 26.85, longitude = 80.94) => success({coords: {latitude, longitude, accuracy: 180}});
+                    (window.__heldDeliveryTestGps ??= []).push({finish, fail: () => failure({code: 1})});
+                    window.__finishDeliveryTestGps = finish;
+                } else if (window.__deliveryTestGps === "previous") {
+                    success({coords: {latitude: 26.84, longitude: 80.93, accuracy: 15}});
+                } else if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94, accuracy: 180}});
                 else failure({code: 1});
             }}
         });
@@ -41,6 +53,14 @@ try {
     let key;
     let decisions = 0;
     let retainedPin = {};
+    let rejectSavedPin = false;
+    let rejectedPinWrites = 0;
+    let expectedQuoteLatitude = 26.85;
+    let newSavedAddress;
+    let heldAddressSave;
+    let newPinWrites = 0;
+    let newAddressPosts = 0;
+    let rejectNewPin = false;
     let quotes = 0;
     let reservationCount = 0;
     let abandoned = 0;
@@ -95,7 +115,7 @@ try {
         let json = [];
         if (path === "/api/storefront/features") json = {
             today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
-            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true
+            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
         };
         else if (path === "/api/branches") json = [branch, alternate];
         else if (path === "/api/branches/1") json = branch;
@@ -109,12 +129,32 @@ try {
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
                 json.addresses = customerPhone.endsWith("0001")
                     ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
-                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin}];
+                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin},
+                        ...(newSavedAddress ? [newSavedAddress] : [])];
+        } else if (path === "/api/customer/identity/account/addresses" && request.method() === "POST") {
+            const input = request.postDataJSON();
+            newAddressPosts++;
+            await heldAddressSave;
+            newSavedAddress = {id: 12, ...input};
+            json = newSavedAddress;
+        } else if (path.endsWith("/account/addresses/12/pin")) {
+            assert.equal(request.method(), "PUT");
+            const {latitude, longitude, ...details} = request.postDataJSON();
+            assert.deepEqual(details, {addressLine: newSavedAddress.addressLine, locality: newSavedAddress.locality, postalCode: newSavedAddress.postalCode});
+            assert.deepEqual({latitude, longitude}, {latitude: 26.85, longitude: 80.94});
+            if (rejectNewPin) return route.fulfill({status: 503, headers, json: {}});
+            newSavedAddress = {...newSavedAddress, latitude, longitude};
+            newPinWrites++;
+            return route.fulfill({status: 204, headers});
         } else if (path.endsWith("/account/addresses/10/pin")) {
             assert.equal(request.method(), "PUT");
             assert.deepEqual(request.postDataJSON(), {
                 latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"
             });
+            if (rejectSavedPin) {
+                rejectedPinWrites++;
+                return route.fulfill({status: 503, headers, json: {}});
+            }
             retainedPin = {latitude: 26.85, longitude: 80.94};
             return route.fulfill({status: 204, headers});
         }
@@ -161,12 +201,15 @@ try {
             }
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
-            assert.equal(request.postDataJSON().latitude, 26.85);
+            assert.equal(request.postDataJSON().latitude, expectedQuoteLatitude);
+            const window = expectedQuoteLatitude === 26.84
+                ? {id: 4, serviceDate: today, startsAt: "17:00", endsAt: "18:00"}
+                : {id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"};
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
-                : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
+                : {provisionalWindows: [window],
                     orderable: false, notice: "Provisional delivery window"};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
@@ -232,10 +275,20 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     const locationSelected = page.getByText("Delivery location selected.", {exact: true});
+    const confirmPin = page.getByRole("button", {name: "Confirm delivery location", exact: true});
+    const mapPin = page.getByLabel("Delivery location map").getByTitle("Delivery pin", {exact: true});
+    async function confirmCurrentPin() {
+        await mapPin.waitFor();
+        await confirmPin.click();
+    }
     async function chooseLocation() {
         await page.evaluate(() => { window.__deliveryTestGps = true; });
         await page.getByRole("button", {name: "Use my location", exact: true}).click();
-        await locationSelected.waitFor();
+        await page.getByText("Delivery pin placed. Confirm its position.", {exact: true}).waitFor();
+        await page.getByText(/GPS accuracy: approximately 180 m/).waitFor();
+        assert.equal(await page.evaluate(() => window.__deliveryGpsOptions.enableHighAccuracy), true);
+        assert.equal(await page.evaluate(() => window.__deliveryGpsOptions.maximumAge), 0);
+        if (new URL(page.url()).searchParams.get("location") !== "1") await confirmCurrentPin();
     }
     await page.goto(`${base}/delivery/check`);
     await page.getByLabel("Use a saved address").selectOption("10");
@@ -611,18 +664,334 @@ try {
     await page.waitForURL("**/admin/login");
     await queue.waitFor({state: "hidden"});
     customerSignedIn = true;
-    await page.goto(`${base}/delivery/check?saved-pin=1`);
+    // An address-book outage must not prevent a customer using a confirmed pin for this order.
+    rejectSavedPin = true;
+    await page.goto(`${base}/delivery/check?location=1`);
     await savedAddress.selectOption("10");
     await chooseLocation();
-    await page.getByRole("button", {name: "Save pin to this address"}).click();
+    const locationMap = page.getByLabel("Delivery location map");
+    const deliveryPin = locationMap.getByTitle("Delivery pin", {exact: true});
+    await deliveryPin.waitFor();
+    await page.waitForFunction(() => {
+        const map = document.querySelector('[aria-label="Delivery location map"]')?.getBoundingClientRect();
+        const pin = document.querySelector('[title="Delivery pin"]')?.getBoundingClientRect();
+        return map && pin && Math.abs((pin.left + pin.width / 2) - (map.left + map.width / 2)) <= 3
+            && Math.abs(pin.bottom - (map.top + map.height / 2)) <= 3;
+    });
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    const continueWithoutSaving = page.getByRole("button", {name: "Continue without saving"});
+    assert.equal(await continueWithoutSaving.count(), 0);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await continueWithoutSaving.waitFor();
+        assert.equal(rejectedPinWrites, attempt);
+    }
+    await continueWithoutSaving.click();
+    await page.waitForURL("**/menu");
+    assert.equal(rejectedPinWrites, 2);
+    assert.deepEqual(retainedPin, {});
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    await page.getByText("House 10 Main Road · Main Road", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "See delivery times"}).click();
+    await page.getByRole("radio", {name: /18:00–19:00 IST/}).waitFor();
+    rejectSavedPin = false;
+
+    await page.goto(`${base}/delivery/check?saved-pin=1`);
+    await savedAddress.selectOption("10");
+    const useMyLocation = page.getByRole("button", {name: "Use my location", exact: true});
+    const savePin = page.getByRole("button", {name: "Save pin to this address"});
+    await page.evaluate(() => {window.__deliveryTestGps = "previous";});
+    await useMyLocation.click();
+    await savePin.waitFor();
+    assert.equal(await savePin.isDisabled(), true, "a new pin cannot be saved before confirmation");
+    await confirmCurrentPin();
+    assert.equal(await savePin.isEnabled(), true);
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    assert.equal(await savePin.isDisabled(), true, "do not save an earlier pin during a fresh GPS lookup");
+    assert.deepEqual(retainedPin, {});
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await confirmCurrentPin();
+    await savePin.click();
     await page.getByText("Location saved for next time.").waitFor();
     await page.reload();
     await savedAddress.selectOption("10");
     await locationSelected.waitFor();
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    // Confirm a saved pin before browsing and carry it to the cart without showing the map again.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("10");
+    await page.getByLabel("Delivery location map").waitFor();
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await page.getByRole("button", {name: "Use my location", exact: true}).click();
+    const confirmDeliveryLocation = page.getByRole("button", {name: "Confirm delivery location"});
+    assert.equal(await confirmDeliveryLocation.isDisabled(), true);
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await deliveryPin.waitFor();
+    await confirmDeliveryLocation.click();
+    assert.equal(await page.getByLabel("House, street or landmark").isVisible(), false);
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.waitForURL("**/delivery/check");
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    assert.equal(await page.getByLabel("Delivery location map").count(), 0);
+    assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    await page.getByRole("link", {name: "Schedule for later"}).click();
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByRole("button", {name: "See delivery times"}).click();
+    await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
+    await page.waitForURL("**/menu");
+    // A schedule is cart-specific, not a reservation. Show the need to recheck
+    // immediately when quantities change, and retain the selection when restored.
+    await page.getByRole("link", {name: /18:00–19:00 IST/}).waitFor();
+    const updateQuantity = quantity => page.evaluate(quantity => {
+        const old = localStorage.getItem("gokul-cart");
+        const nextCart = JSON.parse(old);
+        nextCart.items[0].quantity = quantity;
+        const next = JSON.stringify(nextCart);
+        localStorage.setItem("gokul-cart", next);
+        window.dispatchEvent(new StorageEvent("storage", {key: "gokul-cart", oldValue: old, newValue: next}));
+    }, quantity);
+    await updateQuantity(2);
+    await page.getByRole("link", {name: "Recheck delivery time"}).waitFor();
+    await updateQuantity(1);
+    await page.getByRole("link", {name: /18:00–19:00 IST/}).waitFor();
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.waitForURL("**/delivery/check");
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    assert.equal(await page.getByLabel("Delivery date (IST)").count(), 0);
+    await page.getByText("Your selected delivery time is still available.").waitFor();
+    assert.equal(await page.locator('input[name="delivery-window"]').isChecked(), true);
+    await page.getByRole("link", {name: "Change location"}).click();
+    await page.getByLabel("Delivery location map").waitFor();
+    // Starting a new GPS lookup invalidates the previous windows, including after a reload.
+    await page.goto(`${base}/delivery/check?schedule=1`);
+    await savedAddress.selectOption("10");
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.evaluate(() => {window.__deliveryTestGps = "previous";});
+    await useMyLocation.click();
+    await confirmCurrentPin();
+    expectedQuoteLatitude = 26.84;
+    await checkArea.click();
+    const oldWindow = page.getByRole("button", {name: "17:00–18:00 IST"});
+    await oldWindow.waitFor();
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    await oldWindow.waitFor({state: "detached"});
+    assert.equal(await checkArea.isDisabled(), true);
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await confirmCurrentPin();
+    expectedQuoteLatitude = 26.85;
+    const freshCheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+        && request.method() === "POST");
+    await checkArea.click();
+    assert.equal((await freshCheck).postDataJSON().longitude, 80.94);
+    await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
+    await page.waitForURL("**/menu");
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Your selected delivery time is still available.").waitFor();
+
+    // Block address edits until the save finishes, then persist the later pin with the same address.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: "Enter address manually"}).click();
+    const street = page.getByLabel("House, street or landmark");
+    const addressLabel = page.getByLabel("Save for next time (optional)");
+    await street.fill("House 12 Main Road");
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+    await page.getByLabel("Six-digit PIN code").fill("226001");
+    await addressLabel.fill("New home");
+    let releaseAddressSave;
+    heldAddressSave = new Promise(resolve => { releaseAddressSave = resolve; });
+    await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === "/api/customer/identity/account/addresses"
+            && request.method() === "POST"),
+        page.getByRole("button", {name: "Save address", exact: true}).click()
+    ]);
+    assert.equal(await street.isDisabled(), true);
+    assert.equal(await addressLabel.isDisabled(), true);
+    assert.equal(await savedAddress.isDisabled(), true);
+    releaseAddressSave();
+    await page.getByText("Address saved. Choose its spot on the map to use it for delivery.").waitFor();
+    await chooseLocation();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    assert.equal(newPinWrites, 1);
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("12");
+    await page.getByText("Delivery pin placed. Confirm its position.", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("button", {name: "Save pin to this address"}).count(), 0);
+    // Superseded GPS callbacks (both success and failure) cannot unlock a second lookup.
+    retainedPin = {latitude: 26.84, longitude: 80.93};
+    for (const outcome of ["finish", "fail"]) {
+        await page.goto(`${base}/delivery/check?location=1`);
+        await savedAddress.waitFor();
+        await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+        await useMyLocation.click();
+        await savedAddress.selectOption("10");
+        await useMyLocation.click();
+        assert.equal(await confirmDeliveryLocation.isDisabled(), true);
+        await page.evaluate(async outcome => {
+            window.__heldDeliveryTestGps[0][outcome]();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, outcome);
+        assert.equal(await page.getByRole("button", {name: "Finding location..."}).isDisabled(), true);
+        assert.equal(await confirmDeliveryLocation.isDisabled(), true, "an older callback must not unlock confirmation");
+        await page.evaluate(() => window.__heldDeliveryTestGps[1].finish());
+        await useMyLocation.waitFor();
+        await page.getByRole("button", {name: "Save pin to this address"}).waitFor();
+        await confirmDeliveryLocation.click();
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await page.waitForURL("**/menu");
+    }
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    const gpsQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+        && request.method() === "POST");
+    await page.getByRole("button", {name: "See delivery times"}).click();
+    assert.equal((await gpsQuote).postDataJSON().latitude, 26.85);
+
+    // Restoring an earlier draft after the address-book response must not replace an active or
+    // completed customer GPS choice. Exercise both orders of completion.
+    for (const gpsFinishesFirst of [false, true]) {
+        const releaseAddresses = delayIdentityResponses(true);
+        await page.getByRole("link", {name: "Change location"}).click();
+        await page.getByLabel("Delivery location map").waitFor();
+        await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+        await useMyLocation.click();
+        const latitude = gpsFinishesFirst ? 26.85 : 26.84;
+        const longitude = gpsFinishesFirst ? 80.94 : 80.93;
+        const finishGps = () => page.evaluate(({latitude, longitude}) => window.__finishDeliveryTestGps(latitude, longitude),
+            {latitude, longitude});
+        if (gpsFinishesFirst) {
+            await finishGps();
+            await deliveryPin.waitFor();
+        }
+        releaseAddresses();
+        await savedAddress.waitFor();
+        if (!gpsFinishesFirst) {
+            assert.equal(await page.getByRole("button", {name: "Finding location..."}).isDisabled(), true);
+            assert.equal(await confirmDeliveryLocation.count(), 0, "the old draft must not appear during GPS");
+            await finishGps();
+        }
+        await confirmDeliveryLocation.click();
+        const freshAddress = page.getByLabel("House, street or landmark");
+        assert.equal(await freshAddress.inputValue(), "", "the abandoned draft must not replace the new location");
+        await freshAddress.fill("A newly selected delivery address");
+        await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+        await page.getByLabel("Six-digit PIN code").fill("226001");
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await page.waitForURL("**/menu");
+        await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+        await page.getByText("Deliver to", {exact: true}).waitFor();
+        expectedQuoteLatitude = latitude;
+        const newGpsQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+            && request.method() === "POST");
+        await page.getByRole("button", {name: "See delivery times"}).click();
+        assert.equal((await newGpsQuote).postDataJSON().longitude, longitude);
+        await page.getByRole("radio", {name: gpsFinishesFirst ? /18:00–19:00 IST/ : /17:00–18:00 IST/}).waitFor();
+    }
+    // Date/cart updates invalidate availability, not the active GPS lookup. A new GPS point
+    // must be displayed and explicitly confirmed before either scheduling or direct checkout.
+    const tomorrow = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date(Date.now() + 86400000));
+    retainedPin = {latitude: 26.84, longitude: 80.93};
+    for (const schedule of [true, false]) {
+        await page.goto(`${base}/delivery/check${schedule ? "?schedule=1" : ""}`);
+        await savedAddress.selectOption("10");
+        const date = page.getByLabel("Delivery date (IST)");
+        await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+        await useMyLocation.click();
+        assert.equal(await checkArea.isDisabled(), true);
+        await date.fill(tomorrow);
+        await page.evaluate(() => {
+            const old = localStorage.getItem("gokul-cart");
+            const cart = JSON.parse(old);
+            cart.items[0].quantity = 2;
+            const next = JSON.stringify(cart);
+            localStorage.setItem("gokul-cart", next);
+            window.dispatchEvent(new StorageEvent("storage", {key: "gokul-cart", oldValue: old, newValue: next}));
+        });
+        await page.getByText("Your branch or cart changed. Check delivery availability again.").waitFor();
+        await page.evaluate(() => window.__finishDeliveryTestGps());
+        await useMyLocation.waitFor();
+        await mapPin.waitFor();
+        assert.equal(await checkArea.isDisabled(), true, "a fresh GPS result is not a confirmed delivery point");
+        assert.equal(await page.getByRole("button", {name: "Close map", exact: true}).isDisabled(), true);
+        // The form handler must also reject an implicit/programmatic submit, not just a button click.
+        const quotesBeforeConfirm = quotes;
+        await date.evaluate(input => input.form.requestSubmit());
+        assert.equal(quotes, quotesBeforeConfirm);
+        await page.getByText("Confirm the delivery location on the map before continuing.").waitFor();
+        await confirmCurrentPin();
+        expectedQuoteLatitude = 26.85;
+        const freshQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+            && request.method() === "POST");
+        await checkArea.click();
+        const data = (await freshQuote).postDataJSON();
+        assert.equal(data.latitude, 26.85);
+        assert.equal(data.longitude, 80.94);
+        assert.equal(data.serviceDate, tomorrow);
+        assert.equal(data.items[0].quantity, 2);
+        // Restore the cart for the next independent scenario.
+        await page.evaluate(() => {
+            const old = localStorage.getItem("gokul-cart");
+            const cart = JSON.parse(old);
+            cart.items[0].quantity = 1;
+            const next = JSON.stringify(cart);
+            localStorage.setItem("gokul-cart", next);
+            window.dispatchEvent(new StorageEvent("storage", {key: "gokul-cart", oldValue: old, newValue: next}));
+        });
+    }
+
+    // If GPS fails, explicitly verify an existing fallback point instead of silently quoting it.
+    await page.goto(`${base}/delivery/check`);
+    await savedAddress.selectOption("10");
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    await page.evaluate(() => window.__heldDeliveryTestGps[0].fail());
+    await page.getByText(/Location is unavailable or permission was declined/).waitFor();
+    await mapPin.waitFor();
+    assert.equal(await checkArea.isDisabled(), true);
+    await confirmCurrentPin();
+    expectedQuoteLatitude = 26.84;
+    const fallbackQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+        && request.method() === "POST");
+    await checkArea.click();
+    assert.equal((await fallbackQuote).postDataJSON().latitude, 26.84);
+    // A manually chosen entry path supersedes a pending GPS callback.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.waitFor();
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    await page.getByRole("button", {name: "Enter address manually"}).click();
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await page.getByLabel("House, street or landmark").waitFor();
+    assert.equal(await page.getByLabel("Delivery location map").count(), 0);
+    assert.equal(await confirmDeliveryLocation.count(), 0);
+
+    // If POST succeeds and PUT fails, the address exists and retry only writes its pin.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.waitFor();
+    await chooseLocation();
+    await confirmDeliveryLocation.click();
+    await page.getByLabel("House, street or landmark").fill("Another delivery address");
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+    await page.getByLabel("Six-digit PIN code").fill("226001");
+    await page.getByLabel("Save for next time (optional)").fill("Another home");
+    const addressPostsBefore = newAddressPosts;
+    rejectNewPin = true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.getByRole("button", {name: "Continue without saving"}).waitFor();
+    assert.equal(await savedAddress.inputValue(), "12");
+    rejectNewPin = false;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    assert.equal(newAddressPosts, addressPostsBefore + 1);
     await context.close();
-    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
+    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {
     await browser.close();
 }

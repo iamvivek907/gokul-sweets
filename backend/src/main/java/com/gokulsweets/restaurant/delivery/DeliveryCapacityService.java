@@ -421,8 +421,10 @@ RETURNING id, reserved_count
                     && flags.isDeliveryAddressBoundaries()
                     && !boundaries.contains(zoneId, request.latitude(), request.longitude()))
                 return unavailable(
-                        "A pin inside a reviewed delivery boundary is required. Confirm your pin or"
-                                + " choose pickup.");
+                        request.latitude() == null || request.longitude() == null
+                                ? "Choose your delivery location on the map."
+                                : "Delivery is unavailable at this location from this branch. Try"
+                                        + " a different address or choose pickup.");
             var eligibleProducts =
                     jdbc.queryForList(
                             """

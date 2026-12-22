@@ -1,6 +1,11 @@
 "use client";
 
-import {Suspense} from "react";
+import {Suspense, useSyncExternalStore} from "react";
+import Link from "next/link";
+import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {useCart} from "@/hooks/useCart";
+import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {createCartFingerprint} from "@/lib/cartFingerprint";
 import BrandLoading from "@/components/common/BrandLoading";
 import AppShell
     from "@/components/layout/AppShell";
@@ -14,10 +19,26 @@ import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 export default function MenuPage() {
     const features = useStorefrontFeatures();
     const phone=usePhoneViewport();
+    const cart = useCart();
+    const {branch} = useSelectedBranch();
+    const draft = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
+    const schedule = draft?.schedule;
+    const scheduleMatchesCart = !!schedule && schedule.branchId === cart.branchId
+        && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
+        && schedule.fingerprint === createCartFingerprint(cart.items) && schedule.date >= (features?.today ?? "");
+    const deliveryReady = features?.deliveryLocalityCheck && features?.deliveryAddressBoundaries && features.deliveryCheckout;
 
     return (
         <AppShell showSocialPopup={!(phone===true&&features?.simplifiedCheckout&&features.checkoutExperienceV2)} editorial={features?.contextualStorefrontV2 === true}>
 
+            {deliveryReady && <nav aria-label="Delivery options" className="mx-auto flex max-w-6xl flex-wrap gap-x-4 px-4 text-sm font-semibold text-[#771e39]">
+                <Link className="inline-flex min-h-11 items-center" href="/delivery/check?location=1">
+                    {draft ? "Change delivery address" : "Set delivery address"}
+                </Link>
+                {draft && <Link className="inline-flex min-h-11 items-center" href="/delivery/check?schedule=1">
+                    {schedule ? scheduleMatchesCart ? `${schedule.date} · ${schedule.label}` : "Recheck delivery time" : "Schedule delivery"}
+                </Link>}
+            </nav>}
             <Suspense fallback={<BrandLoading />}>
                 <MenuScreen />
             </Suspense>

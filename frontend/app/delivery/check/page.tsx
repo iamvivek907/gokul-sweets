@@ -11,8 +11,9 @@ import {T} from "@/lib/language";
 
 
 import Link from "next/link";
-import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
-import {useRouter} from "next/navigation";
+import {Suspense, useCallback, useEffect, useRef, useState, type FormEvent} from "react";
+import {useRouter, useSearchParams} from "next/navigation";
+import {getDeliveryLocationDraft, setDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {flushSync} from "react-dom";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
 import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
@@ -37,6 +38,14 @@ import styles from "./page.module.css";
 
 type SavedAddress = {id: number; label: string; addressLine: string; locality: string; postalCode: string;
     latitude?: number | null; longitude?: number | null};
+function writeAddressPin(address: SavedAddress, point: {latitude: number; longitude: number}) {
+    return apiClient<void>(`/api/customer/identity/account/addresses/${address.id}/pin`, {
+        method: "PUT", credentials: "include", signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({...point, addressLine: address.addressLine,
+            locality: address.locality, postalCode: address.postalCode}),
+    });
+}
+
 type DeliverySession = CustomerSession & {addresses?: SavedAddress[]};
 type LocationState = "idle" | "locating" | "received" | "unavailable";
 type Coverage = {configuredAreas: {branchId: number; branchName: string}[]; orderable: boolean; notice: string};
@@ -52,13 +61,36 @@ type DeliveryOption = {branchId: number; branchName: string; window: Quote["prov
     deliveryFee: number; minimum: number};
 
 export default function DeliveryCheckPage() {
+    return <Suspense fallback={<p role="status">Loading delivery…</p>}><DeliveryStage /></Suspense>;
+}
+
+function DeliveryStage() {
+    const search = useSearchParams();
+    return <DeliveryFlow key={search.get("location") === "1" ? "location" : search.get("schedule") === "1" ? "schedule" : "checkout"}/>;
+}
+
+function DeliveryFlow() {
+    const search = useSearchParams();
+    const locationOnly = search.get("location") === "1";
+    const scheduleOnly = !locationOnly && search.get("schedule") === "1";
+    const browseHref = search.get("from") === "home" ? "/" : "/menu";
+    // Restore the browse draft once, unless the customer has already chosen how to locate.
+    const locationRestoreHandled = useRef(false);
+    const gpsRequest = useRef(0);
+    const dateForm = useRef<HTMLFormElement>(null);
+    const requestedScheduledQuote = useRef(false);
+    const [locationConfirmed, setLocationConfirmed] = useState(false);
     const {features, error, retry} = useStorefrontConfiguration();
     const [locality, setLocality] = useState("");
-    const [mapOpen, setMapOpen] = useState(false);
+    const [mapOpen, setMapOpen] = useState(locationOnly);
+    const [addressLabel, setAddressLabel] = useState("");
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [savedId, setSavedId] = useState<number | null>(null);
+    const [editSavedDetails, setEditSavedDetails] = useState(false);
     const [pinFeedback, setPinFeedback] = useState("");
     const [savingPin, setSavingPin] = useState(false);
+    const [locationSaveFailure, setLocationSaveFailure] = useState<number | null>(null);
+    const savingAddress = useRef(false);
     const [postalCode, setPostalCode] = useState("");
     const [serviceDate, setServiceDate] = useState("");
     const [pending, setPending] = useState(false);
@@ -67,7 +99,11 @@ export default function DeliveryCheckPage() {
     const [switching, setSwitching] = useState(false);
     const [message, setMessage] = useState("");
     const [locationState, setLocationState] = useState<LocationState>("idle");
+    const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
     const [devicePoint, setDevicePoint] = useState<{latitude: number; longitude: number} | null>(null);
+    // A newly obtained point is not usable for delivery until the customer confirms it on the map.
+    const [unconfirmedPin, setPinNeedsConfirmation] = useState(false);
+    const pinNeedsConfirmation = !!features?.deliveryAddressBoundaries && unconfirmedPin;
     const [checked, setChecked] = useState<{request: DeliveryCartCheck; fingerprint: string} | null>(null);
     const [selectedWindowId, setSelectedWindowId] = useState<number | null>(null);
     const [addressLine, setAddressLine] = useState("");
@@ -119,24 +155,29 @@ export default function DeliveryCheckPage() {
     const invalidateArea = useCallback(() => {
         forgetAreaRequest();
         revision.current++;
+        setLocationSaveFailure(null);
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
         setCheckoutMessage(""); checkoutAttempt.current = null;
     }, [forgetAreaRequest]);
 
     const clearCustomerAddress = useCallback(() => {
+        gpsRequest.current++;
         selectedSavedAddress.current = false;
         invalidateArea();
-        setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(false);
-        setDevicePoint(null); setLocationState("idle");
-        setSavedId(null); setDetailsOpen(false); setPinFeedback(""); setSavingPin(false);
+        setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(locationOnly);
+        setLocationConfirmed(false);
+        setDevicePoint(null); setLocationState("idle"); setGpsAccuracy(null); setPinNeedsConfirmation(false);
+        setSavedId(null); setAddressLabel(""); setDetailsOpen(false); setPinFeedback(""); setSavingPin(false);
         setMessage("");
-    }, [invalidateArea]);
+    }, [invalidateArea, locationOnly]);
 
     const observeCustomerPhone = useCallback((phone: string | undefined) => {
         const previous = observedPhone.current;
         if (phone === previous) return;
         observedPhone.current = phone;
         setCurrentAddressOwner(phone);
+        const draft = getDeliveryLocationDraft();
+        if (draft && draft.owner !== phone) setDeliveryLocationDraft(undefined);
         setAddressBook(null);
         setSavedAddressError("");
         // The first observation establishes a scope for an already-running anonymous area check.
@@ -146,6 +187,7 @@ export default function DeliveryCheckPage() {
         setVerificationAttemptKey(null);
         setRecoveryMessage("");
         revision.current++;
+        setLocationSaveFailure(null);
         setAccepted(null);
         setCheckoutMessage("");
         checkoutAttempt.current = null;
@@ -178,6 +220,7 @@ export default function DeliveryCheckPage() {
             setCustomerPhone("");
             setAccepted(null);
             revision.current++;
+            setLocationSaveFailure(null);
             checkoutAttempt.current = null;
             // Sign-in, logout, and profile edits share this event. Only the server can confirm
             // which account can reopen a previously submitted reservation.
@@ -240,6 +283,7 @@ export default function DeliveryCheckPage() {
         revision.current++;
         checkoutAttempt.current = null;
         queueMicrotask(() => {
+            setLocationSaveFailure(null);
             setPending(false);
             setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
             setMessage("Your branch or cart changed. Check delivery availability again.");
@@ -286,6 +330,22 @@ export default function DeliveryCheckPage() {
             if (scopeAtStart === scopeRevision.current) {
                 observeCustomerPhone(phone);
                 setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
+                const draft = getDeliveryLocationDraft();
+                if (!locationRestoreHandled.current && draft && draft.owner === phone) {
+                    setLocality(draft.locality);
+                    setPostalCode(draft.postalCode);
+                    setAddressLine(draft.addressLine);
+                    setDevicePoint(draft.point);
+                    setPinNeedsConfirmation(locationOnly);
+                    setLocationState("received");
+                    setDetailsOpen(true);
+                    setLocationConfirmed(!locationOnly);
+                    if (locationOnly) setMapOpen(true);
+                    setServiceDate(draft.schedule?.date ?? "");
+                    // Clear this private draft from the screen if the account changes.
+                    selectedSavedAddress.current = true;
+                }
+                locationRestoreHandled.current = true;
             }
             if (!phone || phone !== observedPhone.current) {
                 setAddressBook(null);
@@ -307,10 +367,11 @@ export default function DeliveryCheckPage() {
             }
         });
         return () => controller.abort();
-    }, [features?.deliveryCheckout, identityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress]);
+    }, [features?.deliveryCheckout, identityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress, locationOnly]);
 
     function invalidatePrice() {
         revision.current++;
+        setLocationSaveFailure(null);
         setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
     }
 
@@ -318,6 +379,8 @@ export default function DeliveryCheckPage() {
         if (addressBook?.owner !== observedPhone.current || recheckOnForeground.current) return;
         const address = savedAddresses.find(item => item.id === id);
         if (!address) return;
+        locationRestoreHandled.current = true;
+        gpsRequest.current++;
         invalidateArea();
         selectedSavedAddress.current = true;
         setLocality(address.locality);
@@ -326,9 +389,13 @@ export default function DeliveryCheckPage() {
         const point = typeof address.latitude === "number" && typeof address.longitude === "number"
             ? {latitude: address.latitude, longitude: address.longitude} : null;
         setSavedId(id);
+        setAddressLabel("");
+        setEditSavedDetails(false);
         setDetailsOpen(true);
-        setMapOpen(!point && !!features?.deliveryAddressBoundaries);
+        setMapOpen(!!features?.deliveryAddressBoundaries && (locationOnly || !point));
         setDevicePoint(point);
+        setGpsAccuracy(null);
+        setPinNeedsConfirmation(!!point && locationOnly && !!features?.deliveryAddressBoundaries);
         setLocationState(point ? "received" : "idle");
         setPinFeedback("");
         setMessage(point || !features?.deliveryAddressBoundaries ? ""
@@ -337,19 +404,17 @@ export default function DeliveryCheckPage() {
 
     async function savePinForAddress() {
         const address = savedAddresses.find(item => item.id === savedId);
-        if (!address || !devicePoint || !addressBook || savingPin
+        if (!address || !devicePoint || !addressBook || savingAddress.current || savingPin || locationState === "locating" || pinNeedsConfirmation
             || address.addressLine !== addressLine || address.locality !== locality || address.postalCode !== postalCode) return;
         const owner = addressBook.owner;
         const generation = identityGeneration.current;
         const atRevision = revision.current;
         const point = devicePoint;
+        savingAddress.current = true;
         setSavingPin(true);
         setPinFeedback("");
         try {
-            await apiClient<void>(`/api/customer/identity/account/addresses/${address.id}/pin`, {
-                method: "PUT", credentials: "include", signal: AbortSignal.timeout(8000),
-                body: JSON.stringify({...point, addressLine: address.addressLine, locality, postalCode}),
-            });
+            await writeAddressPin(address, point);
             if (leftPage.current || generation !== identityGeneration.current || observedPhone.current !== owner) return;
             setAddressBook(current => current?.owner === owner ? {
                 ...current, addresses: current.addresses.map(item => item.id === address.id ? {...item, ...point} : item),
@@ -359,7 +424,8 @@ export default function DeliveryCheckPage() {
             if (!leftPage.current && generation === identityGeneration.current && revision.current === atRevision)
                 setPinFeedback("The pin could not be saved. You can still check delivery with it.");
         } finally {
-            if (!leftPage.current && generation === identityGeneration.current) setSavingPin(false);
+            savingAddress.current = false;
+            if (!leftPage.current) setSavingPin(false);
         }
     }
 
@@ -412,7 +478,16 @@ export default function DeliveryCheckPage() {
             const {latitude, longitude} = request;
             if (features?.deliveryCheckout && latitude != null && longitude != null && result.provisionalWindows.length > 0) {
                 setChecked({request: {...request, latitude, longitude}, fingerprint});
-                setMessage("Delivery windows found. Pick a time to review the price.");
+                const location = getDeliveryLocationDraft();
+                const schedule = location?.schedule;
+                const selected = location?.owner === (observedPhone.current ?? undefined)
+                    && location?.point.latitude === latitude && location.point.longitude === longitude
+                    && location.locality === request.locality && location.postalCode === request.postalCode
+                    && schedule?.branchId === request.branchId && schedule.fingerprint === fingerprint
+                    && schedule.date === request.serviceDate && result.provisionalWindows.some(window => window.id === schedule.windowId);
+                if (selected && schedule) setSelectedWindowId(schedule.windowId);
+                setMessage(selected ? "Your selected delivery time is still available."
+                    : "Delivery windows found. Choose an available time.");
             } else {
                 setMessage(result.notice);
             }
@@ -471,6 +546,89 @@ export default function DeliveryCheckPage() {
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (locationState === "locating") return;
+        if (features?.deliveryAddressBoundaries && pinNeedsConfirmation) {
+            setMapOpen(true);
+            setMessage("Confirm the delivery location on the map before continuing.");
+            return;
+        }
+        if (locationOnly && features?.deliveryAddressBoundaries && features.deliveryCheckout) {
+            if (!identityChecked || recheckingAccount || recheckOnForeground.current) {
+                setMessage("Wait for your account check, then try again.");
+                return;
+            }
+            if (savingAddress.current || savingPin) return;
+            const continueWithoutSaving = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip-location-save";
+            const owner = observedPhone.current ?? undefined;
+            const label = addressLabel.trim();
+            const point = devicePoint;
+            const createAddress = !!(features.customerAccountHub && owner && label && savedId === null);
+            if (!point && !createAddress) {
+                setMessage("Choose a spot on the map or use your current location to continue with delivery.");
+                return;
+            }
+            const location = {owner, locality: locality.trim(), postalCode, addressLine: addressLine.trim()};
+            if (continueWithoutSaving && (!point || locationSaveFailure !== revision.current)) return;
+            const missingPin = point && features.customerAccountHub && savedAddresses.find(address =>
+                address.id === savedId && (address.latitude == null || address.longitude == null || locationSaveFailure === revision.current)
+                && address.addressLine === location.addressLine && address.locality === location.locality
+                && address.postalCode === location.postalCode);
+            if (!continueWithoutSaving && owner && (createAddress || missingPin)) {
+                const atRevision = revision.current;
+                const generation = identityGeneration.current;
+                const stillCurrent = () => !leftPage.current && revision.current === atRevision
+                    && generation === identityGeneration.current && observedPhone.current === owner;
+                savingAddress.current = true;
+                setSavingPin(true);
+                setLocationSaveFailure(null);
+                setMessage("");
+                try {
+                    const address = missingPin || await apiClient<SavedAddress>("/api/customer/identity/account/addresses", {
+                        method: "POST", credentials: "include", signal: AbortSignal.timeout(8000),
+                        body: JSON.stringify({label, locality: location.locality, postalCode, addressLine: location.addressLine}),
+                    });
+                    if (!stillCurrent()) return;
+                    // The address POST can succeed even when the subsequent pin PUT fails.
+                    // Retain its ID so retries update that address and the UI reflects the save.
+                    setAddressBook(current => {
+                        const addresses = current?.owner === owner ? current.addresses : [];
+                        return {owner, addresses: addresses.some(item => item.id === address.id)
+                            ? addresses.map(item => item.id === address.id ? address : item) : [...addresses, address]};
+                    });
+                    setSavedId(address.id);
+                    setAddressLabel("");
+                    if (point) await writeAddressPin(address, point);
+                    if (!stillCurrent()) return;
+                    const saved = point ? {...address, ...point} : address;
+                    setAddressBook(current => {
+                        const addresses = current?.owner === owner ? current.addresses : [];
+                        return {owner, addresses: addresses.some(item => item.id === saved.id)
+                            ? addresses.map(item => item.id === saved.id ? saved : item) : [...addresses, saved]};
+                    });
+                    setSavedId(saved.id);
+                    if (!point) {
+                        setAddressLabel("");
+                        setMapOpen(true);
+                        setMessage("Address saved. Choose its spot on the map to use it for delivery.");
+                        return;
+                    }
+                } catch {
+                    if (stillCurrent()) {
+                        if (point) setLocationSaveFailure(atRevision);
+                        else setMessage("The address could not be saved. Try again or choose a spot on the map to continue.");
+                    }
+                    return;
+                } finally {
+                    savingAddress.current = false;
+                    if (!leftPage.current) setSavingPin(false);
+                }
+            }
+            if (point) {
+                setDeliveryLocationDraft({...location, point});
+                router.push(browseHref);
+            }
+            return;
+        }
         if (branch?.operational === false) {
             setMessage("This branch is closed. Choose an open branch before checking delivery.");
             return;
@@ -499,6 +657,11 @@ export default function DeliveryCheckPage() {
         setMapOpen(false);
         const failure = "We could not check your area right now. Pickup is still available; try again later.";
         if (features.deliveryCapacity && cart.branchId && cart.items.length && (serviceDate || features.today)) {
+            if (serviceDate && (serviceDate < features.today
+                || serviceDate > businessDateOffset(Math.min(features.futureOrderingDays, 30)))) {
+                setMessage("Your selected delivery date is no longer available. Choose a new date.");
+                return;
+            }
             const request = {branchId: cart.branchId, locality: area, postalCode, serviceDate: serviceDate || features.today,
                 latitude: features.deliveryAddressBoundaries ? point?.latitude ?? null : null,
                 longitude: features.deliveryAddressBoundaries ? point?.longitude ?? null : null,
@@ -716,44 +879,111 @@ export default function DeliveryCheckPage() {
     }
 
     function useLocation() {
+        if (checkoutBusy.current || switching || savingAddress.current) return;
+        locationRestoreHandled.current = true;
+        // GPS belongs to the location selection, not the cart/quote revision. Selecting another
+        // address, choosing a map point or clearing private address data explicitly supersedes it.
+        const request = ++gpsRequest.current;
+        const isCurrent = () => !leftPage.current && gpsRequest.current === request;
+        invalidateArea();
+        setMessage("");
+        setPinFeedback("");
+        setGpsAccuracy(null);
+        if (features?.deliveryAddressBoundaries && devicePoint) {
+            // A failed refresh must not silently use the previous point.
+            setPinNeedsConfirmation(true);
+            setMapOpen(true);
+        }
         if (!window.isSecureContext || !navigator.geolocation) {
             setLocationState("unavailable");
             return;
         }
-        const locationRevision = revision.current;
         setLocationState("locating");
         navigator.geolocation.getCurrentPosition(
             position => {
-                if (revision.current !== locationRevision) {
-                    setLocationState(state => state === "locating" ? "idle" : state);
-                    return;
-                }
-                // Coordinates stay in this page's memory for the boundary check and any availability refresh.
+                if (!isCurrent()) return;
+                // Always show a fresh GPS pin for explicit verification, including direct checkout.
                 if (features?.deliveryAddressBoundaries) {
-                    setDevicePoint({latitude: position.coords.latitude, longitude: position.coords.longitude});
+                    const {latitude, longitude, accuracy} = position.coords;
+                    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)
+                        || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+                        setLocationState("unavailable");
+                        return;
+                    }
+                    setGpsAccuracy(Number.isFinite(accuracy) && accuracy >= 0 ? Math.ceil(accuracy) : null);
+                    setDevicePoint({latitude, longitude});
+                    setPinNeedsConfirmation(true);
                     setDetailsOpen(true);
-                    setMapOpen(false);
+                    setMapOpen(true);
                     setPinFeedback("");
                     setMessage("");
                 }
                 invalidateArea();
                 setLocationState("received");
             },
-            () => setLocationState(state => state !== "locating" ? state
-                : revision.current === locationRevision ? "unavailable" : "idle"),
-            {enableHighAccuracy: false, timeout: 8000, maximumAge: 0}
+            () => {
+                if (!isCurrent()) return;
+                setLocationState("unavailable");
+            },
+            {enableHighAccuracy: true, timeout: 12000, maximumAge: 0}
         );
     }
 
-    const showCheckout = !!(!recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
+    const chooseLocationFirst = locationOnly && features?.deliveryAddressBoundaries === true && features.deliveryCheckout;
+    const hideSavedFields = chooseLocationFirst && savedId !== null && !!devicePoint && !mapOpen
+        && !!addressLine && !!locality && (!features?.deliveryZones || /^\d{6}$/.test(postalCode)) && !editSavedDetails;
+    const hasWindows = !!(!pinNeedsConfirmation && !chooseLocationFirst && !recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
+    const showCheckout = hasWindows && !scheduleOnly;
+    const dateOutOfRange = !!(features && serviceDate && (serviceDate < features.today
+        || serviceDate > businessDateOffset(Math.min(features.futureOrderingDays, 30))));
 
-    return <AppShell showSocialPopup={false}>
-        <FulfillmentNavigation mode="delivery" available />
-        <div className={styles.page}>
+    useEffect(() => {
+        if (locationOnly || scheduleOnly || !locationConfirmed || !identityChecked || recheckingAccount
+            || recovery || dateOutOfRange || !cart.items.length || requestedScheduledQuote.current
+            || !getDeliveryLocationDraft()?.schedule || !dateForm.current) return;
+        requestedScheduledQuote.current = true;
+        dateForm.current.requestSubmit();
+    }, [locationOnly, scheduleOnly, locationConfirmed, identityChecked, recheckingAccount, recovery, dateOutOfRange, cart.items.length]);
+
+    function keepSchedule(window: Quote["provisionalWindows"][number]) {
+        if (!identityChecked || recheckingAccount || recheckOnForeground.current || locationState === "locating" || pinNeedsConfirmation) return;
+        if (!checked || !matchesCurrentCart(checked.request, checked.fingerprint)) {
+            setMessage("Your cart changed. Check delivery times again.");
+            return;
+        }
+        const {branchId, locality, postalCode, latitude, longitude} = checked.request;
+        setDeliveryLocationDraft({
+            owner: observedPhone.current ?? undefined,
+            addressLine: addressLine.trim(),
+            locality,
+            postalCode,
+            point: {latitude, longitude},
+            schedule: {date: window.serviceDate, windowId: window.id, branchId, fingerprint: checked.fingerprint,
+                label: `${window.startsAt.slice(0, 5)}–${window.endsAt.slice(0, 5)} IST`},
+        });
+        router.push("/menu");
+    }
+
+    const locationMap = <DeliveryMap center={devicePoint ?? (branch?.latitude != null && branch.longitude != null
+        ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
+        points={devicePoint ? [devicePoint] : []}
+        onPick={point => {
+            if (savingAddress.current || checkoutBusy.current || switching) return;
+            locationRestoreHandled.current = true;
+            gpsRequest.current++;
+            invalidateArea(); setMessage(""); setPinFeedback(""); setDevicePoint(point); setGpsAccuracy(null);
+            setPinNeedsConfirmation(true);
+            setLocationState("received"); setDetailsOpen(true);
+        }} />;
+
+    const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""}`}>
+
             <div className={styles.frame}>
-                <Link className={styles.back} href="/menu">&larr; Back to menu</Link>
-                <h1>Book a delivery</h1>
-                {features?.deliveryCheckout && recovery && (
+                <header className={chooseLocationFirst ? styles.pickerHeader : undefined}>
+                    <Link className={styles.back} href={chooseLocationFirst ? browseHref : "/menu"}>&larr; {chooseLocationFirst ? "Back" : "Back to menu"}</Link>
+                    <h1>{chooseLocationFirst ? "Delivery address" : scheduleOnly ? "Schedule delivery" : "Book a delivery"}</h1>
+                </header>
+                {!chooseLocationFirst && !scheduleOnly && features?.deliveryCheckout && recovery && (
                     <section className={styles.card} aria-label="Previous delivery reservation">
                         <div className={styles.actions}>
                             <button type="button" className={styles.action} disabled={checkoutPending || !identityChecked}
@@ -773,7 +1003,9 @@ export default function DeliveryCheckPage() {
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                 <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
-                <p className={styles.intro}>Choose where to deliver to see available times.</p>
+                {!chooseLocationFirst && <p className={styles.intro}>{scheduleOnly
+                    ? "Pick a date and a delivery time for your current cart." : locationConfirmed
+                    ? "We’ll check delivery times for your selected address." : "Choose where to deliver to see available times."}</p>}
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
                     <p>{error ?? "Checking storefront settings..."}</p>
                     {error && <button type="button" onClick={retry}><T text="Try again" /></button>}
@@ -784,10 +1016,15 @@ export default function DeliveryCheckPage() {
                 </div> : recheckingAccount ? <p role="status" className={styles.result}>Checking your customer session...</p>
                     : <div className={styles.grid}>
                     <section className={styles.card} aria-labelledby="manual-location">
-                        <h2 id="manual-location">Where should we deliver?</h2>
+                        {chooseLocationFirst && mapOpen && <div className={styles.pickerMap}>{locationMap}</div>}
+                        <h2 id="manual-location">{locationConfirmed ? "Delivery details" : "Where should we deliver?"}</h2>
+                        {locationConfirmed ? <div className={styles.addressSummary}>
+                            <div><strong>Deliver to</strong><span>{addressLine || locality}{addressLine && locality ? ` · ${locality}` : ""}</span></div>
+                            <Link className={styles.back} href="/delivery/check?location=1">Change location</Link>
+                        </div> : <>
                         {savedAddresses.length > 0 && <>
                             <label htmlFor="delivery-saved-address">Use a saved address</label>
-                            <select id="delivery-saved-address" value={savedId ?? ""} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else clearCustomerAddress();}}>
+                            <select id="delivery-saved-address" value={savedId ?? ""} disabled={savingPin} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else {locationRestoreHandled.current = true; clearCustomerAddress();}}}>
                                 <option value="">Choose an address</option>
                                 {savedAddresses.map(address => <option value={address.id} key={address.id}>{address.label} · {address.locality}</option>)}
                             </select>
@@ -795,50 +1032,81 @@ export default function DeliveryCheckPage() {
                         {savedAddressError && <p role="status">{savedAddressError} <button type="button" className={styles.outline} onClick={() => setAddressRetry(value => value + 1)}>Retry saved addresses</button></p>}
                         {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
                             <div className={styles.actions}>
-                                <button type="button" className={styles.mapAction} aria-expanded={mapOpen}
+                                <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || (mapOpen && pinNeedsConfirmation)}
                                     onClick={() => setMapOpen(value => !value)}>{mapOpen ? "Close map" : "Choose on map"}</button>
-                                <button type="button" className={styles.outline} disabled={locationState === "locating"} onClick={useLocation}>
+                                <button type="button" className={styles.outline} disabled={savingPin || checkoutPending || switching || locationState === "locating"} onClick={useLocation}>
                                     {locationState === "locating" ? "Finding location..." : "Use my location"}
                                 </button>
                             </div>
                             {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
-                            {mapOpen && <DeliveryMap
-                                center={devicePoint ?? (branch?.latitude != null && branch.longitude != null
-                                    ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
-                                points={devicePoint ? [devicePoint] : []}
-                                onPick={point => {
-                                    invalidateArea(); setMessage(""); setPinFeedback(""); setDevicePoint(point);
-                                    setLocationState("received"); setDetailsOpen(true);
-                                }} />}
-                            {mapOpen && devicePoint && <button type="button" className={styles.outline}
-                                onClick={() => setMapOpen(false)}>Confirm delivery location</button>}
-                            {devicePoint && <p role="status" className={styles.locationStatus}>Delivery location selected.</p>}
+                            {mapOpen && !chooseLocationFirst && locationMap}
+                            {mapOpen && devicePoint && <button type="button" className={chooseLocationFirst ? `${styles.action} ${styles.confirmPin}` : styles.outline}
+                                disabled={savingPin || locationState === "locating"}
+                                onClick={() => {setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
+                            {devicePoint && <p role="status" className={styles.locationStatus}>{pinNeedsConfirmation ? "Delivery pin placed. Confirm its position." : "Delivery location selected."}</p>}
+                            {pinNeedsConfirmation && gpsAccuracy !== null && <p role="status" className={styles.hint}>
+                                GPS accuracy: approximately {gpsAccuracy} m. {gpsAccuracy > 50 ? "This location may be inaccurate. Zoom in and move the pin to the exact entrance." : "Check the pin is at the correct entrance."}
+                            </p>}
+                            {pinNeedsConfirmation && locationState !== "locating" && <p className={styles.hint}>Check the pin on the map and confirm your delivery location.</p>}
                             {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
                                 && address.addressLine === addressLine && address.locality === locality && address.postalCode === postalCode
                                 && (address.latitude !== devicePoint.latitude || address.longitude !== devicePoint.longitude))
-                                && <button type="button" className={styles.outline} disabled={savingPin}
+                                && <button type="button" className={styles.outline} disabled={savingPin || locationState === "locating" || pinNeedsConfirmation}
                                     onClick={() => void savePinForAddress()}>{savingPin ? "Saving location…" : "Save pin to this address"}</button>}
                             {pinFeedback && <p role="status" className={styles.hint}>{pinFeedback}</p>}
-                            {!detailsOpen && <button type="button" className={styles.textAction} onClick={() => setDetailsOpen(true)}>
-                                Enter address details
-                            </button>}
+                            {!detailsOpen && <button type="button" className={styles.textAction} onClick={() => {
+                                locationRestoreHandled.current = true;
+                                // Entering manually supersedes a pending GPS lookup. Keep an existing
+                                // unconfirmed pin visible until the customer explicitly confirms it.
+                                gpsRequest.current++;
+                                if (locationState === "locating") setLocationState(devicePoint ? "received" : "idle");
+                                setDetailsOpen(true);
+                                if (chooseLocationFirst && !pinNeedsConfirmation) setMapOpen(false);
+                            }}>{chooseLocationFirst ? "Enter address manually" : "Enter address details"}</button>}
                         </div>}
-                        <form onSubmit={submit} hidden={features.deliveryAddressBoundaries && !detailsOpen}>
-                            <h3 className={styles.detailsHeading}>Address and delivery date</h3>
+                        </>}
+                        <form ref={dateForm} onSubmit={submit} hidden={features.deliveryAddressBoundaries && (!detailsOpen || (chooseLocationFirst && mapOpen))}>
+                            {hideSavedFields && <div className={styles.addressSummary}>
+                                <div><strong>{addressLine}</strong><span>{locality} · {postalCode}</span></div>
+                                <button type="button" className={styles.outline} onClick={() => setEditSavedDetails(true)}>Edit details</button>
+                            </div>}
+                            {!hideSavedFields && <h3 className={styles.detailsHeading}>{chooseLocationFirst
+                                ? "Address details" : locationConfirmed ? "Delivery date" : "Address and delivery date"}</h3>}
+                            {chooseLocationFirst && <div className={styles.addressFields} hidden={hideSavedFields}>
+                                <label htmlFor="browse-delivery-address">House, street or landmark</label>
+                                <input id="browse-delivery-address" autoComplete="street-address" value={addressLine} disabled={savingPin}
+                                       onChange={event => {locationRestoreHandled.current = true; setAddressLine(event.target.value); setSavedId(null); invalidateArea();}}
+                                       minLength={2} maxLength={300} required />
+                                {currentAddressOwner && features.customerAccountHub && savedId === null && <>
+                                    <label htmlFor="browse-address-label">Save for next time (optional)</label>
+                                    <input id="browse-address-label" value={addressLabel} maxLength={40} placeholder="e.g. Home" disabled={savingPin}
+                                           onChange={event => {setAddressLabel(event.target.value); invalidateArea();}} />
+                                </>}
+                            </div>}
+                            <div className={styles.addressFields} hidden={locationConfirmed || hideSavedFields}>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
-                            <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality}
-                                   onChange={event => {setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
+                            <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality} disabled={savingPin}
+                                   onChange={event => {locationRestoreHandled.current = true; setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
                                    minLength={2} maxLength={120} required placeholder="e.g. Hazratganj" />
                             {features.deliveryZones && <><label htmlFor="delivery-postal-code">Six-digit PIN code</label>
                                 <input id="delivery-postal-code" name="postalCode" inputMode="numeric" autoComplete="postal-code"
-                                       value={postalCode} onChange={event => {setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
+                                       value={postalCode} disabled={savingPin} onChange={event => {locationRestoreHandled.current = true; setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
-                            {features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
+                            </div>
+                            {!chooseLocationFirst && (!locationConfirmed || scheduleOnly || dateOutOfRange) && features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
                                        min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
                                        onChange={event => {setServiceDate(event.target.value); invalidateArea();}} required />
 </>}
-                            <button type="submit" disabled={pending} className={styles.action}>{pending ? "Checking area..." : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            {locationConfirmed && !scheduleOnly && <Link className={styles.back} href="/delivery/check?schedule=1">
+                                {dateOutOfRange ? "Choose a new delivery time" : getDeliveryLocationDraft()?.schedule?.label ?? "Schedule for later"}
+                            </Link>}
+                            {scheduleOnly && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
+                            <button type="submit" disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
+                                <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
+                                <button type="submit" value="skip-location-save" disabled={locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
+                            </>}
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&
@@ -863,7 +1131,13 @@ export default function DeliveryCheckPage() {
                                 .map(item => <li key={item.product.id}>{item.product.name}</li>)}</ul>
                             <Link href="/cart"><T text="Review cart"/></Link>
                         </div>}
-                        {!showCheckout && quote && quote.provisionalWindows.length > 0 && <div className={styles.result}>
+                        {scheduleOnly && hasWindows && quote && <div className={styles.windows}>
+                            {quote.provisionalWindows.map(window => <button key={window.id} className={styles.outline}
+                                type="button" disabled={!identityChecked} onClick={() => keepSchedule(window)}>
+                                {window.startsAt.slice(0, 5)}–{window.endsAt.slice(0, 5)} IST
+                            </button>)}
+                        </div>}
+                        {!hasWindows && quote && quote.provisionalWindows.length > 0 && <div className={styles.result}>
                             <strong>Configured rider windows (IST)</strong>
                             <ul>{quote.provisionalWindows.map(window => <li key={window.id}>
                                 {window.serviceDate} · {window.startsAt.slice(0, 5)}–{window.endsAt.slice(0, 5)}
@@ -925,6 +1199,9 @@ export default function DeliveryCheckPage() {
                         </section>}
                 </div>}
             </div>
-        </div>
+        </div>;
+    return locationOnly ? flow : <AppShell showSocialPopup={false}>
+        <FulfillmentNavigation mode="delivery" available />
+        {flow}
     </AppShell>;
 }
