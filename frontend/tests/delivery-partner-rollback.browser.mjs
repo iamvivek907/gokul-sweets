@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {mkdir} from "node:fs/promises";
 import {createRequire} from "node:module";
 
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -107,6 +108,8 @@ try {
     await oldRequest;
     await page.getByLabel("Branch",{exact:true}).selectOption("2");
     await page.getByText("NEW-BRANCH-202",{exact:true}).waitFor();
+    await mkdir("/tmp/gokul-layouts", {recursive:true});
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-dispatch-390.png",fullPage:true});
     releaseOld();
     await page.waitForTimeout(200);
     assert.equal(await page.getByText("OLD-BRANCH-101",{exact:true}).count(),0);

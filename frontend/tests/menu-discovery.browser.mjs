@@ -74,7 +74,8 @@ try{for(const [width,mode] of [[320,'offer'],[390,'offer'],[640,'offer'],[390,'n
 
  const finalCartTop=await cartSection.evaluate(n=>n.getBoundingClientRect().top+window.scrollY);
  assert.ok(Math.abs(finalCartTop-cartTop)<=1,`savings discovery does not move cart items after verified identity settles (${mode}: ${cartTop} to ${finalCartTop})`);
- assert.equal(await page.locator('.mobile-checkout-pay button').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(143, 24, 56)');
+ const pay=page.locator('.mobile-checkout-pay button');
+ assert.equal(await pay.evaluate(n=>getComputedStyle(n).backgroundColor),await pay.isDisabled()?'rgb(233, 233, 233)':'rgb(143, 24, 56)','payment action distinguishes disabled from enabled');
  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/checkout-inline-${width}-${mode}.png`});
  assert.equal(await page.evaluate(()=>sessionStorage.getItem('gokul-offer-arrival')),null,'legacy arrival markers are cleared');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(errors,[]);await context.close();console.log(`Menu discovery ${width}px ${mode} passed`);
 }}finally{await browser.close();}

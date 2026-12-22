@@ -1,3 +1,4 @@
+import {mkdir} from "node:fs/promises";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
@@ -993,8 +994,11 @@ try {
     assert.equal(newAddressPosts, addressPostsBefore + 1);
     // Modern storefront: a previously confirmed saved pin needs no second GPS/map confirmation.
     modernDelivery = true;
+    await mkdir("/tmp/gokul-layouts", {recursive:true});
     retainedPin = {latitude: 26.85, longitude: 80.94};
     await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-address-390.png",fullPage:true});
     await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
     assert.equal(await confirmDeliveryLocation.count(), 0);
     await page.getByRole("button", {name: "Use this location"}).click();
@@ -1002,9 +1006,11 @@ try {
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-menu-390.png"});
     await fulfilment.getByRole("link", {name:"Schedule delivery"}).click();
     await page.getByRole("heading", {name:"Schedule delivery"}).waitFor();
     await page.getByRole("button", {name:"Today",exact:true}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-schedule-390.png",fullPage:true});
     await page.setViewportSize({width:320,height:800});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     await page.setViewportSize({width:390,height:844});

@@ -30,8 +30,8 @@ export default function DeliveryDispatchPage() {
             <p className="text-sm text-stone-700">Manage today’s deliveries, rider handoffs and exceptions. Times are IST.</p>
         </header>
         <div className="grid gap-3 rounded-xl border border-stone-300 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-            <label className="block min-w-0 text-sm font-semibold"><T text="Branch"/>
-                <select className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900" value={activeBranch ?? ""}
+            <label className="block min-w-0 text-sm font-semibold"><span id="dispatch-branch-label"><T text="Branch"/></span>
+                <select aria-labelledby="dispatch-branch-label" className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900" value={activeBranch ?? ""}
                     onChange={event => {const next = Number(event.target.value); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
                     {!activeBranch && <option value="">Select a branch</option>}
                     {branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}

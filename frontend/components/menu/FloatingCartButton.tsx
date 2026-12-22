@@ -161,7 +161,7 @@ export default function FloatingCartButton() {
                                 text-white!
                             "
                         >
-                            <T text={consolidated ? premium ? "View cart" : "Continue" : quick ? "Choose pickup" : "View Cart"} /></p>
+                            <T text={delivery ? "View cart" : consolidated ? premium ? "View cart" : "Continue" : quick ? "Choose pickup" : "View Cart"} /></p>
 
                     </div>
 
