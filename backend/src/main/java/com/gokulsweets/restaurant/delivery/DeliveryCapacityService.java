@@ -382,15 +382,15 @@ RETURNING id, reserved_count
             var zoneIds =
                     jdbc.queryForList(
                             """
-                            SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
-                            WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
-                              AND z.active AND NOT z.rider_paused AND b.active AND b.operational
-                              AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
-                                  WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
-                              AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
-                                  WHERE d.branch_id=b.id AND d.paused)
-                            ORDER BY (z.locality_key = ?) DESC, z.id
-                            """,
+SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
+WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
+  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
+      WHERE d.branch_id=b.id AND d.paused)
+ORDER BY (z.locality_key = ?) DESC, z.id
+""",
                             Long.class,
                             request.branchId(),
                             request.postalCode(),
