@@ -60,7 +60,11 @@ try{for(const [width,enabled,constrained] of [[320,true,false],[390,true,false],
  await card.locator('.product-rating-summary').waitFor();
  await page.evaluate(()=>{document.documentElement.style.scrollBehavior='auto';window.scrollTo({top:500,behavior:'instant'});});
  await page.waitForTimeout(300);
- const itemsButton=page.getByRole('button',{name:'Browse all item categories',exact:true});await itemsButton.scrollIntoViewIfNeeded();await page.waitForTimeout(150);const scrollBefore=await page.evaluate(()=>window.scrollY);
+ const itemsButton=page.getByRole('button',{name:'Browse all item categories',exact:true});
+ // Position the button away from sticky headers and fixed docks before measuring a real tap.
+ await itemsButton.evaluate(button=>button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+ await page.waitForFunction(()=>{const button=document.querySelector('button[aria-label="Browse all item categories"]');if(!button)return false;const r=button.getBoundingClientRect();return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+ const scrollBefore=await page.evaluate(()=>window.scrollY);
  const tap=await itemsButton.boundingBox();assert.ok(tap,'filter trigger is laid out');
  await page.mouse.click(tap.x+tap.width/2,tap.y+tap.height/2);const itemsDialog=page.getByRole('dialog',{name:'Filter menu',exact:true});const categories=itemsDialog;await itemsDialog.waitFor();
  assert.equal(await page.evaluate(()=>document.body.style.position),'fixed');
