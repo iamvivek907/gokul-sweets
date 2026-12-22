@@ -392,7 +392,7 @@ function DeliveryFlow() {
 
     async function savePinForAddress() {
         const address = savedAddresses.find(item => item.id === savedId);
-        if (!address || !devicePoint || !addressBook || savingAddress.current || savingPin
+        if (!address || !devicePoint || !addressBook || savingAddress.current || savingPin || locationState === "locating"
             || address.addressLine !== addressLine || address.locality !== locality || address.postalCode !== postalCode) return;
         const owner = addressBook.owner;
         const generation = identityGeneration.current;
@@ -984,7 +984,7 @@ function DeliveryFlow() {
                             {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
                                 && address.addressLine === addressLine && address.locality === locality && address.postalCode === postalCode
                                 && (address.latitude !== devicePoint.latitude || address.longitude !== devicePoint.longitude))
-                                && <button type="button" className={styles.outline} disabled={savingPin}
+                                && <button type="button" className={styles.outline} disabled={savingPin || locationState === "locating"}
                                     onClick={() => void savePinForAddress()}>{savingPin ? "Saving location…" : "Save pin to this address"}</button>}
                             {pinFeedback && <p role="status" className={styles.hint}>{pinFeedback}</p>}
                             {!detailsOpen && <button type="button" className={styles.textAction} onClick={() => {

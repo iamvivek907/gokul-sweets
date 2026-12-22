@@ -30,6 +30,8 @@ try {
             value: {getCurrentPosition: (success, failure) => {
                 if (window.__deliveryTestGps === "hold") {
                     window.__finishDeliveryTestGps = () => success({coords: {latitude: 26.85, longitude: 80.94}});
+                } else if (window.__deliveryTestGps === "previous") {
+                    success({coords: {latitude: 26.84, longitude: 80.93}});
                 } else if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94}});
                 else failure({code: 1});
             }}
@@ -671,8 +673,18 @@ try {
 
     await page.goto(`${base}/delivery/check?saved-pin=1`);
     await savedAddress.selectOption("10");
-    await chooseLocation();
-    await page.getByRole("button", {name: "Save pin to this address"}).click();
+    const useMyLocation = page.getByRole("button", {name: "Use my location", exact: true});
+    const savePin = page.getByRole("button", {name: "Save pin to this address"});
+    await page.evaluate(() => {window.__deliveryTestGps = "previous";});
+    await useMyLocation.click();
+    await savePin.waitFor();
+    assert.equal(await savePin.isEnabled(), true);
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    assert.equal(await savePin.isDisabled(), true, "do not save an earlier pin during a fresh GPS lookup");
+    assert.deepEqual(retainedPin, {});
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await savePin.click();
     await page.getByText("Location saved for next time.").waitFor();
     await page.reload();
     await savedAddress.selectOption("10");
