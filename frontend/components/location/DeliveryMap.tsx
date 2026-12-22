@@ -104,12 +104,25 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                     const position = map.map.wrapLatLng(marker.getLatLng());
                     onMovePoint(index, {latitude: position.lat, longitude: position.lng});
                 }).addTo(map.overlay);
+            } else if (!boundary && !readOnly) {
+                const icon = map.leaflet.divIcon({
+                    className: "delivery-location-pin",
+                    iconSize: [34, 44],
+                    iconAnchor: [17, 43],
+                    html: `<svg width="34" height="44" viewBox="0 0 34 44" aria-hidden="true">
+                        <path d="M17 2a15 15 0 0 0-15 15c0 11 15 25 15 25s15-14 15-25A15 15 0 0 0 17 2Z"
+                            fill="#771e39" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+                        <circle cx="17" cy="17" r="5" fill="#fff"/>
+                    </svg>`,
+                });
+                map.leaflet.marker(point, {icon, interactive: false, keyboard: false, title: "Delivery pin"})
+                    .addTo(map.overlay);
             } else {
                 map.leaflet.circleMarker(point, {radius: 7, color: "#fff", weight: 2, fillColor: "#166455", fillOpacity: 1, interactive: false})
                     .addTo(map.overlay);
             }
         });
-    }, [boundary, features, map, onMovePoint, points, previous]);
+    }, [boundary, features, map, onMovePoint, points, previous, readOnly]);
 
     return <div className="my-3 space-y-2">
         <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"

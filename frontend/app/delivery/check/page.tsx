@@ -535,7 +535,7 @@ function DeliveryFlow() {
                 setMessage("Wait for your account check, then try again.");
                 return;
             }
-            if (savingAddress.current || savingPin) return;
+            if (savingAddress.current || savingPin || locationState === "locating") return;
             const continueWithoutSaving = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip-location-save";
             const owner = observedPhone.current ?? undefined;
             const label = addressLabel.trim();
@@ -978,6 +978,7 @@ function DeliveryFlow() {
                             {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
                             {mapOpen && !chooseLocationFirst && locationMap}
                             {mapOpen && devicePoint && <button type="button" className={chooseLocationFirst ? `${styles.action} ${styles.confirmPin}` : styles.outline}
+                                disabled={locationState === "locating"}
                                 onClick={() => {setMapOpen(false); setDetailsOpen(true);}}>Confirm delivery location</button>}
                             {devicePoint && <p role="status" className={styles.locationStatus}>Delivery location selected.</p>}
                             {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
@@ -1029,10 +1030,10 @@ function DeliveryFlow() {
                                 {getDeliveryLocationDraft()?.schedule?.label ?? "Schedule for later"}
                             </Link>}
                             {scheduleOnly && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
-                            <button type="submit" disabled={pending || savingPin || (scheduleOnly && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            <button type="submit" disabled={pending || savingPin || (scheduleOnly && !cart.items.length) || (chooseLocationFirst && (!identityChecked || locationState === "locating"))} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
                             {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
                                 <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
-                                <button type="submit" value="skip-location-save" className={styles.outline}>Continue without saving</button>
+                                <button type="submit" value="skip-location-save" disabled={locationState === "locating"} className={styles.outline}>Continue without saving</button>
                             </>}
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}

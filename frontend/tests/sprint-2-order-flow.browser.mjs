@@ -28,7 +28,9 @@ try {
         }
         Object.defineProperty(navigator, "geolocation", {
             value: {getCurrentPosition: (success, failure) => {
-                if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94}});
+                if (window.__deliveryTestGps === "hold") {
+                    window.__finishDeliveryTestGps = () => success({coords: {latitude: 26.85, longitude: 80.94}});
+                } else if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94}});
                 else failure({code: 1});
             }}
         });
@@ -639,6 +641,15 @@ try {
     await page.goto(`${base}/delivery/check?location=1`);
     await savedAddress.selectOption("10");
     await chooseLocation();
+    const locationMap = page.getByLabel("Delivery location map");
+    const deliveryPin = locationMap.getByTitle("Delivery pin", {exact: true});
+    await deliveryPin.waitFor();
+    await page.waitForFunction(() => {
+        const map = document.querySelector('[aria-label="Delivery location map"]')?.getBoundingClientRect();
+        const pin = document.querySelector('[title="Delivery pin"]')?.getBoundingClientRect();
+        return map && pin && Math.abs((pin.left + pin.width / 2) - (map.left + map.width / 2)) <= 3
+            && Math.abs(pin.bottom - (map.top + map.height / 2)) <= 3;
+    });
     await page.getByRole("button", {name: "Confirm delivery location"}).click();
     const continueWithoutSaving = page.getByRole("button", {name: "Continue without saving"});
     assert.equal(await continueWithoutSaving.count(), 0);
@@ -672,7 +683,13 @@ try {
     await page.goto(`${base}/delivery/check?location=1`);
     await savedAddress.selectOption("10");
     await page.getByLabel("Delivery location map").waitFor();
-    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await page.getByRole("button", {name: "Use my location", exact: true}).click();
+    const confirmDeliveryLocation = page.getByRole("button", {name: "Confirm delivery location"});
+    assert.equal(await confirmDeliveryLocation.isDisabled(), true);
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    await deliveryPin.waitFor();
+    await confirmDeliveryLocation.click();
     assert.equal(await page.getByLabel("House, street or landmark").isVisible(), false);
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
