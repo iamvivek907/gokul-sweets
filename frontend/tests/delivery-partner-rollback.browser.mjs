@@ -38,6 +38,12 @@ try {
                 permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
         }
+        if (path === "/api/admin/branches/2/zones/generation") {
+            return route.fulfill({headers,json:{state:"READY",draft_id:"draft-2",mode:"SHADOW",max_ride_mins:30,tiers:[],coverage_status:"REVIEW_ONLY",routing_configured:false,routing_verified:false,draft_has_verified_geometry:false}});
+        }
+        if (path === "/api/admin/topology/map") {
+            return route.fulfill({headers,json:{type:"FeatureCollection",features:[{type:"Feature",geometry:{type:"Point",coordinates:[84,26]},properties:{kind:"branch",branchId:2}}]}});
+        }
         if (branchRace && path === dispatch) {
             oldRequested();
             await oldResponse;
@@ -116,6 +122,11 @@ try {
     assert.equal(await page.getByText("NEW-BRANCH-202",{exact:true}).count(),1);
     await page.getByRole("link",{name:"Set up riders and delivery zones"}).click();
     await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    const readiness=page.getByLabel("Coverage readiness");
+    await readiness.getByText("Coverage is not ready",{exact:true}).waitFor();
+    assert.equal(await readiness.getByRole("button",{name:"Review & publish coverage"}).isDisabled(),true);
+    await readiness.getByRole("button",{name:"Check routing configuration"}).click();
+    await readiness.getByText("Routing service: Missing",{exact:true}).waitFor();
     await page.getByRole("button",{name:"New zone"}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
     page.once("dialog",dialog=>dialog.dismiss());

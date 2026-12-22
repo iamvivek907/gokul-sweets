@@ -149,6 +149,7 @@ export default function AdminShell({
         <div
             key={profile?.staffId}
             className="
+                gokul-admin-shell
                 min-h-screen
                 bg-[#fffaf3]
                 text-[#241715]

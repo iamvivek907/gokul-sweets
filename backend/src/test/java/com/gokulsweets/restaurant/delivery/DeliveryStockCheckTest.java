@@ -16,9 +16,11 @@ import com.gokulsweets.restaurant.inventory.model.InventoryAvailability;
 import com.gokulsweets.restaurant.inventory.repository.BranchInventoryPolicyRepository;
 import com.gokulsweets.restaurant.inventory.repository.InventoryDailyAllocationRepository;
 import com.gokulsweets.restaurant.inventory.service.InventoryAvailabilityService;
+import com.gokulsweets.restaurant.menu.MenuServiceWindows;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
 import com.gokulsweets.restaurant.order.service.OrderValidationService;
 import com.gokulsweets.restaurant.order.service.model.ValidatedOrderItem;
+import com.gokulsweets.restaurant.order.service.model.ValidatedPickupCart;
 import com.gokulsweets.restaurant.product.Product;
 import com.gokulsweets.restaurant.product.ProductSaleMode;
 
@@ -32,6 +34,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 class DeliveryStockCheckTest {
     private static final Clock IST =
@@ -54,7 +57,7 @@ class DeliveryStockCheckTest {
         product.setId(5L);
         var branchProduct = new BranchProduct();
         branchProduct.setId(8L);
-        when(validation.validateCart(2L, request))
+        when(validation.validatePickupCart(2L, request))
                 .thenReturn(
                         List.of(
                                 new ValidatedOrderItem(
@@ -105,6 +108,45 @@ class DeliveryStockCheckTest {
     }
 
     @Test
+    void rejectsDeliveryWindowCrossingProductAvailabilityCutoff() {
+        var validation = mock(OrderValidationService.class);
+        var check =
+                new DeliveryStockCheck(
+                        new InventoryProperties(),
+                        validation,
+                        mock(BranchInventoryPolicyRepository.class),
+                        mock(InventoryDailyAllocationRepository.class),
+                        mock(InventoryAvailabilityService.class),
+                        IST);
+        var date = LocalDate.of(2026, 9, 29);
+        var items = List.of(new CreateOrderItemRequest(5L, 1, null));
+        var cutoff = date.atTime(11, 0);
+        var cutoffInstant = cutoff.atZone(IST.getZone()).toInstant();
+        when(validation.validatePickupCartWithWindows(2L, items))
+                .thenReturn(
+                        new ValidatedPickupCart(
+                                List.of(),
+                                at ->
+                                        new MenuServiceWindows.Snapshot(
+                                                true,
+                                                Map.of(
+                                                        5L,
+                                                        new MenuServiceWindows.Status(
+                                                                at.isBefore(cutoff),
+                                                                "SERVICE_WINDOW",
+                                                                null,
+                                                                cutoffInstant)))));
+        assertThat(
+                        check.windowUnavailable(
+                                2L, date, LocalTime.of(10, 0), LocalTime.of(11, 0), items, true))
+                .isFalse();
+        assertThat(
+                        check.windowUnavailable(
+                                2L, date, LocalTime.of(10, 0), LocalTime.of(12, 0), items, true))
+                .isTrue();
+    }
+
+    @Test
     void futureWindowRequiresApprovedProductionReadyByItsStartAndLeadTime() {
         var inventory = new InventoryProperties();
         inventory.setEnforcementEnabled(true);
@@ -125,7 +167,7 @@ class DeliveryStockCheckTest {
         product.setId(5L);
         var branchProduct = new BranchProduct();
         branchProduct.setId(8L);
-        when(validation.validateCart(2L, requested))
+        when(validation.validatePickupCart(2L, requested))
                 .thenReturn(
                         List.of(
                                 new ValidatedOrderItem(

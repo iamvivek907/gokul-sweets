@@ -123,6 +123,7 @@ export const hindi: Record<string,string> = {
  "Minimum weight":"न्यूनतम वजन",
  "per item":"प्रति वस्तु",
  "Ask the branch about this dish's ingredients and preparation.":"इस व्यंजन की सामग्री और बनाने के तरीके के बारे में शाखा से पूछें।",
+ "Dietary needs or allergies? Check with the branch before ordering. Your order details and final total are confirmed before payment.":"खानपान से जुड़ी ज़रूरत या एलर्जी है? ऑर्डर करने से पहले शाखा से जाँच लें। भुगतान से पहले ऑर्डर और अंतिम राशि की पुष्टि होगी।",
  "Dietary needs or allergies? Check with the branch before ordering. Pickup and the final total are confirmed before payment.":"खानपान से जुड़ी ज़रूरत या एलर्जी है? ऑर्डर करने से पहले शाखा से जाँच लें। भुगतान से पहले पिकअप और अंतिम राशि की पुष्टि होगी।",
  "Online pickup is unavailable for the checked dates. The shop may still be open; call the branch for help.":"जाँची गई तारीखों पर ऑनलाइन पिकअप उपलब्ध नहीं है। दुकान खुली हो सकती है; मदद के लिए शाखा को कॉल करें।",
  "star":"सितारा",

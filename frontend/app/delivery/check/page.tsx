@@ -1137,6 +1137,7 @@ function DeliveryFlow() {
                             {modernDelivery && quote && !quote.provisionalWindows.length && <div className={styles.recoveryLinks}>
                                 {features.deliveryCapacity && !chooseLocationFirst && cart.items.length>0 && <button type="button" className={styles.outline} onClick={()=>{document.getElementById("delivery-service-date")?.focus();}}>Try another date</button>}
                                 <Link className={styles.back} href="/delivery/check?location=1">Change delivery address</Link>
+                                <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>
                             </div>}
                         </div>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&

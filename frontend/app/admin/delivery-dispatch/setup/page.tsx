@@ -28,14 +28,14 @@ export default function DeliverySetupPage() {
                 value={branch ?? ""} onChange={event => {
                     if (!canLeave()) return;
                     const next = Number(event.target.value);
-                    setBranchId(next); rememberAdminBranchId(profile.staffId, next);
+                    setUnsaved(false); setBranchId(next); rememberAdminBranchId(profile.staffId, next);
                 }}>
                 {branches.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
         </label>
         {error && <p role="alert">{error} <button type="button" onClick={retry}>Retry</button></p>}
         {branch && <div className={`grid gap-2 ${canManage?"grid-cols-2":"grid-cols-1"}`} aria-label="Setup sections">
-            <button type="button" aria-pressed={section === "riders"} onClick={() => {if (section === "riders" || canLeave()) setSection("riders");}}
+            <button type="button" aria-pressed={section === "riders"} onClick={() => {if (section === "riders" || canLeave()) {setUnsaved(false); setSection("riders");}}}
                 className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Riders</button>
             {canManage && <button type="button" aria-pressed={section === "zones"} onClick={() => setSection("zones")}
                 className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Coverage & schedule</button>}
@@ -44,8 +44,8 @@ export default function DeliverySetupPage() {
             ? <RiderDeviceRoster key={`riders:${profile.staffId}:${branch}`} path={`/api/admin/branches/${branch}/delivery-dispatch`}
                 branchId={branch} authorization={authorization} canManage={canManage} onZoneSetup={() => setSection("zones")} />
             : <div key={`zones:${profile.staffId}:${branch}`} className="space-y-5">
-                <DeliveryZonesSettings branchId={branch} authorization={authorization} onUnsavedChange={setUnsaved} />
                 <RoadTopologyPanel branchId={branch} authorization={authorization} canReset={profile.roleName === "OWNER_ADMIN"} />
+                <DeliveryZonesSettings branchId={branch} authorization={authorization} onUnsavedChange={setUnsaved} />
             </div>)}
     </main>;
 }

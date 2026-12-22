@@ -72,6 +72,9 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
                             """
 SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
        extract(epoch FROM v.expires_at) * 1000 AS published_expires_at_ms,
+       (d.id IS NOT NULL AND d.expires_at>now() AND d.input_revision=(%s)
+         AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=d.id AND z.source<>'FALLBACK_BUFFER'))
+         AS draft_has_verified_geometry,
        coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins,
        CASE
            WHEN p.mode IS DISTINCT FROM 'PILOT' THEN 'REVIEW_ONLY'
@@ -90,14 +93,19 @@ SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
        END AS coverage_status
 FROM branches b LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
 LEFT JOIN branch_zone_versions v ON v.id=j.published_id
+LEFT JOIN branch_zone_versions d ON d.id=j.draft_id
 LEFT JOIN branch_zone_policy p ON p.branch_id=b.id WHERE b.id=?
 """
-                                    .formatted(BRANCH_INPUT),
+                                    .formatted(BRANCH_INPUT, BRANCH_INPUT),
+                            settings.revision(),
                             settings.verified(),
                             settings.revision(),
                             branch);
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            return rows.getFirst();
+            var status = rows.getFirst();
+            status.put("routing_configured", !settings.routingUrl().isBlank());
+            status.put("routing_verified", settings.verified());
+            return status;
         } finally {
             MethodTiming.finish(started, ZoneGenerationService.class, "status(long)");
         }
@@ -659,6 +667,9 @@ WHERE branch_id=?
                 MethodTiming.start(ZoneGenerationService.class, "publish(long,Publication,String)");
         try {
             requireSchema();
+            if (!command.rollback() && !settings.verified())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Verify the road routing profile before publishing.");
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var rows =
                     jdbc.queryForList(

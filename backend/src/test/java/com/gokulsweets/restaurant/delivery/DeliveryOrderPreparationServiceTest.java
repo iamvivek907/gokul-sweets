@@ -75,7 +75,7 @@ class DeliveryOrderPreparationServiceTest {
                 .thenReturn(
                         new DeliveryCapacityService.Quote(List.of(window), false, "Provisional"));
         when(branches.findByIdAndActiveTrue(7L)).thenReturn(Optional.of(branch));
-        when(validation.validateCart(7L, cart)).thenReturn(List.of(item));
+        when(validation.validatePickupCart(7L, cart)).thenReturn(List.of(item));
 
         var prepared = service.prepare(request, 25L);
 
@@ -87,7 +87,7 @@ class DeliveryOrderPreparationServiceTest {
         verify(taxSetting, times(1)).enabled();
         assertThat(prepared.validated().pickupSlot()).isNull();
         assertThatThrownBy(() -> service.prepare(request, 26L)).hasMessageContaining("unavailable");
-        verify(validation, times(1)).validateCart(7L, cart);
+        verify(validation, times(1)).validatePickupCart(7L, cart);
         flags.setDeliveryRiderHolds(false);
         assertThatThrownBy(() -> service.prepare(request, 25L)).hasMessageContaining("disabled");
     }

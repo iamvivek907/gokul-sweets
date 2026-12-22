@@ -6,11 +6,11 @@ import styles from "./MenuDiscoverySheet.module.css";
 import {useMenuSheetDismiss} from "@/hooks/useMenuSheetDismiss";
 import {T,useTranslation} from "@/lib/language";
 
-export default function MenuDiscoverySheet({title,children,onClose,onDismissStart,className,returnFocusId,restoreFocus,initialFocusSelector,initialScroll,restoreFocusOnClose,fitVisualViewport=false,stableMenuLayer=false,preservePageScroll=false,tactile=false,footer,closeLabel="Close",hideClose=false}:{title:string;children:ReactNode;onClose:()=>void;onDismissStart?:()=>void;className?:string;returnFocusId?:string;restoreFocus?:HTMLElement|null;initialFocusSelector?:string;initialScroll?:{x:number;y:number};restoreFocusOnClose?:RefObject<boolean>;fitVisualViewport?:boolean;stableMenuLayer?:boolean;preservePageScroll?:boolean;tactile?:boolean;footer?:ReactNode|((close:()=>void)=>ReactNode);closeLabel?:string;hideClose?:boolean}){
+export default function MenuDiscoverySheet({title,children,onClose,onDismissStart,className,returnFocusId,restoreFocus,initialFocusSelector,initialScroll,restoreFocusOnClose,fitVisualViewport=false,stableMenuLayer=false,preservePageScroll=false,tactile=false,footer,closeLabel="Close",hideClose=false,immediateDismiss=false}:{title:string;children:ReactNode;onClose:()=>void;onDismissStart?:()=>void;className?:string;returnFocusId?:string;restoreFocus?:HTMLElement|null;initialFocusSelector?:string;initialScroll?:{x:number;y:number};restoreFocusOnClose?:RefObject<boolean>;fitVisualViewport?:boolean;stableMenuLayer?:boolean;preservePageScroll?:boolean;tactile?:boolean;footer?:ReactNode|((close:()=>void)=>ReactNode);closeLabel?:string;hideClose?:boolean;immediateDismiss?:boolean}){
  const translate=useTranslation(),features=useStorefrontFeatures();
  const polished=tactile&&!!(features?.futuristicStorefrontV2||features?.checkoutExperienceV2);
  const dialog=useRef<HTMLDialogElement>(null),titleId=useId();
- const dismiss=useMenuSheetDismiss(dialog,onClose,tactile,onDismissStart);
+ const dismiss=useMenuSheetDismiss(dialog,onClose,tactile,onDismissStart,!immediateDismiss);
  const closeImmediately=()=>{onDismissStart?.();onClose();};
  useLayoutEffect(()=>{
   const surface=dialog.current,previous=restoreFocus??document.activeElement as HTMLElement|null;
@@ -30,7 +30,7 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
   fit();
   viewport?.addEventListener("resize",fit);
   viewport?.addEventListener("scroll",fit);
-  surface?.showModal();
+  if(surface?.isConnected&&!surface.open)surface.showModal();
   if(initialFocusSelector)surface?.querySelector<HTMLElement>(initialFocusSelector)?.focus({preventScroll:true});
   return()=>{
    viewport?.removeEventListener("resize",fit);viewport?.removeEventListener("scroll",fit);

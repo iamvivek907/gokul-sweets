@@ -175,3 +175,10 @@
 .modern .price :is(li,.total) strong {flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;}
 .modern .price .total:last-of-type {font-size:18px;font-weight:750;}
 @media(max-width:360px) {.modern {padding-inline:12px;}.modern .card {padding:12px;}.modern .price {padding:10px;}}
+
+/* WebKit date controls have intrinsic width independent of the grid track. */
+.card form,.addressFields {grid-template-columns:minmax(0,1fr);min-width:0;}
+.card input[type=date] {display:block;box-sizing:border-box;inline-size:100%;max-inline-size:100%;min-inline-size:0;-webkit-appearance:none;appearance:none;}
+.card input[type=date]::-webkit-date-and-time-value {min-width:0;text-align:left;}
+.modern .recoveryLinks {display:grid;grid-template-columns:minmax(0,1fr);}
+.modern .recoveryLinks .back {min-width:0;overflow-wrap:anywhere;}

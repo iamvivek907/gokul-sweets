@@ -23,6 +23,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -100,6 +101,54 @@ public class DeliveryStockCheck {
     }
 
     /**
+     * Checks the entire promised delivery interval against branch product service rules.
+     *
+     * @param branchId the branch id
+     * @param date the service date
+     * @param startsAt start of the delivery window
+     * @param endsAt end of the delivery window
+     * @param requested requested items
+     * @param future whether future stock validation is handled separately
+     * @return whether this window must not be offered
+     */
+    @Transactional(readOnly = true)
+    public boolean windowUnavailable(
+            long branchId,
+            LocalDate date,
+            LocalTime startsAt,
+            LocalTime endsAt,
+            List<CreateOrderItemRequest> requested,
+            boolean future) {
+        long started =
+                MethodTiming.start(
+                        DeliveryStockCheck.class,
+                        "windowUnavailable(long,LocalDate,LocalTime,LocalTime,List<CreateOrderItemRequest>,boolean)");
+        try {
+            if (startsAt == null || endsAt == null || !endsAt.isAfter(startsAt)) return true;
+            var cart = validation.validatePickupCartWithWindows(branchId, requested);
+            var start = cart.serviceAt().apply(date.atTime(startsAt));
+            var end = cart.serviceAt().apply(date.atTime(endsAt).minusNanos(1));
+            var endInstant = date.atTime(endsAt).atZone(ZoneId.of("Asia/Kolkata")).toInstant();
+            if (start.enabled()) {
+                for (var item : requested) {
+                    var first = start.status(item.productId());
+                    var last = end.status(item.productId());
+                    if (first == null || last == null || !first.available() || !last.available())
+                        return true;
+                    if (first.nextChangeAt() != null && first.nextChangeAt().isBefore(endInstant))
+                        return true;
+                }
+            }
+            return !future && !checkWindow(branchId, date, startsAt, requested).available();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryStockCheck.class,
+                    "windowUnavailable(long,LocalDate,LocalTime,LocalTime,List<CreateOrderItemRequest>,boolean)");
+        }
+    }
+
+    /**
      * Returns check information for delivery stock check.
      *
      * @param branchId the branch id supplied to this method
@@ -122,7 +171,7 @@ public class DeliveryStockCheck {
                 return new Check(false, "Add between 1 and 50 valid cart items.");
             if (!inventory.isEnforcementEnabled())
                 return new Check(false, "Daily stock verification is not enabled.");
-            var items = validation.validateCart(branchId, requested);
+            var items = validation.validatePickupCart(branchId, requested);
             var ids = items.stream().map(item -> item.branchProduct().getId()).toList();
             Map<Long, BranchInventoryPolicy> byId =
                     policies.findByBranchProductIdIn(ids).stream()
@@ -169,9 +218,14 @@ public class DeliveryStockCheck {
                 }
                 if (startsAt != null) {
                     LocalDateTime windowStart = date.atTime(startsAt);
-                    if (policy.getControlMode() != InventoryControlMode.DAILY_PRODUCTION
-                            || allocation.getExpectedReadyAt() == null
-                            || windowStart.isBefore(allocation.getExpectedReadyAt())
+                    boolean dailyProduction =
+                            policy.getControlMode() == InventoryControlMode.DAILY_PRODUCTION;
+                    boolean futurePlanMissing =
+                            date.isAfter(today)
+                                    && (!dailyProduction || allocation.getExpectedReadyAt() == null);
+                    if (futurePlanMissing
+                            || (allocation.getExpectedReadyAt() != null
+                                    && windowStart.isBefore(allocation.getExpectedReadyAt()))
                             || windowStart.isBefore(
                                     LocalDateTime.now(inventoryClock)
                                             .plusMinutes(policy.getProductionLeadMinutes())))

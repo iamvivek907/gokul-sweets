@@ -414,6 +414,9 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                                 Integer.class,
                                 generation.status(branch).get("draft_id")))
                 .isEqualTo(3);
+        assertThat(generation.status(branch).get("draft_has_verified_geometry")).isEqualTo(false);
+        assertThat(generation.status(branch).get("routing_configured")).isEqualTo(true);
+        assertThat(generation.status(branch).get("routing_verified")).isEqualTo(true);
         assertThatThrownBy(
                         () ->
                                 generation.publish(

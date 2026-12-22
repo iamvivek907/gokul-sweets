@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -114,7 +115,23 @@ class DeliveryCapacityServiceIntegrationTest {
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "HAZRATGANJ", "226001", TODAY, items, 26.85, 80.94);
         assertThat(service.quote(pinned).provisionalWindows()).hasSize(1);
+        var nearby =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Nearby hamlet", "226001", TODAY, items, 26.85, 80.94);
+        var wrongPostal =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Nearby hamlet", "226002", TODAY, items, 26.85, 80.94);
+        assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
+        assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);
+        jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        jdbc.update("UPDATE branches SET closing_time='21:00' WHERE id=?", branch);
+        when(stock.windowUnavailable(eq(branch), eq(TODAY), any(), any(), eq(items), eq(false)))
+                .thenReturn(true);
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        when(stock.windowUnavailable(eq(branch), eq(TODAY), any(), any(), eq(items), eq(false)))
+                .thenReturn(false);
         when(stock.check(anyLong(), any(), anyList()))
                 .thenReturn(new DeliveryStockCheck.Check(false, "Insufficient stock."));
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();

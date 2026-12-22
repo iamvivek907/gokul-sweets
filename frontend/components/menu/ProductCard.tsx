@@ -727,7 +727,7 @@ export default function ProductCard({
             </div>
 
         </article>
-        {showDetails&&<ProductDetailsSheet key={product.id} product={product} onClose={()=>setShowDetails(false)}/>}
+        {showDetails&&<ProductDetailsSheet key={product.id} product={product} onClose={()=>setShowDetails(false)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setShowDetails(false);onAdd(product);}:undefined}/>}
         </>
     );
 }
