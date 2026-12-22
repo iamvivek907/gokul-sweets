@@ -103,3 +103,75 @@
     justify-content: center;
     box-shadow: 0 5px 18px #35132638;
 }
+
+/* Modern delivery form: align labels, fields, actions and headings on one grid. */
+:global(.future-storefront) .page { background: #fff; color: #171717; }
+:global(.future-storefront) .frame { max-width: 760px; }
+:global(.future-storefront) .page h1 { font: 750 clamp(24px, 4vw, 34px)/1.2 system-ui,sans-serif; letter-spacing: -.025em; }
+:global(.future-storefront) .card h2 { font: 700 clamp(20px, 3vw, 24px)/1.3 system-ui,sans-serif; letter-spacing: -.015em; }
+:global(.future-storefront) .card { background: #fff; padding: 20px; border-radius: 14px; border-color: #e5d8d9; }
+:global(.future-storefront) .intro { margin: 8px 0 18px; font-size: 15px; line-height: 1.5; color: #606065; }
+:global(.future-storefront) .card p { color: #606065; }
+:global(.future-storefront) .card .locationStatus { color: #166534; }
+:global(.future-storefront) .card .result { color: #171717; background: #faf7f2; }
+:global(.future-storefront) .result[role="alert"] { color: #b91c1c; background: #fdecec; }
+:global(.future-storefront) .card label { margin-top: 4px; color: #171717; }
+:global(.future-storefront) .card input,
+:global(.future-storefront) .card select { color: #171717; background: #fff; border-color: #8b7980; box-sizing: border-box; }
+:global(.future-storefront) .card input::placeholder { color: #606065; opacity: 1; }
+:global(.future-storefront) .card :is(.action,.mapAction) { background: #980c31; color: #fff; }
+:global(.future-storefront) .card :is(.action,.mapAction):active:enabled { background: #68102a; color: #fff; }
+:global(.future-storefront) .card :is(.action,.mapAction,.outline):disabled { opacity: 1; background: #e9e9e9; color: #606065; }
+:global(.future-storefront) .card :is(input,select,button,a):focus-visible { outline: 2px solid #980c31; outline-offset: 2px; }
+@media(max-width: 760px) {
+    :global(.future-storefront) .page { padding: 16px 16px 80px; }
+    :global(.future-storefront) .card { padding: 16px; }
+}
+
+.savedAddressList {display:grid;gap:8px;border:0;min-width:0;margin:12px 0;padding:0;}
+.savedAddressList legend {font-size:14px;font-weight:700;margin:0 0 8px;}
+.card .savedAddressList > button {display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;
+    border:1px solid #8b7980;padding:12px;border-radius:12px;background:#fff;color:#171717;min-width:0;}
+.card .savedAddressList > button[aria-pressed=true] {border-color:#980c31;background:#f9edf0;color:#980c31;box-shadow:inset 0 0 0 1px #980c31;}
+.savedAddressList button > span:first-child {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere;}
+.savedAddressList small {font-size:13px;font-weight:400;color:#606065;line-height:1.4;}
+.addressIndicator {flex:none;font-size:20px;}
+.inlinePickerMap {min-width:0;max-width:100%;}
+
+/* Modern delivery uses the same compact visual system even on the standalone address picker. */
+.modern {background:#faf7f7;color:#171717;padding:16px 16px 80px;}
+.modern .frame {max-width:740px;}
+.modern h1 {font-family:inherit;font-size:clamp(24px,4vw,32px);letter-spacing:-.025em;font-weight:750;}
+.modern .card h2 {font-family:inherit;font-size:clamp(19px,3vw,24px);font-weight:750;}
+.modern .intro {font-size:15px;line-height:1.5;margin:8px 0 16px;color:#606065;}
+.modern .grid {gap:12px;}
+.modern .card {padding:16px;border:1px solid #e5d8d9;border-radius:12px;background:white;box-shadow:none;}
+.modern .card p {margin:8px 0 12px;color:#606065;}
+.modern .card p.hint {margin:0;}
+.modern .card :is(input,select) {border-color:#8b7980;color:#171717;box-sizing:border-box;}
+.modern .card :is(.action,.mapAction) {background:#980c31;color:white;text-align:left;}
+.modern .card .outline {border-color:#8b7980;color:#980c31;background:#fff;}
+.modern .card :is(.action,.mapAction):active:enabled {background:#68102a;color:#fff;}
+.modern .card :is(.action,.mapAction,.outline):disabled {background:#e9e9e9;color:#606065;opacity:1;}
+.modern .card :is(a,button,input,select):focus-visible,.modern .back:focus-visible {outline:2px solid #980c31;outline-offset:2px;}
+.modern .back {color:#980c31;overflow-wrap:anywhere;}
+.progress {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;list-style:none;padding:0;margin:14px 0;}
+.progress li {text-align:center;border-bottom:3px solid #d9cbd0;padding:6px 2px;font-size:12px;color:#606065;overflow-wrap:anywhere;}
+.progress li[aria-current=step] {border-color:#980c31;color:#980c31;font-weight:750;}
+.dateChoices {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+.modern .dateChoices button[aria-pressed=true] {background:#f9edf0;border-color:#980c31;box-shadow:inset 0 0 0 1px #980c31;color:#980c31;}
+.modern .dateChoices button {min-width:0;padding:8px;}
+.modern .card .window {min-height:48px;border-color:#8b7980;}
+.modern .card .window:has(input:checked) {border-color:#980c31;background:#f9edf0;}
+.modern .card .window input {accent-color:#980c31;}
+.modern .notice {margin-top:12px;padding:12px;border:1px solid #d5c3ac;border-radius:10px;background:#fff8eb;color:#71430d;}
+.unavailable {margin-top:12px;padding:12px;border:1px solid #d5c3ac;border-radius:10px;background:#fff8eb;color:#71430d;overflow-wrap:anywhere;}
+.recoveryLinks {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+.modern .price {background:#f7f3f5;padding:14px;color:#171717;}
+.priceHeading {font-weight:750;font-size:18px;}
+.priceHeading small {font-size:12px;color:#606065;}
+.modern .price :is(li,.total) {gap:8px;align-items:start;font-size:14px;}
+.modern .price :is(li,.total) span {min-width:0;overflow-wrap:anywhere;}
+.modern .price :is(li,.total) strong {flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.modern .price .total:last-of-type {font-size:18px;font-weight:750;}
+@media(max-width:360px) {.modern {padding-inline:12px;}.modern .card {padding:12px;}.modern .price {padding:10px;}}

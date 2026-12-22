@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {mkdir} from "node:fs/promises";
 import {createRequire} from "node:module";
 
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -18,6 +19,14 @@ try {
     const page = await browser.newPage({viewport: {width: 390, height: 900}});
     let returned = false;
     let reprepare = false;
+    let branchRace = false;
+    let releaseOld;
+    let oldRequested;
+    const oldResponse = new Promise(resolve => {releaseOld = resolve;});
+    const oldRequest = new Promise(resolve => {oldRequested = resolve;});
+    const row = (id, name) => ({orderId:id, orderNumber:name, windowId:1, date:"2026-12-22",
+        start:"14:00", end:"15:00", orderStatus:"READY_FOR_DELIVERY", riderId:null,
+        state:null, customerPhone:"9000000000", address:"Test address"});
     await page.route("**/api/**", async route => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
@@ -25,9 +34,27 @@ try {
         if (path === "/api/admin/auth/me") {
             return route.fulfill({headers: {...headers, "X-Staff-CSRF": "test-csrf"}, json: {
                 staffId: 1, username: "supervisor", fullName: "Branch supervisor",
-                roleName: "MANAGER", branchIds: [1],
+                roleName: "MANAGER", branchIds: [1, 2],
                 permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
+        }
+        if (branchRace && path === dispatch) {
+            oldRequested();
+            await oldResponse;
+            return route.fulfill({headers, json:[row(101,"OLD-BRANCH-101")]}).catch(()=>{});
+        }
+        if (branchRace && path === dispatch + "/riders") {
+            return route.fulfill({headers, json:[]});
+        }
+        if (path === "/api/admin/branches/2/delivery-dispatch/operations") {
+            return route.fulfill({headers, json:{checkout:{paused:false,reason:""}, cases:[],
+                audit:[], bookings:[], bookingOrderNumbers:{}, pilotEnabled:false}});
+        }
+        if (path === "/api/admin/branches/2/delivery-dispatch/operations/expired-returns") {
+            return route.fulfill({headers, json:{orders:[],next:null}});
+        }
+        if (path === "/api/admin/branches/2/delivery-dispatch") {
+            return route.fulfill({headers, json:[row(202,"NEW-BRANCH-202")]});
         }
         if (path === dispatch || path === dispatch + "/riders") {
             return route.fulfill({headers, status: 404, json: {message: "Dispatch pilot is off"}});
@@ -76,6 +103,29 @@ try {
     assert.equal(reprepare, true);
     assert.equal(returned, true);
     assert.equal(await page.getByRole("button", {name: "Pause new delivery checkout"}).count(), 0);
+    branchRace = true;
+    await page.getByRole("heading", {name:"Live operations"}).locator("../..").getByRole("button", {name:"Refresh",exact:true}).click();
+    await oldRequest;
+    await page.getByLabel("Branch",{exact:true}).selectOption("2");
+    await page.getByText("NEW-BRANCH-202",{exact:true}).waitFor();
+    await mkdir("/tmp/gokul-layouts", {recursive:true});
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-dispatch-390.png",fullPage:true});
+    releaseOld();
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByText("OLD-BRANCH-101",{exact:true}).count(),0);
+    assert.equal(await page.getByText("NEW-BRANCH-202",{exact:true}).count(),1);
+    await page.getByRole("link",{name:"Set up riders and delivery zones"}).click();
+    await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    await page.getByRole("button",{name:"New zone"}).click();
+    await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await page.getByLabel("Locality",{exact:true}).inputValue(),"Unsaved locality");
+    page.once("dialog",dialog=>dialog.accept());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    await page.getByLabel("Locality",{exact:true}).waitFor({state:"hidden"});
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-setup-390.png",fullPage:true});
+
 } finally {
     await browser.close();
 }

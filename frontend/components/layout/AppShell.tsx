@@ -46,6 +46,7 @@ import "./customer-experience.css";
 import "./menu-card-refinement.css";
 import "./order-dock.css";
 import "./discovery-refinements.css";
+import "./ux-foundation.css";
 
 
 interface AppShellProps {

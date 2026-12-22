@@ -14,16 +14,19 @@ export default function DeliverySetupPage() {
     const {branches, error, retry} = useAdminBranchOptions(profile, authorization);
     const [branchId, setBranchId] = useState<number | null>(null);
     const [section, setSection] = useState<"zones" | "riders">("riders");
+    const [unsaved, setUnsaved] = useState(false);
+    const canLeave = () => !unsaved || window.confirm("Leave delivery setup? Unsaved zone changes may be lost.");
     if (!ready) return <p role="status">Loading branch access…</p>;
     if (!profile || !authorization || !hasPermission("ORDER_VIEW")) return <p>Branch setup access is unavailable.</p>;
     const canManage = hasPermission("BRANCH_MANAGE");
     const branch = preferredAdminBranchId(profile.staffId, branches, branchId);
     return <main className="mx-auto max-w-3xl space-y-5 px-4 py-6">
-        <Link href="/admin/delivery-dispatch" className="font-semibold underline">Back to Delivery dispatch</Link>
-        <h1 className="text-3xl font-bold">Delivery setup</h1>
-        <label className="block font-semibold">Branch
-            <select className="mt-1 block min-h-11 w-full max-w-md rounded-lg border bg-white px-3"
+        <Link href="/admin/delivery-dispatch" onNavigate={event=>{if (!canLeave()) event.preventDefault();}} className="inline-flex min-h-11 items-center font-semibold underline">Back to Delivery dispatch</Link>
+        <header><h1 className="text-2xl font-bold">Delivery setup</h1><p className="mt-1 text-sm text-stone-700">Set up each branch once. Use live dispatch for daily work and exceptions.</p></header>
+        <label className="block font-semibold"><span id="delivery-setup-branch-label">Branch</span>
+            <select aria-labelledby="delivery-setup-branch-label" className="mt-1 block min-h-11 w-full max-w-md rounded-lg border bg-white px-3"
                 value={branch ?? ""} onChange={event => {
+                    if (!canLeave()) return;
                     const next = Number(event.target.value);
                     setBranchId(next); rememberAdminBranchId(profile.staffId, next);
                 }}>
@@ -31,18 +34,18 @@ export default function DeliverySetupPage() {
             </select>
         </label>
         {error && <p role="alert">{error} <button type="button" onClick={retry}>Retry</button></p>}
-        {branch && <div className="flex flex-wrap gap-3" aria-label="Setup sections">
-            <button type="button" aria-pressed={section === "riders"} onClick={() => setSection("riders")}
-                className="min-h-11 rounded-lg border px-4 aria-pressed:bg-[#7a1625] aria-pressed:text-white">Rider onboarding</button>
+        {branch && <div className={`grid gap-2 ${canManage?"grid-cols-2":"grid-cols-1"}`} aria-label="Setup sections">
+            <button type="button" aria-pressed={section === "riders"} onClick={() => {if (section === "riders" || canLeave()) setSection("riders");}}
+                className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Riders</button>
             {canManage && <button type="button" aria-pressed={section === "zones"} onClick={() => setSection("zones")}
-                className="min-h-11 rounded-lg border px-4 aria-pressed:bg-[#7a1625] aria-pressed:text-white">Zones and windows</button>}
+                className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Coverage & schedule</button>}
         </div>}
         {branch && (section === "riders" || !canManage
             ? <RiderDeviceRoster key={`riders:${profile.staffId}:${branch}`} path={`/api/admin/branches/${branch}/delivery-dispatch`}
                 branchId={branch} authorization={authorization} canManage={canManage} onZoneSetup={() => setSection("zones")} />
             : <div key={`zones:${profile.staffId}:${branch}`} className="space-y-5">
+                <DeliveryZonesSettings branchId={branch} authorization={authorization} onUnsavedChange={setUnsaved} />
                 <RoadTopologyPanel branchId={branch} authorization={authorization} canReset={profile.roleName === "OWNER_ADMIN"} />
-                <DeliveryZonesSettings branchId={branch} authorization={authorization} />
             </div>)}
     </main>;
 }

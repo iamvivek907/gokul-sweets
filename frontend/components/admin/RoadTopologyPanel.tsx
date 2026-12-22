@@ -176,7 +176,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header className="flex flex-wrap items-start justify-between gap-3">
             <div><h2 className="text-2xl font-bold">Road-aware coverage</h2>
-                <p className="mt-1 text-stone-700">Review drive-time zones before using them in checkout.</p></div>
+                <p className="mt-1 text-stone-700">Review drive-time zones once before publishing them. Draft estimates are not live coverage.</p></div>
             <span role="status" className={`rounded-full px-3 py-1 font-semibold ${live
                 ? "bg-emerald-50 text-emerald-900" : configured
                     ? "bg-amber-50 text-amber-950" : "bg-stone-100 text-stone-700"}`}>
@@ -198,7 +198,9 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
             : mapError ? <p role="alert">{mapError}</p>
                 : <p>{features ? "Set the branch pin to centre the coverage map." : "Loading coverage map…"}</p>}
         {center && mapError && <p role="alert">{mapError}</p>}
-        <p className="text-sm text-stone-700">Green shows published tiers, gray shows unavailable pilot tiers, and blue shows drafts. Purple shows shared coverage and paired links. Dashed amber shows unverified distance estimates.</p>
+        <div aria-label="Map legend" className="grid grid-cols-2 gap-2 text-sm text-stone-800 sm:grid-cols-3">
+            {[[ "bg-emerald-700","Published"],["bg-stone-500","Unavailable"],["bg-blue-700","Draft"],["bg-purple-700","Shared coverage"],["bg-amber-600","Unverified estimate"]].map(([color,label])=><span key={label} className="flex items-center gap-2"><span aria-hidden="true" className={`h-3 w-3 shrink-0 rounded-sm ${color}`}/>{label}</span>)}
+        </div>
         {pairs.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Paired branches</summary>
             <ul className="mt-2 space-y-2 text-sm">{pairs.map(({properties}) => {

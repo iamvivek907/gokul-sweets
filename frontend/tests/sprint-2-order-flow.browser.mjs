@@ -1,3 +1,4 @@
+import {mkdir} from "node:fs/promises";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {createRequire} from "node:module";
@@ -6,6 +7,8 @@ const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE 
 const browser = await chromium.launch({headless: true});
 const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
 const today = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date());
+// A real future business date keeps the selected-window test independent of CI start time.
+const futureDeliveryDate = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date(Date.now() + 86400000));
 const branch = {id: 1, code: "MAIN", name: "Main branch", active: true, operational: true};
 const alternate = {id: 2, code: "ALT", name: "Other branch", active: true, operational: true};
 const product = {id: 101, name: "Kaju katli", price: 300, saleMode: "UNIT", available: true};
@@ -46,6 +49,7 @@ try {
         });
     }, {branch, product});
     let signedIn = true;
+    let modernDelivery = false;
     let customerSignedIn = true;
     let customerPhone = "+919876543210";
     let allWindowsHeld = false;
@@ -114,7 +118,7 @@ try {
         if (request.method() === "OPTIONS") return route.fulfill({status: 204, headers});
         let json = [];
         if (path === "/api/storefront/features") json = {
-            today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
+            today, futureOrderingDays: 30, futuristicStorefrontV2: modernDelivery, deliveryLocalityCheck: true, deliveryCheckout: true,
             deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
         };
         else if (path === "/api/branches") json = [branch, alternate];
@@ -202,9 +206,10 @@ try {
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
             assert.equal(request.postDataJSON().latitude, expectedQuoteLatitude);
+            const requestedDate = request.postDataJSON().serviceDate;
             const window = expectedQuoteLatitude === 26.84
-                ? {id: 4, serviceDate: today, startsAt: "17:00", endsAt: "18:00"}
-                : {id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"};
+                ? {id: 4, serviceDate: requestedDate, startsAt: "17:00", endsAt: "18:00"}
+                : {id: 5, serviceDate: requestedDate, startsAt: "18:00", endsAt: "19:00"};
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
@@ -212,7 +217,7 @@ try {
                 : {provisionalWindows: [window],
                     orderable: false, notice: "Provisional delivery window"};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
-            json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
+            json = {windowId: 5, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: "18:00", endsAt: "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote",
@@ -740,7 +745,7 @@ try {
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
     await page.getByRole("link", {name: "Schedule for later"}).click();
-    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
     await page.getByRole("button", {name: "See delivery times"}).click();
     await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
     await page.waitForURL("**/menu");
@@ -770,7 +775,7 @@ try {
     // Starting a new GPS lookup invalidates the previous windows, including after a reload.
     await page.goto(`${base}/delivery/check?schedule=1`);
     await savedAddress.selectOption("10");
-    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
     await page.evaluate(() => {window.__deliveryTestGps = "previous";});
     await useMyLocation.click();
     await confirmCurrentPin();
@@ -990,6 +995,37 @@ try {
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
     assert.equal(newAddressPosts, addressPostsBefore + 1);
+    // Modern storefront: a previously confirmed saved pin needs no second GPS/map confirmation.
+    modernDelivery = true;
+    await mkdir("/tmp/gokul-layouts", {recursive:true});
+    retainedPin = {latitude: 26.85, longitude: 80.94};
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-address-390.png",fullPage:true});
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
+    assert.equal(await confirmDeliveryLocation.count(), 0);
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    const fulfilment = page.getByRole("region", {name: "Ordering method"});
+    await fulfilment.getByText("Delivery", {exact: true}).waitFor();
+    await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-menu-390.png"});
+    await fulfilment.getByRole("link", {name:"Schedule delivery"}).click();
+    await page.getByRole("heading", {name:"Schedule delivery"}).waitFor();
+    await page.getByRole("button", {name:"Today",exact:true}).waitFor();
+    await page.screenshot({path:"/tmp/gokul-layouts/delivery-schedule-390.png",fullPage:true});
+    await page.setViewportSize({width:320,height:800});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole("link",{name:"Back to menu"}).click();
+    await fulfilment.getByText("Main Road",{exact:true}).waitFor();
+    await page.reload();
+    await fulfilment.getByText("Choose delivery address",{exact:true}).waitFor();
+    assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);
+    await fulfilment.getByRole("button", {name: "Pickup", exact: true}).click();
+    await fulfilment.getByRole("link", {name: "Delivery", exact: true}).waitFor();
+    assert.equal(await fulfilment.getByText("Main Road", {exact: true}).count(), 0);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

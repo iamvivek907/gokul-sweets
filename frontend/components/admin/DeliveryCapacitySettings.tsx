@@ -1,4 +1,5 @@
 "use client";
+import RecurringDeliverySchedule from "./RecurringDeliverySchedule";
 import {T} from "@/lib/language";
 
 
@@ -6,6 +7,7 @@ import {useEffect, useState, type FormEvent} from "react";
 import {listDeliveryWindows, saveDeliveryWindow, type DeliveryWindow} from "@/services/adminDeliveryCapacityApi";
 
 export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {branchId: number; zoneId: number; authorization: string}) {
+    const [refresh, setRefresh] = useState(0);
     const [windows, setWindows] = useState<DeliveryWindow[]>([]);
     const [date, setDate] = useState("");
     const [starts, setStarts] = useState("10:00");
@@ -22,7 +24,7 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
             .then(next => {if (!controller.signal.aborted) setWindows(next);})
             .catch(failure => {if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load windows.");});
         return () => controller.abort();
-    }, [branchId, zoneId, authorization]);
+    }, [branchId, zoneId, authorization, refresh]);
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -32,12 +34,15 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
                 {serviceDate: date, startsAt: starts, endsAt: ends, riderCapacity: capacity, paused});
             setWindows(current => [...current.filter(window => window.id !== updated.id), updated]
                 .sort((a, b) => `${a.serviceDate}${a.startsAt}`.localeCompare(`${b.serviceDate}${b.startsAt}`)));
-            setNotice("Delivery window saved. Select a rider in Rider onboarding to assign it.");
+            setNotice("Delivery window saved. Manage individual rider availability in Riders.");
         } catch (failure) {setError(failure instanceof Error ? failure.message : "Could not save window.");}
         finally {setBusy(false);}
     }
 
-    return <section className="mt-6 rounded-xl border border-[#d8c9bd] p-4">
+    return <div className="mt-6 space-y-3">
+        <RecurringDeliverySchedule branchId={branchId} zoneId={zoneId} authorization={authorization} onGenerated={()=>setRefresh(value=>value+1)}/>
+        <details className="rounded-xl border border-[#d8c9bd] bg-white p-4">
+        <summary className="min-h-11 cursor-pointer font-bold">Individual delivery windows</summary>
         <h3 className="font-bold">Delivery windows (IST)</h3>
         <p className="mt-1 text-sm text-[#756763]">Choose a date, time and rider capacity. Open the window when dispatch can use it.</p>
         {error && <p role="alert" className="mt-2 text-red-800">{error}</p>}
@@ -61,5 +66,5 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
             <button type="submit" disabled={busy} className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">
                 {busy ? "Saving..." : "Save delivery window"}</button>
         </form>
-    </section>;
+    </details></div>;
 }

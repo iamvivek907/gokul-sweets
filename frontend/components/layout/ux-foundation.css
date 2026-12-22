@@ -1,0 +1,179 @@
+/* Customer UX foundation: scoped to the existing modern design flags.
+   Keep the established brand token; semantic colours are not navigation states. */
+.future-storefront[data-customer-design=reference] {
+    --ux-primary: #980c31;
+    --ux-pressed: #68102a;
+    --ux-ink: #171717;
+    --ux-muted: #606065;
+    --ux-surface: #ffffff;
+    --ux-selected: #f9edf0;
+    --ux-outline: #8b7980;
+    --ux-disabled: #e9e9e9;
+    --ux-success: #166534;
+    --ux-warning: #92400e;
+    --ux-danger: #b91c1c;
+    --ux-radius: 12px;
+}
+.future-storefront[data-customer-design=reference] .page-content .gokul-floating-cart > a,
+.future-storefront[data-customer-design=reference][data-premium-menu=true][data-customer-route] .page-content .gokul-floating-cart > a {
+    background: var(--ux-primary)!important;
+    color: var(--ux-surface)!important;
+    min-height: 56px;
+    border: 1px solid var(--ux-primary);
+    box-shadow: 0 4px 16px #68102a26;
+}
+.future-storefront[data-customer-design=reference] .page-content .gokul-floating-cart > a:active,
+.future-storefront[data-customer-design=reference][data-premium-menu=true][data-customer-route] .page-content .gokul-floating-cart > a:active {
+    background: var(--ux-pressed)!important;
+    color: var(--ux-surface)!important;
+}
+.future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-summary {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    flex-direction: row;
+    gap: 8px;
+    min-width: 0;
+}
+.future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-summary > strong {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--ux-surface);
+    line-height: 1.25;
+    font-size: 13px;
+}
+.future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-action {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--ux-surface);
+}
+.future-storefront[data-customer-design=reference] .reference-cart-photos > span {
+    background: var(--ux-selected);
+    color: var(--ux-primary);
+}
+.future-storefront[data-customer-design=reference] .floating-cart-delete {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+}
+.future-storefront[data-customer-design=reference] .notification-opt-in.permission-surface {
+    position: fixed;
+    z-index: 80;
+    inset: auto 16px calc(12px + env(safe-area-inset-bottom)) auto;
+    width: min(400px, calc(100vw - 32px));
+    max-width: none;
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 16px;
+    border-radius: 16px;
+    background: var(--ux-surface);
+    color: var(--ux-ink);
+    box-shadow: 0 8px 36px #24171540;
+}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-preview {margin: 12px 0; padding: 10px; background: #faf7f2;}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions {display: grid; grid-template-columns: minmax(0,1fr) auto;}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions > :not(.permission-secondary) {background: var(--ux-primary); color: var(--ux-surface);}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions > :not(.permission-secondary):active {background: var(--ux-pressed); color: var(--ux-surface);}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions > button:disabled {opacity: 1; background: var(--ux-disabled); color: var(--ux-muted);}
+.future-storefront[data-customer-design=reference] .notification-opt-in .permission-secondary {border-color: var(--ux-outline); color: var(--ux-muted);}
+@media(max-width: 640px) {
+    .future-storefront[data-customer-design=reference] .notification-opt-in.permission-surface {
+        inset: auto 12px calc(72px + env(safe-area-inset-bottom)) 12px;
+        width: auto;
+        max-height: calc(100dvh - 96px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    }
+    .future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-photos > span + span {display: none;}
+}
+@media(max-width: 360px) {
+    .future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions {grid-template-columns: minmax(0,1fr);}
+    .future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-photos {display: none;}
+}
+
+.future-storefront .storefront-fulfilment {
+    display:grid; gap:8px; min-width:0; margin:0 auto 12px; width:100%; max-width:1152px;
+    padding:0 16px; color:var(--ux-ink);
+}
+.future-storefront .gokul-editorial-home .storefront-fulfilment {padding:0;margin:0;}
+.future-storefront .storefront-fulfilment-tabs {
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;
+    border:1px solid #e4d9dd;border-radius:12px;background:#f9edf0;
+}
+.future-storefront .storefront-fulfilment-tabs > * {
+    display:grid;place-items:center;min-height:44px;border-radius:8px;
+    font-size:14px;font-weight:700;color:var(--ux-primary);text-align:center;
+}
+.future-storefront .storefront-fulfilment-tabs > [aria-current=true] {
+    background:var(--ux-primary);color:#fff;
+}
+.future-storefront .storefront-fulfilment-address {
+    display:flex;align-items:center;gap:12px;padding:10px 12px;min-height:60px;
+    border:1px solid #e4d9dd;border-radius:12px;background:#fff;color:var(--ux-primary);
+}
+.future-storefront .storefront-fulfilment-address svg {width:22px;height:22px;flex:none;}
+.future-storefront .storefront-fulfilment-address > span:nth-child(2) {display:grid;gap:3px;flex:1;min-width:0;overflow-wrap:anywhere;}
+.future-storefront .storefront-fulfilment-address small,.future-storefront .storefront-fulfilment > p {font-size:13px;color:var(--ux-muted);}
+.future-storefront .storefront-fulfilment-time {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;font-size:13px;}
+.future-storefront .storefront-fulfilment-time a {display:inline-flex;align-items:center;min-height:44px;color:var(--ux-primary);font-weight:700;text-decoration:underline;}
+.future-storefront .storefront-fulfilment :is(a,button):focus-visible {outline:2px solid var(--ux-primary);outline-offset:2px;}
+
+/* Checkout keeps the same explicit review and payment guards with a compact hierarchy. */
+.future-storefront[data-customer-design=reference] .ux-checkout-mode {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-mode > * {min-width:0;min-height:44px;text-align:center;border-radius:10px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:0;margin:0 0 12px;list-style:none;gap:6px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li {font-size:12px;color:var(--ux-muted);text-align:center;padding:6px 3px;border-bottom:3px solid #d9cbd0;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li[data-complete=true] {border-color:var(--ux-success);color:var(--ux-success);}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li[aria-current=step] {color:var(--ux-primary);font-weight:750;border-color:var(--ux-primary);}
+.future-storefront[data-customer-design=reference] .mobile-checkout :is(.ux-pickup-card,.ux-pickup-branch) {padding:14px;border-radius:12px;margin-block:10px;background:#fff!important;border:1px solid #e4d9dd;color:var(--ux-ink);}
+.future-storefront[data-customer-design=reference] .mobile-checkout .ux-pickup-branch label {background:var(--ux-selected);min-height:48px;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .mobile-checkout .mobile-checkout-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-heading > div {min-width:0;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-heading > a {flex:none;}
+.future-storefront[data-customer-design=reference] .mobile-checkout :is(button,a,input):focus-visible {outline:2px solid var(--ux-primary);outline-offset:2px;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button {min-width:0;white-space:normal;overflow-wrap:anywhere;min-height:48px;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:disabled {background:var(--ux-disabled)!important;color:var(--ux-muted)!important;opacity:1;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:active:enabled {background:var(--ux-pressed)!important;color:white;}
+
+
+/* Keep floating controls clear of the order dock, including when the dock mounts late. */
+.future-storefront .menu-floating-categories {
+    padding-top: 0;
+    padding-bottom: calc(var(--floating-menu-bottom, 80px) + var(--category-trigger-height, 48px) + 8px);
+}
+.future-storefront .menu-floating-category-trigger {
+    padding: 8px 12px;
+    background: var(--ux-primary);
+    color: #fff;
+    transition: background-color .12s, transform .12s;
+}
+.future-storefront .menu-floating-category-trigger:focus-visible {
+    outline: 2px solid var(--ux-primary);
+    outline-offset: 3px;
+}
+.future-storefront .menu-floating-category-trigger:active {
+    background: var(--ux-pressed);
+    color: #fff;
+    transform: scale(.97);
+}
+.future-storefront .storefront-fulfilment-tabs > :is(a,button):active,
+.future-storefront .storefront-fulfilment-address:active {background: #f1dce2;color: var(--ux-primary);}
+.future-storefront .storefront-fulfilment-time button {
+    min-height: 44px; padding: 6px 12px; border: 1px solid var(--ux-primary);
+    border-radius: 8px; color: var(--ux-primary); font-weight: 700;
+}
+@media(max-width: 640px) {
+    .future-storefront[data-customer-design=reference]:has(.gokul-floating-cart) .notification-opt-in.permission-surface {
+        bottom: calc(152px + env(safe-area-inset-bottom));
+        max-height: calc(100dvh - 176px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    }
+}
+@media(prefers-reduced-motion: reduce) {
+    .future-storefront .menu-floating-category-trigger {transition: none;}
+    .future-storefront .menu-floating-category-trigger:active {transform: none;}
+}

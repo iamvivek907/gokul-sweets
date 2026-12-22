@@ -79,7 +79,12 @@ try {
     await card.waitFor({state:'hidden'});assert.equal(await page.evaluate(()=>window._permissionRequests),0);
     await page.evaluate(()=>document.getElementById('journey-task').remove());await card.waitFor();
     assert.equal(await page.evaluate(() => window._permissionRequests), 0, "Never prompt automatically");
-    await fits(320); await fits(390); await fits(1280);
+    for (const width of [320, 390, 1280]) {
+        await fits(width);
+        const bounds = await card.boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= 844, "Notification popup fits viewport");
+        assert.equal(await card.evaluate(node => getComputedStyle(node).position), "fixed", "Optional prompt does not occupy document flow");
+    }
     await page.setViewportSize({width: 390, height: 844});
     await card.getByRole("button", {name: "Not now"}).click({trial: true});
     await page.screenshot({path: "/tmp/gokul-notification-opt-in.png", fullPage: false});

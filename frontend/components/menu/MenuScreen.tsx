@@ -111,7 +111,7 @@ interface ProductRatingState {
 }
 
 
-export default function MenuScreen() {
+export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boolean} = {}) {
     const translate = useTranslation();
     const mobileFeatures=useStorefrontFeatures();
     const renderStarted = useRef<number | null>(null);
@@ -858,14 +858,16 @@ export default function MenuScreen() {
     const menuRefreshNotice = refreshError ?? (groupedMenu && !error && portionFailure !== null
         && portionFailure === loadKey && portionSnapshot?.branchId !== branchId
         ? "Dish sizes could not load. Try again to group them." : null);
-    const pickupCheck = useDateAvailability(allProducts);
-    const pickupChecking = !!pickupCheck.features?.smartAvailability && (pickupCheck.pickupRequired || pickupCheck.findingSoonest || !pickupCheck.items || !!pickupCheck.error || !!pickupCheck.automaticError);
-    const pickupStatusMessage = pickupCheck.error || pickupCheck.automaticError ? "Pickup check failed. Please retry."
+    const pickupCheck = useDateAvailability(allProducts, !deliveryMode);
+    // Delivery has its own authoritative dated cart/stock quote. Pickup previews must not block it.
+    const dateAware = !deliveryMode && !!pickupCheck.features?.smartAvailability;
+    const pickupChecking = dateAware && (pickupCheck.pickupRequired || pickupCheck.findingSoonest || !pickupCheck.items || !!pickupCheck.error || !!pickupCheck.automaticError);
+    const pickupStatusMessage = deliveryMode ? "" : pickupCheck.error || pickupCheck.automaticError ? "Pickup check failed. Please retry."
         : pickupCheck.pickupRequired&&!pickupCheck.findingSoonest ? "Choose pickup time to add" : "";
     const pickupStockById=useMemo(()=>new Map(pickupCheck.items?.map(item=>[item.productId,item])),[pickupCheck.items]);
-    const pickupAllows = (id:number) => !pickupCheck.features?.smartAvailability || !!pickupCheck.intent.selection && pickupCheck.intent.pickupRaw === getPickupSlotSnapshot() && pickupIsFresh(pickupCheck.intent.selection,new Date()) && !pickupCheck.findingSoonest && !pickupChecking && performance.now() < (pickupCheck.deadline ?? Infinity) && pickupStockById.get(id)?.available === true;
+    const pickupAllows = (id:number) => !dateAware || !!pickupCheck.intent.selection && pickupCheck.intent.pickupRaw === getPickupSlotSnapshot() && pickupIsFresh(pickupCheck.intent.selection,new Date()) && !pickupCheck.findingSoonest && !pickupChecking && performance.now() < (pickupCheck.deadline ?? Infinity) && pickupStockById.get(id)?.available === true;
     const [availableOnly,setAvailableOnly]=useState(false);
-    const filterByPickup = availableOnly && pickupCheck.features?.smartAvailability === true;
+    const filterByPickup = availableOnly && dateAware;
     // The menu may keep showing an earlier preview while cart quantities refresh.
     // Filter only from the current response; per-item results already account for
     // the selected slot without blocking every dish when a cart item has an issue.
@@ -876,12 +878,13 @@ export default function MenuScreen() {
         ? new Set(pickupFilterReady ? pickupCheck.items?.filter(item=>item.available).map(item=>item.productId) : [])
         : null, [filterByPickup,pickupFilterReady,pickupCheck.items]);
     const visibleMeals = useMemo(() => {
+        if (deliveryMode) return [];
         if (!filterByPickup) return branchMeals;
         if (!pickupFilterReady) return [];
         return branchMeals.filter(meal => mealCanBeBuilt(meal,
             mealProductsForPickup(meal,allProducts,1,pickupCheck.items,false,true)));
-    }, [filterByPickup,pickupFilterReady,branchMeals,allProducts,pickupCheck.items]);
-    const pickupFilter = pickupCheck.features?.smartAvailability
+    }, [deliveryMode,filterByPickup,pickupFilterReady,branchMeals,allProducts,pickupCheck.items]);
+    const pickupFilter = dateAware
         ? {checked:availableOnly,onChange:setAvailableOnly} : undefined;
     const catalogForResults = useMemo(() => availablePickupIds
         ? allProducts.filter(product=>product.available && availablePickupIds.has(product.id))
@@ -931,10 +934,10 @@ export default function MenuScreen() {
         );
 
 
-    const menuOrderableIds = useMemo(() => pickupCheck.features?.smartAvailability
+    const menuOrderableIds = useMemo(() => dateAware
         ? pickupChecking ? null : new Set(pickupCheck.items?.filter(item=>item.available).map(item=>item.productId))
         : new Set(allProducts.filter(product=>product.available).map(product=>product.id)),
-    [pickupCheck.features?.smartAvailability,pickupCheck.items,pickupChecking,allProducts]);
+    [dateAware,pickupCheck.items,pickupChecking,allProducts]);
     const menuSections=useMemo(()=>{
         const sections=phoneMenu&&retailBrowse?retailCollections(categories,filteredProducts):groupMenuProducts(categories,filteredProducts);
         if(!groupedMenu)return sections.sort((a,b)=>(appearanceOrder[a.id]??10000)-(appearanceOrder[b.id]??10000));
@@ -1015,7 +1018,7 @@ export default function MenuScreen() {
         (phoneMenu ? (!!(mobileCategories??(effectiveCategoryId===null?[]:[effectiveCategoryId])).length || maximumPrice!==null || portionsOnly) : effectiveCategoryId !== null);
 
     function fitsKnownPickupStock(id:number,weightGrams?:number) {
-        if(!pickupCheck.features?.smartAvailability)return true;
+        if(!dateAware)return true;
         const limit=pickupStockById.get(id)?.availableQuantity;
         if(limit==null||!Number.isFinite(limit))return true;
         const cart=parseCart(getCartSnapshot());
@@ -1057,20 +1060,20 @@ export default function MenuScreen() {
     const [mealShelfHost,setMealShelfHost]=useState<HTMLDivElement|null>(null);
     const pickupGrid = (products:MenuProduct[],afterLeadingRows?:ReactNode) => <ProductGrid afterLeadingRows={afterLeadingRows} pairingSeed={pairingSeed} pairing={retailBrowse?null:pairing}
         portionGroups={groupedMenu?portionGroups:undefined} catalogProducts={catalogForResults} compactGroups={phoneMenu}
-        refined={pickupCheck.features?.contextualStorefrontV2 === true} pickupItems={pickupCheck.items}
-        pickupChecking={pickupChecking} pickupStatusMessage={pickupStatusMessage} dateAware={!!pickupCheck.features?.smartAvailability} products={products}
+        refined={pickupCheck.features?.contextualStorefrontV2 === true} pickupItems={deliveryMode ? undefined : pickupCheck.items}
+        pickupChecking={pickupChecking} pickupStatusMessage={pickupStatusMessage} dateAware={!!dateAware} products={products}
         ratingSummaries={ratingSummaries} ratingsLoading={ratingsLoading} quantities={productQuantities} weights={productWeights}
         onIncrease={guardedIncrease} onDecrease={guardedDecrease} onAdd={handleAddToCart}/>;
     const [lastAdded,setLastAdded]=useState<number|null>(null);
     const pairingSeed=lastAdded??items.at(-1)?.product.id;
     const basketPickup = useMemo(()=>{
-        if(!pickupCheck.features?.smartAvailability||!pickupCheck.intent.selection)return "unknown";
+        if(!dateAware||!pickupCheck.intent.selection)return "unknown";
         if(pickupCheck.error||pickupCheck.automaticError)return "failed";
         const decisions=new Map(pickupCheck.items?.map(item=>[item.productId,item.available]));
         if(pickupCheck.selectionUnavailable||items.some(item=>decisions.get(item.product.id)===false))return "blocked";
         return pickupCheck.data&&!pickupChecking&&items.every(item=>decisions.get(item.product.id)===true)?"ready":"unknown";
-    },[pickupCheck.features?.smartAvailability,pickupCheck.intent.selection,pickupCheck.items,pickupCheck.selectionUnavailable,pickupCheck.data,pickupCheck.error,pickupCheck.automaticError,pickupChecking,items]);
-    const pairing=phoneMenu&&mobileFeatures?.pickupAddOns&&branch&&items.some(i=>i.product.id===pairingSeed)&&!filterByPickup&&filteredProducts.some(p=>p.id===pairingSeed)?<div className="mobile-menu-pairing-slot"><MobileMenuSuggestions seedProduct={allProducts.find(p=>p.id===pairingSeed)} pairings={appearance?.pairings} onPairingAdded={()=>setLastAdded(pairingSeed??null)} branchId={branch.id} products={allProducts} groups={portionGroups} pickupItems={pickupCheck.items} basketPickup={basketPickup}/></div>:null;
+    },[dateAware,pickupCheck.intent.selection,pickupCheck.items,pickupCheck.selectionUnavailable,pickupCheck.data,pickupCheck.error,pickupCheck.automaticError,pickupChecking,items]);
+    const pairing=!deliveryMode&&phoneMenu&&mobileFeatures?.pickupAddOns&&branch&&items.some(i=>i.product.id===pairingSeed)&&!filterByPickup&&filteredProducts.some(p=>p.id===pairingSeed)?<div className="mobile-menu-pairing-slot"><MobileMenuSuggestions seedProduct={allProducts.find(p=>p.id===pairingSeed)} pairings={appearance?.pairings} onPairingAdded={()=>setLastAdded(pairingSeed??null)} branchId={branch.id} products={allProducts} groups={portionGroups} pickupItems={deliveryMode ? undefined : pickupCheck.items} basketPickup={basketPickup}/></div>:null;
 
     const weightPickup = useRef("");
     const [weightNotice,setWeightNotice]=useState<string|null>(null);
@@ -1118,7 +1121,7 @@ export default function MenuScreen() {
             }
         });
 
-        if (weightGrams && pickupCheck.features?.smartAvailability && weightPickup.current!==getPickupSlotSnapshot()) {showCartMessage("Pickup changed. Review the displayed time before adding.");return;}
+        if (weightGrams && dateAware && weightPickup.current!==getPickupSlotSnapshot()) {showCartMessage("Pickup changed. Review the displayed time before adding.");return;}
         const liveProduct=allProducts.find(item=>item.id===product.id);
         if(!liveProduct?.available || performance.now() >= (menuServiceDeadline(liveProduct) ?? Infinity) || !pickupAllows(product.id)){setWeightProduct(null);showCartMessage(liveProduct?.serviceAvailability?.message??"This item is currently unavailable.");return;}
         if(!fitsKnownPickupStock(product.id,weightGrams)){showCartMessage("No more available for this pickup.");return;}
@@ -1427,7 +1430,7 @@ export default function MenuScreen() {
                             >
                                 {pickupCheck.features?.contextualStorefrontV2
                                     ? `Browsing ${branch.name}. Prices are shown per piece or per kg. Choose a pickup date to preview availability; we confirm the final quote before payment.`
-                                    : pickupCheck.features?.smartAvailability
+                                    : dateAware
                                     ? "Choose a pickup date to see what fits, or browse first and decide later."
                                     : "Choose your favourites now. You'll select a convenient pickup time during checkout."}
                             </p>
@@ -1528,7 +1531,7 @@ export default function MenuScreen() {
                                 />
 
                                 <InfoPill
-                                    value="Pickup only"
+                                    value={deliveryMode ? "Delivery" : "Pickup only"}
                                 />
 
                             </div>
@@ -1541,7 +1544,7 @@ export default function MenuScreen() {
                 {groupedMenu&&!!appearance?.banners.length&&<div className="menu-leading-campaign"><MenuCampaignBanners {...campaignControls} banners={appearance.banners} categories={categories} onSelect={id => {jumpMenuCategory(id);setBrowseCategory({branchId:branch.id,id});}} compact={phoneMenu}/></div>}
                 <MenuToolbar enabled={phoneMenu}>
                 {!mobileFeatures?.smartAvailability&&(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)&&<button type="button" className="menu-pickup-help ordering-tour-replay" aria-label={translate("How to order")} onClick={()=>window.dispatchEvent(new Event(OPEN_ORDERING_TOUR))}><span aria-hidden="true">?</span></button>}
-                {mobileFeatures?.smartAvailability&&<MobileMenuPickup showHelp={!!(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)} compactHeader={phoneMenu} key={branch.id} branchId={branch.id} products={allProducts} today={pickupCheck.today} days={mobileFeatures.futureOrderingDays??30} selection={pickupCheck.intent.selection} date={pickupCheck.intent.date} expired={pickupCheck.intent.expired} selectionUnavailable={pickupCheck.selectionUnavailable} noPickupMessage={pickupCheck.noPickupMessage} availabilityError={pickupCheck.automaticError??pickupCheck.error} onRetry={pickupCheck.retry} automatic={pickupCheck.intent.automatic} onChoosingChange={pickupCheck.setChoosing}/>}
+                {dateAware&&mobileFeatures&&<MobileMenuPickup showHelp={!!(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)} compactHeader={phoneMenu} key={branch.id} branchId={branch.id} products={allProducts} today={pickupCheck.today} days={mobileFeatures.futureOrderingDays??30} selection={pickupCheck.intent.selection} date={pickupCheck.intent.date} expired={pickupCheck.intent.expired} selectionUnavailable={pickupCheck.selectionUnavailable} noPickupMessage={pickupCheck.noPickupMessage} availabilityError={pickupCheck.automaticError??pickupCheck.error} onRetry={pickupCheck.retry} automatic={pickupCheck.intent.automatic} onChoosingChange={pickupCheck.setChoosing}/>}
 
                 <div
                     className="gokul-menu-tools
@@ -1634,9 +1637,9 @@ export default function MenuScreen() {
                         )}
 
 
-                    {groupedMenu&&<MealCollection key={branch.id} branchId={branch.id} products={allProducts}
+                    {groupedMenu&&!deliveryMode&&<MealCollection key={branch.id} branchId={branch.id} products={allProducts}
                         meals={!isLoading&&!error?visibleMeals:[]} shelfHost={filteredProducts.length>0?mealShelfHost:undefined}
-                        smartAvailability={mobileFeatures?.smartAvailability===true} pickupItems={pickupCheck.items} stockRevision={pickupCheck.stockRevision}
+                        smartAvailability={mobileFeatures?.smartAvailability===true} pickupItems={deliveryMode ? undefined : pickupCheck.items} stockRevision={pickupCheck.stockRevision}
                         pickupChecking={pickupChecking} pickupSelected={!!pickupCheck.intent.selection}
                         pickupFailed={!!(pickupCheck.error||pickupCheck.automaticError)} onRetryPickup={pickupCheck.retry}/>}
 
@@ -1752,9 +1755,9 @@ export default function MenuScreen() {
                                     portionGroups={groupedMenu?portionGroups:undefined}
                                     catalogProducts={allProducts} compactGroups={phoneMenu}
                                     refined={pickupCheck.features?.contextualStorefrontV2 === true}
-                                    pickupItems={pickupCheck.items}
+                                    pickupItems={deliveryMode ? undefined : pickupCheck.items}
                                     pickupChecking={pickupChecking} pickupStatusMessage={pickupStatusMessage}
-                                    dateAware={!!pickupCheck.features?.smartAvailability}
+                                    dateAware={!!dateAware}
                                     products={
                                         filteredProducts
                                     }
@@ -1880,7 +1883,7 @@ export default function MenuScreen() {
                 </div>
 
                 {pickupCheck.features?.contextualStorefrontV2 && !filterByPickup && !isLoading && !error &&
-                    <NewBranchItems eligibleIds={pickupCheck.features?.smartAvailability?allProducts.filter(p=>pickupAllows(p.id)).map(p=>p.id):undefined} branch={branch} products={allProducts} portionGroups={groupedMenu?portionGroups:undefined} onSelect={product => {
+                    <NewBranchItems eligibleIds={dateAware?allProducts.filter(p=>pickupAllows(p.id)).map(p=>p.id):undefined} branch={branch} products={allProducts} portionGroups={groupedMenu?portionGroups:undefined} onSelect={product => {
                         changeMenuSelection({categoryId:product.categoryId});setSearch("");setBrowseCategory(null);
                         setSelectedCategoryId(product.categoryId);
                         if(phoneMenu){setMobileCategories([product.categoryId]);setMaximumPrice(null);setPortionsOnly(false);}
