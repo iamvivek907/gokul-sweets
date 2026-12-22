@@ -237,6 +237,10 @@ jobs:
       - name: Show test failure details
         if: failure()
         run: |
+          # A formatter failure lists only filenames. Print the actionable diff in
+          # this disposable checkout without changing the preceding build result.
+          ./gradlew --no-daemon formatJava || true
+          git --no-pager diff -- src tools
           grep -m 1 -A 3 'SchemaManagementException' build/test-results/test/TEST-com.gokulsweets.restaurant.RestaurantBackendApplicationTests.xml || true
           grep -m 1 -A 3 'Caused by: org.flywaydb' build/test-results/test/TEST-com.gokulsweets.restaurant.RestaurantBackendApplicationTests.xml || true
           python3 - <<'PYTEST'

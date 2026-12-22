@@ -430,6 +430,27 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
     }
 
     @Test
+    void rejectsPublishingCurrentGeometryWhenRoutingProfileIsUnverified() {
+        long branch = branch("Unverified profile", 26, 84);
+        generation.finish(claim(branch), contours(26, 84), List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        assertThat(generation.status(branch).get("draft_has_verified_geometry")).isEqualTo(true);
+        var unverified = spy(settings);
+        doReturn(false).when(unverified).verified();
+        var guarded = new ZoneGenerationService(jdbc, unverified);
+        assertThat(guarded.status(branch).get("routing_verified")).isEqualTo(false);
+        assertThatThrownBy(
+                        () ->
+                                guarded.publish(
+                                        branch,
+                                        new ZoneGenerationService.Publication(draft, false),
+                                        "test"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Verify the road routing profile");
+        assertThat(generation.status(branch).get("published_id")).isNull();
+    }
+
+    @Test
     void manualDraftWinsAgainstAStaleWorkerAndOperationalPauseSurvivesPublication() {
         long branch = branch("Controlled", 26.0, 84.0);
         UUID live = publish(branch, 26, 84);

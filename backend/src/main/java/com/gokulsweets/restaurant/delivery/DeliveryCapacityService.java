@@ -432,8 +432,10 @@ RETURNING id, reserved_count
                                             Boolean.class,
                                             localityKey,
                                             id));
-                    if ((road != null && exact)
-                            || boundaries.contains(id, request.latitude(), request.longitude())) {
+                    boolean covered = road != null && exact;
+                    if (!covered)
+                        covered = boundaries.contains(id, request.latitude(), request.longitude());
+                    if (covered) {
                         if (exact) {
                             matching.clear();
                             matching.add(id);
@@ -443,8 +445,7 @@ RETURNING id, reserved_count
                     }
                 }
                 if (matching.size() > 1)
-                    return unavailable(
-                            "This pin matches multiple delivery areas. Contact the branch.");
+                    return unavailable("Multiple areas match this pin. Contact the branch.");
                 zoneIds = matching;
             }
             if (zoneIds.isEmpty()) {

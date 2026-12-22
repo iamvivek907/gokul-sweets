@@ -24,8 +24,8 @@ type Status = {
 };
 
 const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up to 30 min"];
-const control = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
-const primary = "min-h-11 rounded-lg bg-[#165548] px-4 font-semibold text-white disabled:opacity-50";
+const control = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:bg-stone-100 disabled:text-stone-700";
+const primary = "min-h-11 rounded-lg bg-[#165548] px-4 font-semibold text-white disabled:bg-stone-200 disabled:text-stone-700";
 
 export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId: number; authorization: string; canReset: boolean}) {
     const base = `/api/admin/branches/${branchId}/zones`;

@@ -131,7 +131,9 @@ try {
     await page.getByRole("button",{name:"Coverage & schedule"}).click();
     const readiness=page.getByLabel("Coverage readiness");
     await readiness.getByText("Coverage is not ready",{exact:true}).waitFor();
-    assert.equal(await readiness.getByRole("button",{name:"Review & publish coverage"}).isDisabled(),true);
+    const reviewAction=readiness.getByRole("button",{name:"Review & publish coverage"});
+    assert.equal(await reviewAction.isDisabled(),true);
+    assert.equal(await reviewAction.evaluate(node=>getComputedStyle(node).opacity),"1","blocked approval remains readable");
     await readiness.getByRole("button",{name:"Check routing configuration"}).click();
     await readiness.getByText("Routing service: Missing",{exact:true}).waitFor();
     const coverage=page.getByRole("region",{name:"Automated coverage"});
