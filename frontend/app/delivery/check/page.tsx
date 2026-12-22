@@ -180,6 +180,7 @@ function DeliveryFlow() {
         setVerificationAttemptKey(null);
         setRecoveryMessage("");
         revision.current++;
+        setLocationSaveFailure(null);
         setAccepted(null);
         setCheckoutMessage("");
         checkoutAttempt.current = null;
@@ -212,6 +213,7 @@ function DeliveryFlow() {
             setCustomerPhone("");
             setAccepted(null);
             revision.current++;
+            setLocationSaveFailure(null);
             checkoutAttempt.current = null;
             // Sign-in, logout, and profile edits share this event. Only the server can confirm
             // which account can reopen a previously submitted reservation.
@@ -274,6 +276,7 @@ function DeliveryFlow() {
         revision.current++;
         checkoutAttempt.current = null;
         queueMicrotask(() => {
+            setLocationSaveFailure(null);
             setPending(false);
             setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
             setMessage("Your branch or cart changed. Check delivery availability again.");
@@ -360,6 +363,7 @@ function DeliveryFlow() {
 
     function invalidatePrice() {
         revision.current++;
+        setLocationSaveFailure(null);
         setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
     }
 
@@ -1026,7 +1030,7 @@ function DeliveryFlow() {
                             </Link>}
                             {scheduleOnly && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
                             <button type="submit" disabled={pending || savingPin || (scheduleOnly && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
-                            {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure === revision.current && <>
+                            {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
                                 <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
                                 <button type="submit" value="skip-location-save" className={styles.outline}>Continue without saving</button>
                             </>}
