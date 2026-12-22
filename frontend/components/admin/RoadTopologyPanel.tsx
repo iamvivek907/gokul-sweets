@@ -35,6 +35,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const [points, setPoints] = useState<DeliveryPoint[]>([]);
     const [tier, setTier] = useState(1);
     const [drawing, setDrawing] = useState(false);
+    const [drawingVersion, setDrawingVersion] = useState<string>();
     const [review, setReview] = useState("");
     const [reviewedVersion, setReviewedVersion] = useState<string>();
     const [showRouting, setShowRouting] = useState(false);
@@ -146,6 +147,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
                 : "Could not save this change. Check the settings and try again.");
             setReview("");
             setDrawing(false);
+            setDrawingVersion(undefined);
             setPoints([]);
             setFeedback(message);
             setRevision(current => current + 1);
@@ -167,6 +169,9 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const draft = mapFeatures.filter(item => item.properties?.kind === "tier"
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
     const pairs = mapFeatures.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
+    const currentDraftVisible = !!status.draft_id && status.state === "READY"
+        && loadedRevision === revision && !loadError && !mapError && !!center && draft.length > 0;
+    const drawingStale = drawing && drawingVersion !== status.draft_id;
     const canPublish = !!status.draft_id && status.draft_id !== status.published_id
         && status.state === "READY" && loadedRevision === revision && !loadError && !mapError && !!center
         && status.routing_verified === true && status.draft_has_verified_geometry === true
@@ -205,7 +210,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
         <div className="flex flex-wrap items-center gap-2">
             <button className={primary} disabled={busy} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
             <button className={control} disabled={busy} onClick={() => setRevision(current => current + 1)}>Refresh</button>
-            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? "Draft ready to review"
+            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
         </div>
         <div className="space-y-3 rounded-xl border border-stone-300 bg-stone-50 p-4" aria-label="Coverage readiness">
@@ -217,10 +222,10 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
                     ["Coverage approval", status.draft_id && status.draft_id !== status.published_id ? "Pending" : status.published_id ? "Published" : "Pending"]].map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-2"><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
             </dl>
             <button type="button" className={control} aria-expanded={showRouting} onClick={()=>setShowRouting(v=>!v)}>Check routing configuration</button>
-            {showRouting && <div className="text-sm text-stone-800 space-y-2"><p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
+            {showRouting && <div className="text-sm text-stone-800 space-y-2"><p>PostGIS spatial schema: Ready</p><p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
                 <p>Routing profile: {status.routing_verified ? "Verified" : "Not verified"}</p>
                 <p>Draft road geometry: {status.draft_has_verified_geometry ? "Verified geometry available" : "No verified geometry"}</p>
-                <p>Ask the deployment operator to check Valhalla availability, dataset revision and measured two-wheeler routes. Unverified estimates cannot enable delivery.</p>
+                <p>{status.routing_configured === false ? "Configure the private Valhalla service in the DEV backend. PostGIS alone cannot calculate road travel times." : status.draft_has_verified_geometry === false ? "Valhalla has not produced current usable road geometry. Check the service, dataset and branch pin, then regenerate." : "Verify measured two-wheeler routes before enabling the live pilot."} Unverified estimates cannot enable delivery.</p>
                 <ul className="list-disc pl-5 break-all"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul></div>}
             <button type="button" className={primary} disabled={busy||!canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
         </div>
@@ -253,7 +258,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
             </li>)}
         </ul>}
         {status.draft_id && center && <div className="flex flex-wrap gap-2">
-            {!drawing && <button className={control} disabled={busy} onClick={() => setDrawing(true)}>Draw a manual border</button>}
+            {!drawing && <button className={control} disabled={busy || !currentDraftVisible} onClick={() => {setDrawingVersion(status.draft_id);setDrawing(true);}}>Draw a manual border</button>}
             {canReset && <button className={control} disabled={busy} onClick={() => setReview("reset")}>Reset manual borders</button>}
             {status.previous_id && <button className={control} disabled={busy} onClick={() => {setReviewedVersion(status.published_id);setReview("rollback");}}>Review rollback</button>}
         </div>}
@@ -261,11 +266,12 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
             <label className="block">Tier <select className={control} value={tier} onChange={event => setTier(Number(event.target.value))}>
                 {tiers.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}</select></label>
             <p>Tap around the area in order. Drag a dot to adjust the border.</p>
+            {drawingStale && <p role="alert" className="text-sm text-rose-900">Coverage changed while you were drawing. Cancel and review the new draft before editing again.</p>}
             <div className="flex flex-wrap gap-2">
                 <button className={control} disabled={!points.length} onClick={() => setPoints(current => current.slice(0, -1))}>Undo point</button>
-                <button className={control} onClick={() => {setDrawing(false); setPoints([]);}}>Cancel</button>
-                <button className={primary} disabled={busy || points.length < 3} onClick={() => void save(`${base}/${tier}/override`, "PUT",
-                    "Manual border saved to a new draft.", {expectedDraft: status.draft_id, geometry: {type: "Polygon",
+                <button className={control} onClick={() => {setDrawing(false); setDrawingVersion(undefined); setPoints([]);}}>Cancel</button>
+                <button className={primary} disabled={busy || drawingStale || !currentDraftVisible || points.length < 3} onClick={() => void save(`${base}/${tier}/override`, "PUT",
+                    "Manual border saved to a new draft.", {expectedDraft: drawingVersion, geometry: {type: "Polygon",
                         coordinates: [[...points, points[0]].map(point => [point.longitude, point.latitude])]}})}>Save draft border</button>
             </div>
         </div>}

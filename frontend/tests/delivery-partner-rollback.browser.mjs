@@ -17,6 +17,10 @@ const headers = {
 const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 900}});
+    // Deterministic map imagery: the editor can select points without calling a remote tile provider.
+    await page.route("https://tile.openstreetmap.org/**", route => route.fulfill({
+        contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=","base64"),
+    }));
     let returned = false;
     let reprepare = false;
     let branchRace = false;
@@ -136,6 +140,8 @@ try {
     assert.equal(await reviewAction.evaluate(node=>getComputedStyle(node).opacity),"1","blocked approval remains readable");
     await readiness.getByRole("button",{name:"Check routing configuration"}).click();
     await readiness.getByText("Routing service: Missing",{exact:true}).waitFor();
+    await readiness.getByText("PostGIS spatial schema: Ready",{exact:true}).waitFor();
+    await page.getByText("Draft generated · road routes unavailable",{exact:true}).waitFor();
     const coverage=page.getByRole("region",{name:"Automated coverage"});
     routingReady=true;
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
@@ -147,6 +153,17 @@ try {
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
     await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
     assert.equal(await publish.isDisabled(),true,"a newer draft invalidates the old review");
+    await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
+    await coverage.getByRole("button",{name:"Draw a manual border"}).click();
+    const saveBorder=coverage.getByRole("button",{name:"Save draft border"});
+    const addPoint=coverage.getByRole("button",{name:"Add point at map centre"});
+    await addPoint.waitFor();
+    for(let point=0;point<3;point++) await addPoint.click();
+    assert.equal(await saveBorder.isEnabled(),true,"a current draft with three points is editable");
+    draftVersion="draft-4";
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await coverage.getByText("Coverage changed while you were drawing.",{exact:false}).waitFor();
+    assert.equal(await coverage.getByRole("button",{name:"Save draft border"}).isDisabled(),true);
     await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByRole("button",{name:"New zone"}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
