@@ -60,7 +60,8 @@ class DeliveryCapacityServiceIntegrationTest {
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches (code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "DWC-" + key,
                         "Delivery " + key);
@@ -124,6 +125,37 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
         assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);
+        jdbc.update(
+                "UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        assertThatThrownBy(
+                        () ->
+                                service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(10, 0),
+                                                LocalTime.of(11, 0),
+                                                2,
+                                                false)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("branch business hours");
+        assertThat(
+                        service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(10, 0),
+                                                LocalTime.of(11, 0),
+                                                2,
+                                                true))
+                                .paused())
+                .isTrue();
+        jdbc.update(
+                "UPDATE branches SET opening_time='09:00', closing_time='21:00' WHERE id=?", branch);
+        jdbc.update("UPDATE delivery_capacity_windows SET paused=false WHERE id=?", window.id());
         jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
         assertThatThrownBy(
@@ -243,7 +275,8 @@ class DeliveryCapacityServiceIntegrationTest {
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches(code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "PDC-" + key,
                         "Delivery " + key);

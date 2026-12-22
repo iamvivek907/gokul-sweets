@@ -90,7 +90,7 @@ try{for(const [width,enabled,expired,reduced,classic] of [[320,true,true,true,fa
   await details.getByRole('term').filter({hasText:/^Selling price$/}).waitFor();assert.equal(await details.locator('.menu-comparison-price').innerText(),'₹30');
   await page.keyboard.press('Escape');await details.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);
   if(!reduced){
-   for(let cycle=0;cycle<8;cycle++){
+   for(let cycle=0;cycle<50;cycle++){
     await trigger.click();await details.waitFor();
     await details.getByRole('button',{name:/^Close(?: ×)?$/,exact:true}).click();
     await details.waitFor({state:'hidden'});

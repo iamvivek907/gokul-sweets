@@ -56,7 +56,8 @@ class DeliveryRiderHoldServiceIntegrationTest {
         String random = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches (code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "DWH-" + random,
                         "Delivery " + random);

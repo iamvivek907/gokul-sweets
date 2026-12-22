@@ -105,23 +105,30 @@ public class DeliveryCapacityService {
                     jdbc
                             .query(
                                     """
-SELECT greatest(z.opens_at,b.opening_time), least(z.closes_at,b.closing_time)
+SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN greatest(z.opens_at,b.opening_time) END,
+       CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN least(z.closes_at,b.closing_time) END
 FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
 WHERE z.id=? AND z.branch_id=? FOR UPDATE OF z
 """,
                                     (rs, row) ->
                                             new LocalTime[] {
-                                                rs.getTime(1).toLocalTime(),
-                                                rs.getTime(2).toLocalTime()
+                                                rs.getObject(1, LocalTime.class),
+                                                rs.getObject(2, LocalTime.class)
                                             },
                                     zoneId,
                                     branchId)
                             .stream()
                             .findFirst()
                             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if (!input.paused() && (zone[0] == null || zone[1] == null))
+                throw new IllegalArgumentException(
+                        "Set branch business hours before opening delivery windows.");
             if (!input.endsAt().isAfter(input.startsAt())
-                    || input.startsAt().isBefore(zone[0])
-                    || input.endsAt().isAfter(zone[1]))
+                    || (!input.paused()
+                            && (input.startsAt().isBefore(zone[0])
+                                    || input.endsAt().isAfter(zone[1]))))
                 throw new IllegalArgumentException(
                         "Window must fit inside branch and zone operating hours.");
             var result =
@@ -468,6 +475,14 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                                 ? "Choose your delivery location on the map."
                                 : "Delivery is unavailable at this location from this branch. Try"
                                         + " a different address or choose pickup.");
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM branches WHERE id=?"
+                                    + " AND opening_time IS NOT NULL AND closing_time IS NOT NULL)",
+                            Boolean.class,
+                            request.branchId())))
+                return unavailable(
+                        "Delivery is not set up for this branch yet. Choose pickup or try later.");
             var eligibleProducts =
                     jdbc.queryForList(
                             """
