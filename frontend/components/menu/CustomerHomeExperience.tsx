@@ -194,7 +194,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text="Pickup"/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
+        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text="Ordering from"/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
             : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>

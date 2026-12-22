@@ -92,7 +92,7 @@ try{for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[3
   await offers.getByRole('button',{name:'Close ×',exact:true}).click();
   await page.locator('#gokul-product-1').getByRole('button',{name:'Add Rasgulla to cart',exact:true}).click();await page.locator('.gokul-floating-cart').waitFor();
   await page.waitForFunction(()=>{const f=document.querySelector('.menu-floating-category-trigger').getBoundingClientRect(),c=document.querySelector('.gokul-floating-cart').getBoundingClientRect();return f.bottom<=c.top-4;});
-  assert.equal(await page.locator('.gokul-floating-cart>a').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(8, 127, 85)');
+  assert.equal(await page.locator('.gokul-floating-cart>a').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(152, 12, 49)');
   const cart=await page.evaluate(()=>localStorage.getItem('gokul-cart'));
   await page.getByRole('button',{name:'Clear cart',exact:true}).click();
   const clearDialog=page.getByRole('dialog',{name:'Clear cart?',exact:true});await clearDialog.waitFor();

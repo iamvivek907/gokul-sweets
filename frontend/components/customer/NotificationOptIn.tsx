@@ -24,7 +24,7 @@ export default function NotificationOptIn() {
     const promptAllowed=usePromptGate();
     const allowed = Boolean(promptAllowed && features?.notificationAlerts && features?.notificationInbox &&
         (features?.futuristicStorefrontV2 || features?.checkoutExperienceV2) && pwa.isStandalone &&
-        !/^\/(cart|checkout|orders|admin|staff)(\/|$)/.test(path));
+        !/^\/(cart|checkout|orders|delivery|admin|staff)(\/|$)/.test(path));
     useEffect(() => {
         const resume = () => {
             if (document.visibilityState === "hidden") {hiddenAt = Date.now(); return;}
@@ -86,8 +86,8 @@ export default function NotificationOptIn() {
     }
     if (!allowed || !visible || dismissed) return null;
     return <section className="notification-opt-in permission-surface" aria-label="Enable app notifications">
-        <div className="permission-hero"><span className="permission-symbol" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4M12 2V1" /></svg></span><div><p className="permission-eyebrow"><T text="A little heads-up"/></p><h2><T text="Your order’s ready. Your phone should know."/></h2></div></div>
-        <p><T text="Get pickup updates without keeping the app open. You’re always in control."/></p>
+        <div className="permission-hero"><span className="permission-symbol" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4M12 2V1" /></svg></span><div><h2><T text="Get order updates"/></h2></div></div>
+        <p><T text="Know when your order is ready for pickup or on its way."/></p>
         <div className="permission-preview" aria-label="Example notification"><span className="permission-app-mark" aria-hidden="true">G</span><div><small><T text="GOKUL SWEETS · EXAMPLE"/></small><strong><T text="Good food. Zero guesswork."/></strong><p><T text="Your order is ready for pickup. See you soon!"/></p></div></div>
         <div className="permission-actions">
             {guest ? <Link href="/profile"><T text="Sign in to enable notifications"/></Link> : <button type="button" disabled={busy} onClick={() => void enable()}><T text={busy ? "Enabling…" : permission === "denied" ? "Show me how" : "Enable notifications"}/></button>}
