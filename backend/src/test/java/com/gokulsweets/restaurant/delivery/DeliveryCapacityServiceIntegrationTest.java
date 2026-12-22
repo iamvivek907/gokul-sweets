@@ -125,8 +125,7 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
         assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);
-        jdbc.update(
-                "UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
+        jdbc.update("UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
         assertThatThrownBy(
                         () ->
@@ -154,7 +153,8 @@ class DeliveryCapacityServiceIntegrationTest {
                                 .paused())
                 .isTrue();
         jdbc.update(
-                "UPDATE branches SET opening_time='09:00', closing_time='21:00' WHERE id=?", branch);
+                "UPDATE branches SET opening_time='09:00', closing_time='21:00' WHERE id=?",
+                branch);
         jdbc.update("UPDATE delivery_capacity_windows SET paused=false WHERE id=?", window.id());
         jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();

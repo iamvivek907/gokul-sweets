@@ -127,15 +127,15 @@ WHERE w.zone_id=? AND a.rider_id=? AND a.available
                 new RecurringDeliveryWindows.Configuration(
                         LocalTime.of(12, 0), LocalTime.of(13, 0), 127, 1, true, List.of(rider));
         var late = recurring.save(branch, zone, latePlan);
-        jdbc.update(
-                "UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
+        jdbc.update("UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
         assertThatThrownBy(() -> recurring.save(branch, zone, latePlan))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("branch business hours");
         recurring.materialize(late.id());
         assertThat(count(zone)).isEqualTo(7);
         jdbc.update(
-                "UPDATE branches SET opening_time='09:00', closing_time='11:30' WHERE id=?", branch);
+                "UPDATE branches SET opening_time='09:00', closing_time='11:30' WHERE id=?",
+                branch);
         assertThatThrownBy(() -> recurring.save(branch, zone, latePlan))
                 .isInstanceOf(IllegalArgumentException.class);
         recurring.materialize(late.id());
