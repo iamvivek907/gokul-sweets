@@ -269,6 +269,18 @@ RETURNING id
                 MethodTiming.start(RecurringDeliveryWindows.class, "materialize(long)");
         try {
             if (!enabled()) return;
+            // Match the editor's zone -> template -> rider lock order. The window insert
+            // also needs a foreign-key lock on the zone.
+            var zones =
+                    jdbc.queryForList(
+                            """
+                            SELECT z.id FROM delivery_zones z
+                            JOIN delivery_recurring_windows t ON t.zone_id=z.id
+                            WHERE t.id=? FOR NO KEY UPDATE OF z
+                            """,
+                            Long.class,
+                            templateId);
+            if (zones.isEmpty()) return;
             var t = read(templateId, true);
             if (t == null || !t.active()) return;
             // Lock riders in stable order before checking overlaps. Manual rider assignment

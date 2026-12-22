@@ -1002,6 +1002,14 @@ try {
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await fulfilment.getByRole("link", {name:"Schedule delivery"}).click();
+    await page.getByRole("heading", {name:"Schedule delivery"}).waitFor();
+    await page.getByRole("button", {name:"Today",exact:true}).waitFor();
+    await page.setViewportSize({width:320,height:800});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole("link",{name:"Back to menu"}).click();
+    await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByRole("button", {name: "Pickup", exact: true}).click();
     await fulfilment.getByRole("link", {name: "Delivery", exact: true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road", {exact: true}).count(), 0);

@@ -122,3 +122,20 @@
 .future-storefront .storefront-fulfilment-time {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;font-size:13px;}
 .future-storefront .storefront-fulfilment-time a {display:inline-flex;align-items:center;min-height:44px;color:var(--ux-primary);font-weight:700;text-decoration:underline;}
 .future-storefront .storefront-fulfilment :is(a,button):focus-visible {outline:2px solid var(--ux-primary);outline-offset:2px;}
+
+/* Checkout keeps the same explicit review and payment guards with a compact hierarchy. */
+.future-storefront[data-customer-design=reference] .ux-checkout-mode {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-mode > * {min-width:0;min-height:44px;text-align:center;border-radius:10px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:0;margin:0 0 12px;list-style:none;gap:6px;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li {font-size:12px;color:var(--ux-muted);text-align:center;padding:6px 3px;border-bottom:3px solid #d9cbd0;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li[data-complete=true] {border-color:var(--ux-success);color:var(--ux-success);}
+.future-storefront[data-customer-design=reference] .ux-checkout-progress li[aria-current=step] {color:var(--ux-primary);font-weight:750;border-color:var(--ux-primary);}
+.future-storefront[data-customer-design=reference] .mobile-checkout :is(.ux-pickup-card,.ux-pickup-branch) {padding:14px;border-radius:12px;margin-block:10px;background:#fff!important;border:1px solid #e4d9dd;color:var(--ux-ink);}
+.future-storefront[data-customer-design=reference] .mobile-checkout .ux-pickup-branch label {background:var(--ux-selected);min-height:48px;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .mobile-checkout .mobile-checkout-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-heading > div {min-width:0;overflow-wrap:anywhere;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-heading > a {flex:none;}
+.future-storefront[data-customer-design=reference] .mobile-checkout :is(button,a,input):focus-visible {outline:2px solid var(--ux-primary);outline-offset:2px;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button {min-width:0;white-space:normal;overflow-wrap:anywhere;min-height:48px;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:disabled {background:var(--ux-disabled)!important;color:var(--ux-muted)!important;opacity:1;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:active:enabled {background:var(--ux-pressed)!important;color:white;}

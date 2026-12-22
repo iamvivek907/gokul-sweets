@@ -932,7 +932,7 @@ function DeliveryFlow() {
 
     const modernDelivery = modernDeliveryEnabled(features);
     const chooseLocationFirst = locationOnly && features?.deliveryAddressBoundaries === true && features.deliveryCheckout;
-    const hideSavedFields = chooseLocationFirst && savedId !== null && !!devicePoint && !mapOpen
+    const hideSavedFields = (chooseLocationFirst || modernDelivery) && savedId !== null && !!devicePoint && !mapOpen
         && !!addressLine && !!locality && (!features?.deliveryZones || /^\d{6}$/.test(postalCode)) && !editSavedDetails;
     const hasWindows = !!(!pinNeedsConfirmation && !chooseLocationFirst && !recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
     const showCheckout = hasWindows && !scheduleOnly;
@@ -978,13 +978,18 @@ function DeliveryFlow() {
             setLocationState("received"); setDetailsOpen(true);
         }} />;
 
-    const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""}`}>
+    const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""} ${modernDelivery ? styles.modern : ""}`}>
 
             <div className={styles.frame}>
                 <header className={chooseLocationFirst ? styles.pickerHeader : undefined}>
                     <Link className={styles.back} href={chooseLocationFirst ? browseHref : "/menu"}>&larr; {chooseLocationFirst ? "Back" : "Back to menu"}</Link>
-                    <h1>{chooseLocationFirst ? "Delivery address" : scheduleOnly ? "Schedule delivery" : "Book a delivery"}</h1>
+                    <h1>{chooseLocationFirst ? "Delivery address" : scheduleOnly ? "Schedule delivery" : modernDelivery ? "Delivery checkout" : "Book a delivery"}</h1>
                 </header>
+                {modernDelivery && !locationOnly && !scheduleOnly && !recovery && <ol className={styles.progress} aria-label="Delivery checkout progress">
+                    <li aria-current={!locationConfirmed&&!checked?"step":undefined}>Address</li>
+                    <li aria-current={(locationConfirmed||checked)&&!accepted?"step":undefined}>Delivery time</li>
+                    <li aria-current={accepted?"step":undefined}>Review & payment</li>
+                </ol>}
                 {!chooseLocationFirst && !scheduleOnly && features?.deliveryCheckout && recovery && (
                     <section className={styles.card} aria-label="Previous delivery reservation">
                         <div className={styles.actions}>
@@ -1079,7 +1084,7 @@ function DeliveryFlow() {
                         </div>}
                         </>}
                         <form ref={dateForm} onSubmit={submit} hidden={features.deliveryAddressBoundaries && (!detailsOpen || (chooseLocationFirst && mapOpen))}>
-                            {hideSavedFields && <div className={styles.addressSummary}>
+                            {hideSavedFields && !locationConfirmed && <div className={styles.addressSummary}>
                                 <div><strong>{addressLine}</strong><span>{locality} · {postalCode}</span></div>
                                 <button type="button" className={styles.outline} onClick={() => setEditSavedDetails(true)}>Edit details</button>
                             </div>}
@@ -1107,11 +1112,17 @@ function DeliveryFlow() {
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
                             </div>
                             {!chooseLocationFirst && (!locationConfirmed || scheduleOnly || dateOutOfRange || modernDelivery) && features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
+                                {modernDelivery && <div className={styles.dateChoices} aria-label="Quick delivery dates">
+                                    {[{date:features.today,label:"Today"},{date:businessDateOffset(1,new Date(features.today+"T12:00:00+05:30")),label:"Tomorrow"}]
+                                    .filter(day=>day.date<=businessDateOffset(Math.min(features.futureOrderingDays,30))).map(day=><button key={day.date} type="button" className={styles.outline} aria-pressed={(serviceDate||features.today)===day.date}
+                                        onClick={()=>{if((serviceDate||features.today)!==day.date){setServiceDate(day.date);invalidateArea();setMessage("");}}}>{day.label}</button>)}
+                                </div>}
+
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
                                        min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
                                        onChange={event => {setServiceDate(event.target.value); invalidateArea();}} required />
 </>}
-                            {locationConfirmed && !scheduleOnly && <Link className={styles.back} href="/delivery/check?schedule=1">
+                            {locationConfirmed && !scheduleOnly && !modernDelivery && <Link className={styles.back} href="/delivery/check?schedule=1">
                                 {dateOutOfRange ? "Choose a new delivery time" : getDeliveryLocationDraft()?.schedule?.label ?? "Schedule for later"}
                             </Link>}
                             {scheduleOnly && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
@@ -1121,7 +1132,13 @@ function DeliveryFlow() {
                                 <button type="submit" value="skip-location-save" disabled={locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
                             </>}
                         </form>
-                        {message && <p role="status" className={styles.result}>{message}</p>}
+                        {message && <div className={modernDelivery && quote && !quote.provisionalWindows.length ? styles.unavailable : styles.result}>
+                            <p role="status">{message}</p>
+                            {modernDelivery && quote && !quote.provisionalWindows.length && <div className={styles.recoveryLinks}>
+                                {features.deliveryCapacity && !chooseLocationFirst && cart.items.length>0 && <button type="button" className={styles.outline} onClick={()=>{document.getElementById("delivery-service-date")?.focus();}}>Try another date</button>}
+                                <Link className={styles.back} href="/delivery/check?location=1">Change delivery address</Link>
+                            </div>}
+                        </div>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&
                             alternative.fingerprint === createCartFingerprint(cart.items) && !recovery &&
                             <div className={styles.result}>
@@ -1142,7 +1159,7 @@ function DeliveryFlow() {
                             <strong><T text="Unavailable for delivery"/></strong>
                             <ul>{cart.items.filter(item => quote.unavailableProductIds?.includes(item.product.id))
                                 .map(item => <li key={item.product.id}>{item.product.name}</li>)}</ul>
-                            <Link href="/cart"><T text="Review cart"/></Link>
+                            <Link href={modernDelivery?"/menu":"/cart"}><T text={modernDelivery?"Edit items in menu":"Review cart"}/></Link>
                         </div>}
                         {scheduleOnly && hasWindows && quote && <div className={styles.windows}>
                             {quote.provisionalWindows.map(window => <button key={window.id} className={styles.outline}
@@ -1160,10 +1177,10 @@ function DeliveryFlow() {
                     </section>
                     {showCheckout && quote &&
                         <section className={`${styles.card} ${styles.checkout}`} aria-labelledby="delivery-checkout">
-                            <h2 id="delivery-checkout">Choose a window, then review the price.</h2>
-                            {quote.road && <p><strong>{quote.road.branchName}</strong>
+                            <h2 id="delivery-checkout">{modernDelivery?"Delivery time & contact":"Choose a window, then review the price."}</h2>
+                            {quote.road && <p>{modernDelivery&&"Prepared by "}<strong>{quote.road.branchName}</strong>
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
-                            <p>Rider windows remain provisional until your order is created. All times are IST.</p>
+                            <p>{modernDelivery?"Choose your arrival window. Your time and final price are rechecked before payment.":"Rider windows remain provisional until your order is created. All times are IST."}</p>
                             {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
                                 onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
                             <form onSubmit={reviewPrice}>
@@ -1178,6 +1195,7 @@ function DeliveryFlow() {
                                     </label>)}
                                 </fieldset>
                                 <label htmlFor="delivery-address">Full delivery address</label>
+                                {modernDelivery && <p className={styles.hint}>Add house number, entrance or landmark so the rider can find your confirmed pin.</p>}
                                 <input id="delivery-address" autoComplete="street-address" value={addressLine} required minLength={2} maxLength={300}
                                        onChange={event => {setAddressLine(event.target.value); invalidatePrice();}}
                                        placeholder="House or flat number, street and landmark" />
@@ -1194,7 +1212,7 @@ function DeliveryFlow() {
                             </form>
                             {checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                             {accepted && <div className={styles.price} aria-live="polite">
-                                <p className={styles.step}>YOUR PRICE / {accepted.quote.currency}</p>
+                                {modernDelivery?<h3 className={styles.priceHeading}>Price details <small>{accepted.quote.currency}</small></h3>:<p className={styles.step}>YOUR PRICE / {accepted.quote.currency}</p>}
                                 <ul>{accepted.quote.items.map((item, index) => <li key={index}>
                                     <span>{item.productName}</span><strong>₹{item.totalAmount}</strong>
                                 </li>)}</ul>

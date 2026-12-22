@@ -1,5 +1,6 @@
 "use client";
 
+import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import OperationsToday from "@/components/admin/OperationsToday";
 import Link
     from "next/link";
@@ -188,6 +189,7 @@ export default function AdminDashboardPage() {
     }
 
 
+    const features = useStorefrontFeatures();
     const visibleActions =
         dashboardActions
             .filter(
@@ -195,9 +197,21 @@ export default function AdminDashboardPage() {
             );
 
 
-    return <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 text-[#173a37] sm:px-6">
-        <header><p className="text-xs font-bold uppercase tracking-widest text-[#526762]">Gokul operations</p><h1 className="mt-2 text-3xl font-bold">Welcome, {profile?.fullName || profile?.username || "team"}</h1><p className="mt-2 text-sm text-[#526762]">See today’s work, then open the tools you need.</p></header>
+    const deliveryVisible = !!features?.deliveryLocalityCheck && canSee({title:"Delivery",description:"",href:"",permissions:["ORDER_VIEW"]});
+    const orderDesk = visibleActions.find(action=>action.href==="/admin/order-desk");
+    return <main className="mx-auto max-w-7xl space-y-5 px-4 py-5 text-[#173a37] sm:px-6">
+        <header className="grid gap-3 sm:flex sm:items-center sm:justify-between">
+            <div className="min-w-0"><h1 className="break-words text-2xl font-bold">Operations</h1><p className="mt-1 text-sm text-[#526762]">{profile?.fullName || profile?.username || "Team"}</p></div>
+            {orderDesk && <Link href={orderDesk.href} className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#143936] px-4 font-semibold text-white">Open order desk</Link>}
+        </header>
         <OperationsToday />
-        <section aria-label="Quick access"><h2 className="mb-4 text-xl font-bold">Quick access</h2><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{visibleActions.map(action=><Link key={action.href} href={action.href} className="rounded-2xl border border-[#d9e5df] bg-white p-5 transition hover:border-[#143936] hover:shadow-sm"><h3 className="font-bold">{action.title} →</h3><p className="mt-2 text-sm text-[#526762]">{action.description}</p></Link>)}</div></section>
+        {deliveryVisible && <section aria-label="Delivery operations" className="rounded-xl border border-[#d9e5df] bg-white p-4">
+            <h2 className="text-lg font-bold">Delivery operations</h2><p className="mt-1 text-sm text-[#526762]">Run daily deliveries separately from permanent coverage and rider settings.</p>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                <Link href="/admin/delivery-dispatch" className="flex min-h-11 items-center justify-between gap-2 rounded-lg bg-[#143936] px-4 font-semibold text-white">Live dispatch <span aria-hidden="true">→</span></Link>
+                {canSee({title:"Setup",description:"",href:"",permissions:["BRANCH_MANAGE"]}) && <Link href="/admin/delivery-dispatch/setup" className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-[#526762] px-4 font-semibold">Coverage, schedules & riders <span aria-hidden="true">→</span></Link>}
+            </div>
+        </section>}
+        <section aria-label="Quick access"><h2 className="mb-4 text-xl font-bold">Quick access</h2><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{visibleActions.map(action=><Link key={action.href} href={action.href} className="min-w-0 rounded-xl border border-[#d9e5df] bg-white p-4 transition hover:border-[#143936] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#143936]"><h3 className="font-bold">{action.title} →</h3><p className="mt-2 text-sm text-[#526762]">{action.description}</p></Link>)}</div></section>
     </main>;
 }

@@ -26,6 +26,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     const [showPassword, setShowPassword] = useState(false);
     const [name, setName] = useState("");
     const [search, setSearch] = useState("");
+    const [filter, setFilter] = useState<"all"|"online"|"approval"|"inactive">("all");
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -84,7 +85,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             setRiders(current => [...current.filter(row => row.riderId !== added.id),
                 {riderId: added.id, name: added.displayName, active: true, presence: "NOT_ENROLLED", zones: []}]);
             setSelectedId(added.id);
-            setSearch("");
+            setSearch("");setFilter("all");
             setName("");
             setMessage(`${added.displayName} added. Approve their phone for sign-in.`);
             setStep(2);
@@ -130,11 +131,15 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     }
 
     const selected = riders.find(rider => rider.riderId === selectedId);
-    const visible = riders.filter(rider => rider.name.toLowerCase().includes(search.trim().toLowerCase()));
+    const needsApproval = (rider: Rider) => rider.active && ["NOT_ENROLLED","MANUAL","EXPIRED","REVOKED"].includes(rider.presence);
+    const visible = riders.filter(rider => rider.name.toLowerCase().includes(search.trim().toLowerCase())
+        && (filter==="all" || (filter==="online"&&rider.presence==="ACTIVE") || (filter==="approval"&&needsApproval(rider)) || (filter==="inactive"&&!rider.active)));
+
     return <section id="rider-onboarding" className="scroll-mt-6 space-y-4 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6">
         <div>
-            <p className="text-sm font-semibold text-[#7a1625]">Rider management</p>
+
             <h2 className="text-xl font-bold text-stone-900">{["Riders", "Rider access", "Individual availability"][step - 1]}</h2>
+            {step === 1 && <p className="mt-1 text-sm text-stone-700">Approve a phone once. Set regular working hours under Coverage & schedule; use individual availability only for exceptions.</p>}
         </div>
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}</p>}
@@ -154,16 +159,22 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
         </form>}
         {available && <div className="space-y-4">
             {step === 1 && <div className="min-w-0 space-y-3">
-                <label className="block text-sm font-semibold">Find a rider
+                <div className="grid gap-2 sm:grid-cols-2">
+                <label className="block min-w-0 text-sm font-semibold">Find a rider
                     <input type="search" className={field} value={search} onChange={event => setSearch(event.target.value)} />
                 </label>
+                <label className="block min-w-0 text-sm font-semibold">Rider status
+                    <select value={filter} className={field} onChange={event=>setFilter(event.target.value as typeof filter)}>
+                        <option value="all">All riders</option><option value="online">Online</option><option value="approval">Needs phone approval</option><option value="inactive">Inactive</option>
+                    </select>
+                </label></div>
                 {visible.length === 0 && <p className="rounded-lg border border-dashed p-4 text-sm text-stone-700">{riders.length ? "No riders match your search." : "No riders have been added to this branch."}</p>}
                 <ul className="max-h-80 space-y-2 overflow-y-auto">
                     {visible.map(rider => <li key={rider.riderId}>
                         <button type="button" aria-pressed={selectedId === rider.riderId} disabled={busy}
                             onClick={() => {setSelectedId(rider.riderId);setCredential(undefined);setShowPassword(false);setError("");setMessage("");setStep(2);}}
                             className={`flex min-h-14 w-full flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-left ${selectedId === rider.riderId ? "border-[#7a1625] bg-[#fff7f2]" : "border-stone-200 bg-white"}`}>
-                            <strong className="break-words">{rider.name}</strong>
+                            <span className="min-w-0"><strong className="block break-words">{rider.name}</strong><small className="text-stone-700">{rider.zones?.length ? `${rider.zones.length} active zone assignments` : "No active windows"}</small></span>
                             <span className={`rounded-full px-2 py-1 text-xs font-semibold ${rider.presence === "ACTIVE" ? "bg-emerald-100 text-emerald-900" : "bg-stone-100 text-stone-800"}`}>
                                 {presence[rider.presence] ?? rider.presence.replaceAll("_", " ").toLowerCase()}
                             </span>
@@ -174,15 +185,16 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             {step > 1 && selected && <div className="min-w-0 space-y-4 rounded-xl border border-stone-200 p-4">
                 <div><h3 className="break-words text-lg font-bold">{selected.name}</h3><p className="text-sm text-stone-700">Rider #{selected.riderId}</p></div>
                 {step === 2 && <div>
-                    <h4 className="font-semibold">Phone access</h4>
-                    <p className="mt-1 text-sm text-stone-700">The rider signs in once with the approved username and device password, then allows precise location.</p>
+                    <h4 className="font-semibold">Phone access · {presence[selected.presence] ?? selected.presence}</h4>
+                    <p className="mt-1 text-sm text-stone-700">The rider signs in once and allows precise location. A fresh approval is only needed for a new or revoked phone.</p>
                     {canManage && <div className="mt-2 flex flex-wrap gap-2">
                         {selected.active ? <>
-                            <button className={primary} disabled={busy} onClick={() => void change(selected, "approve")}>Approve phone</button>
+                            {needsApproval(selected) && <button className={primary} disabled={busy} onClick={() => void change(selected, "approve")}>Approve phone</button>}
                             <details>
                                 <summary className="flex min-h-11 cursor-pointer items-center rounded-lg border px-3 font-semibold">Manage access</summary>
                                 <div className="mt-2 flex flex-wrap gap-2">
-                                    <button className={outline} disabled={busy} onClick={() => void change(selected, "revoke")}>Revoke phone</button>
+                                    {!needsApproval(selected) && <><button className={outline} disabled={busy} onClick={() => void change(selected, "approve")}>Replace phone approval</button>
+                                    <button className={outline} disabled={busy} onClick={() => void change(selected, "revoke")}>Revoke phone</button></>}
                                     <button className={outline} disabled={busy} onClick={() => void change(selected, "suspend")}>Suspend rider</button>
                                 </div>
                             </details>
@@ -190,7 +202,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                     </div>}
                 </div>}
                 {step === 2 && credential && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                    <p className="font-bold text-emerald-950">Sign-in details for {credential.name}</p>
+                    <p className="font-bold text-emerald-950">Sign-in details for {credential.name}</p><p className="text-sm text-emerald-950">Share privately with the rider now. This password is only displayed here once.</p>
                     <p className="break-all text-sm">Username <strong>{credential.username}</strong></p>
                     <label className="block text-sm font-semibold">Device password
                         <input className={field} type={showPassword ? "text" : "password"} readOnly autoComplete="off" value={credential.token}/>
@@ -209,6 +221,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                     <button className={outline} disabled={busy} onClick={() => {
                         setCredential(undefined);setShowPassword(false);setMessage("");setError("");setStep(step - 1);
                     }}>{step === 2 ? "Done" : "Back"}</button>
+                    {step === 2 && canManage && <button className={outline} disabled={busy} onClick={()=>{setCredential(undefined);setShowPassword(false);onZoneSetup();}}>Recurring schedules</button>}
                     {step === 2 && <button className={primary} disabled={busy || !selected.active ||
                         ["NOT_ENROLLED", "MANUAL", "EXPIRED", "REVOKED"].includes(selected.presence)}
                         onClick={() => {setCredential(undefined);setShowPassword(false);setMessage("");setStep(3);}}>
