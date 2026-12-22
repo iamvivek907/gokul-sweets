@@ -87,6 +87,7 @@ function DeliveryFlow() {
     const [editSavedDetails, setEditSavedDetails] = useState(false);
     const [pinFeedback, setPinFeedback] = useState("");
     const [savingPin, setSavingPin] = useState(false);
+    const [locationSaveFailure, setLocationSaveFailure] = useState<number | null>(null);
     const savingAddress = useRef(false);
     const [postalCode, setPostalCode] = useState("");
     const [serviceDate, setServiceDate] = useState("");
@@ -148,6 +149,7 @@ function DeliveryFlow() {
     const invalidateArea = useCallback(() => {
         forgetAreaRequest();
         revision.current++;
+        setLocationSaveFailure(null);
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
         setCheckoutMessage(""); checkoutAttempt.current = null;
     }, [forgetAreaRequest]);
@@ -530,6 +532,7 @@ function DeliveryFlow() {
                 return;
             }
             if (savingAddress.current || savingPin) return;
+            const continueWithoutSaving = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip-location-save";
             const owner = observedPhone.current ?? undefined;
             const label = addressLabel.trim();
             const point = devicePoint;
@@ -539,17 +542,19 @@ function DeliveryFlow() {
                 return;
             }
             const location = {owner, locality: locality.trim(), postalCode, addressLine: addressLine.trim()};
+            if (continueWithoutSaving && (!point || locationSaveFailure !== revision.current)) return;
             const missingPin = point && features.customerAccountHub && savedAddresses.find(address =>
                 address.id === savedId && (address.latitude == null || address.longitude == null)
                 && address.addressLine === location.addressLine && address.locality === location.locality
                 && address.postalCode === location.postalCode);
-            if (owner && (createAddress || missingPin)) {
+            if (!continueWithoutSaving && owner && (createAddress || missingPin)) {
                 const atRevision = revision.current;
                 const generation = identityGeneration.current;
                 const stillCurrent = () => !leftPage.current && revision.current === atRevision
                     && generation === identityGeneration.current && observedPhone.current === owner;
                 savingAddress.current = true;
                 setSavingPin(true);
+                setLocationSaveFailure(null);
                 setMessage("");
                 try {
                     const address = missingPin || await apiClient<SavedAddress>("/api/customer/identity/account/addresses", {
@@ -573,9 +578,10 @@ function DeliveryFlow() {
                         return;
                     }
                 } catch {
-                    if (stillCurrent()) setMessage(missingPin
-                        ? "The pin could not be saved to this address. Try again."
-                        : "The address could not be saved. Try again or clear the address name to use it for this order.");
+                    if (stillCurrent()) {
+                        if (point) setLocationSaveFailure(atRevision);
+                        else setMessage("The address could not be saved. Try again or choose a spot on the map to continue.");
+                    }
                     return;
                 } finally {
                     savingAddress.current = false;
@@ -1020,6 +1026,10 @@ function DeliveryFlow() {
                             </Link>}
                             {scheduleOnly && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
                             <button type="submit" disabled={pending || savingPin || (scheduleOnly && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking area..." : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure === revision.current && <>
+                                <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
+                                <button type="submit" value="skip-location-save" className={styles.outline}>Continue without saving</button>
+                            </>}
                         </form>
                         {message && <p role="status" className={styles.result}>{message}</p>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&

@@ -41,6 +41,8 @@ try {
     let key;
     let decisions = 0;
     let retainedPin = {};
+    let rejectSavedPin = false;
+    let rejectedPinWrites = 0;
     let newSavedAddress;
     let heldAddressSave;
     let newPinWrites = 0;
@@ -132,6 +134,10 @@ try {
             assert.deepEqual(request.postDataJSON(), {
                 latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"
             });
+            if (rejectSavedPin) {
+                rejectedPinWrites++;
+                return route.fulfill({status: 503, headers, json: {}});
+            }
             retainedPin = {latitude: 26.85, longitude: 80.94};
             return route.fulfill({status: 204, headers});
         }
@@ -628,6 +634,30 @@ try {
     await page.waitForURL("**/admin/login");
     await queue.waitFor({state: "hidden"});
     customerSignedIn = true;
+    // An address-book outage must not prevent a customer using a confirmed pin for this order.
+    rejectSavedPin = true;
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("10");
+    await chooseLocation();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    const continueWithoutSaving = page.getByRole("button", {name: "Continue without saving"});
+    assert.equal(await continueWithoutSaving.count(), 0);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await continueWithoutSaving.waitFor();
+        assert.equal(rejectedPinWrites, attempt);
+    }
+    await continueWithoutSaving.click();
+    await page.waitForURL("**/menu");
+    assert.equal(rejectedPinWrites, 2);
+    assert.deepEqual(retainedPin, {});
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    await page.getByText("House 10 Main Road · Main Road", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "See delivery times"}).click();
+    await page.getByRole("radio", {name: /18:00–19:00 IST/}).waitFor();
+    rejectSavedPin = false;
+
     await page.goto(`${base}/delivery/check?saved-pin=1`);
     await savedAddress.selectOption("10");
     await chooseLocation();
