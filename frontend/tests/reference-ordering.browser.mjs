@@ -61,9 +61,10 @@ try{for(const [width,enabled,constrained] of [[320,true,false],[390,true,false],
  await page.evaluate(()=>{document.documentElement.style.scrollBehavior='auto';window.scrollTo({top:500,behavior:'instant'});});
  await page.waitForTimeout(300);
  const itemsButton=page.getByRole('button',{name:'Browse all item categories',exact:true});await itemsButton.scrollIntoViewIfNeeded();await page.waitForTimeout(150);const scrollBefore=await page.evaluate(()=>window.scrollY);
- await itemsButton.click();const itemsDialog=page.getByRole('dialog',{name:'Filter menu',exact:true});const categories=itemsDialog;await itemsDialog.waitFor();
+ const tap=await itemsButton.boundingBox();assert.ok(tap,'filter trigger is laid out');
+ await page.mouse.click(tap.x+tap.width/2,tap.y+tap.height/2);const itemsDialog=page.getByRole('dialog',{name:'Filter menu',exact:true});const categories=itemsDialog;await itemsDialog.waitFor();
  assert.equal(await page.evaluate(()=>document.body.style.position),'fixed');
- const lockedScroll=await page.evaluate(()=>-parseFloat(document.body.style.top));assert.ok(Math.abs(lockedScroll-scrollBefore)<=3,'opening preserves the visible scroll position');
+ const lockedScroll=await page.evaluate(()=>-parseFloat(document.body.style.top));assert.ok(Math.abs(lockedScroll-scrollBefore)<=3,`opening preserves the visible scroll position (width ${width}, before ${scrollBefore}, locked ${lockedScroll})`);
  const beforeWheel=await sweets.boundingBox();await page.mouse.move(2,100);await page.mouse.wheel(0,600);await page.waitForTimeout(150);
  const afterWheel=await sweets.boundingBox();assert.ok(Math.abs(afterWheel.y-beforeWheel.y)<1,'background menu stays still while sheet is open');
  assert.equal(await page.evaluate(()=>document.querySelector('.mobile-menu-suggestion-dialog')?.contains(document.activeElement)),true,'focus remains inside modal');
@@ -71,6 +72,10 @@ try{for(const [width,enabled,constrained] of [[320,true,false],[390,true,false],
  assert.equal(await page.evaluate(()=>window.scrollY),Math.max(0,lockedScroll),'dismissal restores original scroll position');
  assert.equal(await itemsButton.evaluate(n=>n===document.activeElement),true,'dismissal restores Items focus');
  assert.equal(await page.evaluate(()=>document.body.style.position),'');
+ const beforeKeyboard=await page.evaluate(()=>window.scrollY);
+ await itemsButton.press('Enter');await itemsDialog.waitFor();
+ assert.ok(Math.abs(await page.evaluate(()=>-parseFloat(document.body.style.top))-beforeKeyboard)<=3,'keyboard opening preserves scroll');
+ await page.keyboard.press('Escape');await itemsDialog.waitFor({state:'hidden'});
  await itemsButton.click();await itemsDialog.waitFor();await page.mouse.click(2,20);assert.equal(await categories.isVisible(),false,'outside tap dismisses categories');
  const badge=card.locator('.product-rating-summary');assert.equal(await badge.count(),1);
  const contrast=await badge.locator('span').nth(1).evaluate(n=>{const luminance=c=>{const v=c.match(/\d+/g).slice(0,3).map(Number).map(x=>{const s=x/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;});return v[0]*.2126+v[1]*.7152+v[2]*.0722;};const fg=luminance(getComputedStyle(n).color),bg=luminance(getComputedStyle(n.parentElement).backgroundColor);return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);});assert.ok(contrast>=4.5,'rating badge stays readable');

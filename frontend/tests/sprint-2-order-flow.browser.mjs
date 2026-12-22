@@ -7,6 +7,8 @@ const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE 
 const browser = await chromium.launch({headless: true});
 const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
 const today = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date());
+// A real future business date keeps the selected-window test independent of CI start time.
+const futureDeliveryDate = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Kolkata"}).format(new Date(Date.now() + 86400000));
 const branch = {id: 1, code: "MAIN", name: "Main branch", active: true, operational: true};
 const alternate = {id: 2, code: "ALT", name: "Other branch", active: true, operational: true};
 const product = {id: 101, name: "Kaju katli", price: 300, saleMode: "UNIT", available: true};
@@ -204,9 +206,10 @@ try {
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
             assert.equal(request.postDataJSON().latitude, expectedQuoteLatitude);
+            const requestedDate = request.postDataJSON().serviceDate;
             const window = expectedQuoteLatitude === 26.84
-                ? {id: 4, serviceDate: today, startsAt: "17:00", endsAt: "18:00"}
-                : {id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"};
+                ? {id: 4, serviceDate: requestedDate, startsAt: "17:00", endsAt: "18:00"}
+                : {id: 5, serviceDate: requestedDate, startsAt: "18:00", endsAt: "19:00"};
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
@@ -214,7 +217,7 @@ try {
                 : {provisionalWindows: [window],
                     orderable: false, notice: "Provisional delivery window"};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
-            json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
+            json = {windowId: 5, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: "18:00", endsAt: "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote",
@@ -742,7 +745,7 @@ try {
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
     await page.getByRole("link", {name: "Schedule for later"}).click();
-    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
     await page.getByRole("button", {name: "See delivery times"}).click();
     await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
     await page.waitForURL("**/menu");
@@ -772,7 +775,7 @@ try {
     // Starting a new GPS lookup invalidates the previous windows, including after a reload.
     await page.goto(`${base}/delivery/check?schedule=1`);
     await savedAddress.selectOption("10");
-    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
     await page.evaluate(() => {window.__deliveryTestGps = "previous";});
     await useMyLocation.click();
     await confirmCurrentPin();

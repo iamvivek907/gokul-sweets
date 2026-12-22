@@ -6,7 +6,7 @@ import styles from "./MenuDiscoverySheet.module.css";
 import {useMenuSheetDismiss} from "@/hooks/useMenuSheetDismiss";
 import {T,useTranslation} from "@/lib/language";
 
-export default function MenuDiscoverySheet({title,children,onClose,onDismissStart,className,returnFocusId,restoreFocus,initialFocusSelector,restoreFocusOnClose,fitVisualViewport=false,stableMenuLayer=false,preservePageScroll=false,tactile=false,footer,closeLabel="Close",hideClose=false}:{title:string;children:ReactNode;onClose:()=>void;onDismissStart?:()=>void;className?:string;returnFocusId?:string;restoreFocus?:HTMLElement|null;initialFocusSelector?:string;restoreFocusOnClose?:RefObject<boolean>;fitVisualViewport?:boolean;stableMenuLayer?:boolean;preservePageScroll?:boolean;tactile?:boolean;footer?:ReactNode|((close:()=>void)=>ReactNode);closeLabel?:string;hideClose?:boolean}){
+export default function MenuDiscoverySheet({title,children,onClose,onDismissStart,className,returnFocusId,restoreFocus,initialFocusSelector,initialScroll,restoreFocusOnClose,fitVisualViewport=false,stableMenuLayer=false,preservePageScroll=false,tactile=false,footer,closeLabel="Close",hideClose=false}:{title:string;children:ReactNode;onClose:()=>void;onDismissStart?:()=>void;className?:string;returnFocusId?:string;restoreFocus?:HTMLElement|null;initialFocusSelector?:string;initialScroll?:{x:number;y:number};restoreFocusOnClose?:RefObject<boolean>;fitVisualViewport?:boolean;stableMenuLayer?:boolean;preservePageScroll?:boolean;tactile?:boolean;footer?:ReactNode|((close:()=>void)=>ReactNode);closeLabel?:string;hideClose?:boolean}){
  const translate=useTranslation(),features=useStorefrontFeatures();
  const polished=tactile&&!!(features?.futuristicStorefrontV2||features?.checkoutExperienceV2);
  const dialog=useRef<HTMLDialogElement>(null),titleId=useId();
@@ -14,7 +14,7 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
  const closeImmediately=()=>{onDismissStart?.();onClose();};
  useLayoutEffect(()=>{
   const surface=dialog.current,previous=restoreFocus??document.activeElement as HTMLElement|null;
-  const body=document.body,root=document.documentElement,y=window.scrollY,x=window.scrollX;
+  const body=document.body,root=document.documentElement,y=initialScroll?.y??window.scrollY,x=initialScroll?.x??window.scrollX;
   const saved={position:body.style.position,top:body.style.top,left:body.style.left,width:body.style.width,overflow:body.style.overflow,rootOverflow:root.style.overflow};
   // Keep the scroll container and its compositor layers in place for the order reminder.
   // The modal's open state locks root scrolling in CSS without moving the page.
@@ -58,7 +58,7 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
    };
    requestAnimationFrame(restore);
   };
- },[returnFocusId,restoreFocus,initialFocusSelector,restoreFocusOnClose,fitVisualViewport,preservePageScroll]);
+ },[returnFocusId,restoreFocus,initialFocusSelector,initialScroll,restoreFocusOnClose,fitVisualViewport,preservePageScroll]);
  const content=<>
   <header><h2 id={titleId}><T text={title}/></h2>{!polished&&!hideClose&&<button type="button" aria-label={closeLabel==="Close"?undefined:translate(closeLabel)} onClick={()=>tactile?dismiss(true):closeImmediately()} autoFocus={!initialFocusSelector}><T text="Close"/> ×</button>}</header>
   <div tabIndex={polished?0:undefined} className={`mobile-menu-suggestion-body ${polished?styles.scrollBody:""}`}>{children}</div>
