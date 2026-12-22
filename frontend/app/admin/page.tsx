@@ -204,7 +204,7 @@ export default function AdminDashboardPage() {
             <div className="min-w-0"><h1 className="break-words text-2xl font-bold">Operations</h1><p className="mt-1 text-sm text-[#526762]">{profile?.fullName || profile?.username || "Team"}</p></div>
             {orderDesk && <Link href={orderDesk.href} className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#143936] px-4 font-semibold text-white">Open order desk</Link>}
         </header>
-        <OperationsToday />
+        <OperationsToday key={profile?.staffId} />
         {deliveryVisible && <section aria-label="Delivery operations" className="rounded-xl border border-[#d9e5df] bg-white p-4">
             <h2 className="text-lg font-bold">Delivery operations</h2><p className="mt-1 text-sm text-[#526762]">Run daily deliveries separately from permanent coverage and rider settings.</p>
             <div className="mt-3 grid gap-2 sm:grid-cols-2">

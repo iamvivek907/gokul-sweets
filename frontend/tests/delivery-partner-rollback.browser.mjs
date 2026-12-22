@@ -42,6 +42,16 @@ try {
             await oldResponse;
             return route.fulfill({headers, json:[row(101,"OLD-BRANCH-101")]}).catch(()=>{});
         }
+        if (branchRace && path === dispatch + "/riders") {
+            return route.fulfill({headers, json:[]});
+        }
+        if (path === "/api/admin/branches/2/delivery-dispatch/operations") {
+            return route.fulfill({headers, json:{checkout:{paused:false,reason:""}, cases:[],
+                audit:[], bookings:[], bookingOrderNumbers:{}, pilotEnabled:false}});
+        }
+        if (path === "/api/admin/branches/2/delivery-dispatch/operations/expired-returns") {
+            return route.fulfill({headers, json:{orders:[],next:null}});
+        }
         if (path === "/api/admin/branches/2/delivery-dispatch") {
             return route.fulfill({headers, json:[row(202,"NEW-BRANCH-202")]});
         }
