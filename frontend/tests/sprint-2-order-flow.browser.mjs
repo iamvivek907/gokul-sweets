@@ -47,6 +47,7 @@ try {
     let retainedPin = {};
     let rejectSavedPin = false;
     let rejectedPinWrites = 0;
+    let expectedQuoteLatitude = 26.85;
     let newSavedAddress;
     let heldAddressSave;
     let newPinWrites = 0;
@@ -188,12 +189,15 @@ try {
             }
             assert.equal(request.postDataJSON().branchId, 1);
             assert.equal(request.postDataJSON().postalCode, "226001");
-            assert.equal(request.postDataJSON().latitude, 26.85);
+            assert.equal(request.postDataJSON().latitude, expectedQuoteLatitude);
+            const window = expectedQuoteLatitude === 26.84
+                ? {id: 4, serviceDate: today, startsAt: "17:00", endsAt: "18:00"}
+                : {id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"};
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
-                : {provisionalWindows: [{id: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00"}],
+                : {provisionalWindows: [window],
                     orderable: false, notice: "Provisional delivery window"};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             json = {windowId: 5, serviceDate: today, startsAt: "18:00", endsAt: "19:00",
@@ -723,11 +727,26 @@ try {
     assert.equal(await page.locator('input[name="delivery-window"]').isChecked(), true);
     await page.getByRole("link", {name: "Change location"}).click();
     await page.getByLabel("Delivery location map").waitFor();
-    // Scheduling must also work after a reload discards the prior in-memory delivery selection.
+    // Starting a new GPS lookup invalidates the previous windows, including after a reload.
     await page.goto(`${base}/delivery/check?schedule=1`);
     await savedAddress.selectOption("10");
     await page.getByLabel("Delivery date (IST)").fill(today);
-    await page.getByRole("button", {name: "Check area", exact: true}).click();
+    await page.evaluate(() => {window.__deliveryTestGps = "previous";});
+    await useMyLocation.click();
+    expectedQuoteLatitude = 26.84;
+    await checkArea.click();
+    const oldWindow = page.getByRole("button", {name: "17:00–18:00 IST"});
+    await oldWindow.waitFor();
+    await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+    await useMyLocation.click();
+    await oldWindow.waitFor({state: "detached"});
+    assert.equal(await checkArea.isDisabled(), true);
+    await page.evaluate(() => window.__finishDeliveryTestGps());
+    expectedQuoteLatitude = 26.85;
+    const freshCheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+        && request.method() === "POST");
+    await checkArea.click();
+    assert.equal((await freshCheck).postDataJSON().longitude, 80.94);
     await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
     await page.waitForURL("**/menu");
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
