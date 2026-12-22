@@ -59,6 +59,8 @@ struct RiderWorkspaceView: View {
         let eta: Int64
         let address: String
         let customerPhone: String?
+        let latitude: Double?
+        let longitude: Double?
         var id: Int64 { orderId }
     }
     @StateObject private var position = RiderPosition()
@@ -215,7 +217,7 @@ struct RiderWorkspaceView: View {
                                                 Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
                                             }
                                             if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
-                                                if let url = directionsURL(stop.address) {
+                                                if let url = directionsURL(stop) {
                                                     Link("Navigate to customer", destination: url)
                                                 }
                                                 if let phone = stop.customerPhone?.filter({ $0 == "+" || $0.isASCII && $0.isNumber }),
@@ -467,12 +469,19 @@ struct RiderWorkspaceView: View {
         }
     }
 
-    private func directionsURL(_ address: String) -> URL? {
-        guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    private func directionsURL(_ stop: Stop) -> URL? {
+        let destination: String
+        if let latitude = stop.latitude, let longitude = stop.longitude,
+           latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180 {
+            destination = "\(latitude),\(longitude)"
+        } else {
+            destination = stop.address
+        }
+        guard !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         var url = URLComponents()
         url.scheme = "https"
         url.host = "maps.apple.com"
-        url.queryItems = [URLQueryItem(name: "daddr", value: address)]
+        url.queryItems = [URLQueryItem(name: "daddr", value: destination)]
         return url.url
     }
 

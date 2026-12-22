@@ -861,8 +861,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void navigateTo(String address) {
-        Uri destination = Uri.parse("geo:0,0?q=" + Uri.encode(address));
+    private void navigateTo(String destinationQuery) {
+        Uri destination = Uri.parse("geo:0,0?q=" + Uri.encode(destinationQuery));
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, destination));
         } catch (ActivityNotFoundException unavailable) {
@@ -998,8 +998,20 @@ public final class MainActivity extends Activity {
                     if (actionable && nextStop) {
                         nextStop = false;
                         String address = stop.optString("address", "");
-                        if (!address.trim().isEmpty())
-                            action(stopPanel, "Navigate to customer", () -> navigateTo(address));
+                        double latitude = stop.optDouble("latitude", Double.NaN);
+                        double longitude = stop.optDouble("longitude", Double.NaN);
+                        String destination =
+                                Double.isFinite(latitude)
+                                                && Double.isFinite(longitude)
+                                                && Math.abs(latitude) <= 90
+                                                && Math.abs(longitude) <= 180
+                                        ? latitude + "," + longitude
+                                        : address;
+                        if (!destination.trim().isEmpty())
+                            action(
+                                    stopPanel,
+                                    "Navigate to customer",
+                                    () -> navigateTo(destination));
                         String phone =
                                 stop.optString("customerPhone", "").replaceAll("[^+0-9]", "");
                         if (phone.matches("\\+?[0-9]{8,15}"))

@@ -3,6 +3,9 @@
 import {Suspense, useSyncExternalStore} from "react";
 import Link from "next/link";
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {useCart} from "@/hooks/useCart";
+import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {createCartFingerprint} from "@/lib/cartFingerprint";
 import BrandLoading from "@/components/common/BrandLoading";
 import AppShell
     from "@/components/layout/AppShell";
@@ -16,7 +19,13 @@ import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 export default function MenuPage() {
     const features = useStorefrontFeatures();
     const phone=usePhoneViewport();
+    const cart = useCart();
+    const {branch} = useSelectedBranch();
     const draft = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
+    const schedule = draft?.schedule;
+    const scheduleMatchesCart = !!schedule && schedule.branchId === cart.branchId
+        && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
+        && schedule.fingerprint === createCartFingerprint(cart.items) && schedule.date >= (features?.today ?? "");
     const deliveryReady = features?.deliveryLocalityCheck && features?.deliveryAddressBoundaries && features.deliveryCheckout;
 
     return (
@@ -27,7 +36,7 @@ export default function MenuPage() {
                     {draft ? "Change delivery address" : "Set delivery address"}
                 </Link>
                 {draft && <Link className="inline-flex min-h-11 items-center" href="/delivery/check?schedule=1">
-                    {draft.schedule ? `${draft.schedule.date} · ${draft.schedule.label}` : "Schedule delivery"}
+                    {schedule ? scheduleMatchesCart ? `${schedule.date} · ${schedule.label}` : "Recheck delivery time" : "Schedule delivery"}
                 </Link>}
             </nav>}
             <Suspense fallback={<BrandLoading />}>
