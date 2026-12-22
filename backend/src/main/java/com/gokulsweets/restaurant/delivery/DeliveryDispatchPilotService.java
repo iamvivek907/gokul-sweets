@@ -269,7 +269,8 @@ WHERE w.id = ? AND z.branch_id = ? AND (NOT ? OR (
                                         JOIN delivery_capacity_windows target ON target.id=?
                                         WHERE a.rider_id=? AND a.available AND w.id<>target.id
                                         AND w.service_date=target.service_date
-                                        AND w.starts_at<target.ends_at AND w.ends_at>target.starts_at)
+                                        AND w.starts_at<target.ends_at
+                                        AND w.ends_at>target.starts_at)
                                     """,
                                     Boolean.class,
                                     windowId,
