@@ -29,7 +29,9 @@ try {
         Object.defineProperty(navigator, "geolocation", {
             value: {getCurrentPosition: (success, failure) => {
                 if (window.__deliveryTestGps === "hold") {
-                    window.__finishDeliveryTestGps = () => success({coords: {latitude: 26.85, longitude: 80.94}});
+                    const finish = (latitude = 26.85, longitude = 80.94) => success({coords: {latitude, longitude}});
+                    (window.__heldDeliveryTestGps ??= []).push({finish, fail: () => failure({code: 1})});
+                    window.__finishDeliveryTestGps = finish;
                 } else if (window.__deliveryTestGps === "previous") {
                     success({coords: {latitude: 26.84, longitude: 80.93}});
                 } else if (window.__deliveryTestGps) success({coords: {latitude: 26.85, longitude: 80.94}});
@@ -782,8 +784,78 @@ try {
     await savedAddress.selectOption("12");
     await locationSelected.waitFor();
     assert.equal(await page.getByRole("button", {name: "Save pin to this address"}).count(), 0);
+    // Superseded GPS callbacks (both success and failure) cannot unlock a second lookup.
+    retainedPin = {latitude: 26.84, longitude: 80.93};
+    for (const outcome of ["finish", "fail"]) {
+        await page.goto(`${base}/delivery/check?location=1`);
+        await savedAddress.waitFor();
+        await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+        await useMyLocation.click();
+        await savedAddress.selectOption("10");
+        await useMyLocation.click();
+        assert.equal(await confirmDeliveryLocation.isDisabled(), true);
+        await page.evaluate(async outcome => {
+            window.__heldDeliveryTestGps[0][outcome]();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, outcome);
+        assert.equal(await page.getByRole("button", {name: "Finding location..."}).isDisabled(), true);
+        assert.equal(await confirmDeliveryLocation.isDisabled(), true, "an older callback must not unlock confirmation");
+        await page.evaluate(() => window.__heldDeliveryTestGps[1].finish());
+        await useMyLocation.waitFor();
+        await page.getByRole("button", {name: "Save pin to this address"}).waitFor();
+        await confirmDeliveryLocation.click();
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await page.waitForURL("**/menu");
+    }
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Deliver to", {exact: true}).waitFor();
+    const gpsQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+        && request.method() === "POST");
+    await page.getByRole("button", {name: "See delivery times"}).click();
+    assert.equal((await gpsQuote).postDataJSON().latitude, 26.85);
+
+    // Restoring an earlier draft after the address-book response must not replace an active or
+    // completed customer GPS choice. Exercise both orders of completion.
+    for (const gpsFinishesFirst of [false, true]) {
+        const releaseAddresses = delayIdentityResponses(true);
+        await page.getByRole("link", {name: "Change location"}).click();
+        await page.getByLabel("Delivery location map").waitFor();
+        await page.evaluate(() => {window.__deliveryTestGps = "hold";});
+        await useMyLocation.click();
+        const latitude = gpsFinishesFirst ? 26.85 : 26.84;
+        const longitude = gpsFinishesFirst ? 80.94 : 80.93;
+        const finishGps = () => page.evaluate(({latitude, longitude}) => window.__finishDeliveryTestGps(latitude, longitude),
+            {latitude, longitude});
+        if (gpsFinishesFirst) {
+            await finishGps();
+            await deliveryPin.waitFor();
+        }
+        releaseAddresses();
+        await savedAddress.waitFor();
+        if (!gpsFinishesFirst) {
+            assert.equal(await page.getByRole("button", {name: "Finding location..."}).isDisabled(), true);
+            assert.equal(await confirmDeliveryLocation.count(), 0, "the old draft must not appear during GPS");
+            await finishGps();
+        }
+        await confirmDeliveryLocation.click();
+        const freshAddress = page.getByLabel("House, street or landmark");
+        assert.equal(await freshAddress.inputValue(), "", "the abandoned draft must not replace the new location");
+        await freshAddress.fill("A newly selected delivery address");
+        await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+        await page.getByLabel("Six-digit PIN code").fill("226001");
+        await page.getByRole("button", {name: "Use this location"}).click();
+        await page.waitForURL("**/menu");
+        await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+        await page.getByText("Deliver to", {exact: true}).waitFor();
+        expectedQuoteLatitude = latitude;
+        const newGpsQuote = page.waitForRequest(request => new URL(request.url()).pathname === "/api/storefront/delivery/quote"
+            && request.method() === "POST");
+        await page.getByRole("button", {name: "See delivery times"}).click();
+        assert.equal((await newGpsQuote).postDataJSON().longitude, longitude);
+        await page.getByRole("radio", {name: gpsFinishesFirst ? /18:00–19:00 IST/ : /17:00–18:00 IST/}).waitFor();
+    }
     await context.close();
-    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
+    console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS races passed");
 } finally {
     await browser.close();
 }

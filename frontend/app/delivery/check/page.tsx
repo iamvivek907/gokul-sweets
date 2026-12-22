@@ -74,7 +74,9 @@ function DeliveryFlow() {
     const locationOnly = search.get("location") === "1";
     const scheduleOnly = !locationOnly && search.get("schedule") === "1";
     const browseHref = search.get("from") === "home" ? "/" : "/menu";
-    const restoredLocation = useRef(false);
+    // Restore the browse draft once, unless the customer has already chosen how to locate.
+    const locationRestoreHandled = useRef(false);
+    const gpsRequest = useRef(0);
     const dateForm = useRef<HTMLFormElement>(null);
     const requestedScheduledQuote = useRef(false);
     const [locationConfirmed, setLocationConfirmed] = useState(false);
@@ -155,6 +157,7 @@ function DeliveryFlow() {
     }, [forgetAreaRequest]);
 
     const clearCustomerAddress = useCallback(() => {
+        gpsRequest.current++;
         selectedSavedAddress.current = false;
         invalidateArea();
         setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(false);
@@ -324,7 +327,7 @@ function DeliveryFlow() {
                 observeCustomerPhone(phone);
                 setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
                 const draft = getDeliveryLocationDraft();
-                if (!restoredLocation.current && draft && draft.owner === phone) {
+                if (!locationRestoreHandled.current && draft && draft.owner === phone) {
                     setLocality(draft.locality);
                     setPostalCode(draft.postalCode);
                     setAddressLine(draft.addressLine);
@@ -337,7 +340,7 @@ function DeliveryFlow() {
                     // Clear this private draft from the screen if the account changes.
                     selectedSavedAddress.current = true;
                 }
-                restoredLocation.current = true;
+                locationRestoreHandled.current = true;
             }
             if (!phone || phone !== observedPhone.current) {
                 setAddressBook(null);
@@ -371,6 +374,8 @@ function DeliveryFlow() {
         if (addressBook?.owner !== observedPhone.current || recheckOnForeground.current) return;
         const address = savedAddresses.find(item => item.id === id);
         if (!address) return;
+        locationRestoreHandled.current = true;
+        gpsRequest.current++;
         invalidateArea();
         selectedSavedAddress.current = true;
         setLocality(address.locality);
@@ -844,7 +849,11 @@ function DeliveryFlow() {
     }
 
     function useLocation() {
-        if (checkoutBusy.current || switching) return;
+        if (checkoutBusy.current || switching || savingAddress.current) return;
+        locationRestoreHandled.current = true;
+        // Superseded callbacks cannot settle a later lookup, even when its quote revision changes.
+        const request = ++gpsRequest.current;
+        const isCurrent = () => !leftPage.current && gpsRequest.current === request;
         if (!window.isSecureContext || !navigator.geolocation) {
             setLocationState("unavailable");
             return;
@@ -855,6 +864,7 @@ function DeliveryFlow() {
         setLocationState("locating");
         navigator.geolocation.getCurrentPosition(
             position => {
+                if (!isCurrent()) return;
                 if (revision.current !== locationRevision) {
                     setLocationState(state => state === "locating" ? "idle" : state);
                     return;
@@ -870,8 +880,11 @@ function DeliveryFlow() {
                 invalidateArea();
                 setLocationState("received");
             },
-            () => setLocationState(state => state !== "locating" ? state
-                : revision.current === locationRevision ? "unavailable" : "idle"),
+            () => {
+                if (!isCurrent()) return;
+                setLocationState(state => state !== "locating" ? state
+                    : revision.current === locationRevision ? "unavailable" : "idle");
+            },
             {enableHighAccuracy: false, timeout: 8000, maximumAge: 0}
         );
     }
@@ -913,6 +926,8 @@ function DeliveryFlow() {
         ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
         points={devicePoint ? [devicePoint] : []}
         onPick={point => {
+            locationRestoreHandled.current = true;
+            gpsRequest.current++;
             invalidateArea(); setMessage(""); setPinFeedback(""); setDevicePoint(point);
             setLocationState("received"); setDetailsOpen(true);
         }} />;
@@ -965,7 +980,7 @@ function DeliveryFlow() {
                         </div> : <>
                         {savedAddresses.length > 0 && <>
                             <label htmlFor="delivery-saved-address">Use a saved address</label>
-                            <select id="delivery-saved-address" value={savedId ?? ""} disabled={savingPin} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else clearCustomerAddress();}}>
+                            <select id="delivery-saved-address" value={savedId ?? ""} disabled={savingPin} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else {locationRestoreHandled.current = true; clearCustomerAddress();}}}>
                                 <option value="">Choose an address</option>
                                 {savedAddresses.map(address => <option value={address.id} key={address.id}>{address.label} · {address.locality}</option>)}
                             </select>
@@ -992,6 +1007,7 @@ function DeliveryFlow() {
                                     onClick={() => void savePinForAddress()}>{savingPin ? "Saving location…" : "Save pin to this address"}</button>}
                             {pinFeedback && <p role="status" className={styles.hint}>{pinFeedback}</p>}
                             {!detailsOpen && <button type="button" className={styles.textAction} onClick={() => {
+                                locationRestoreHandled.current = true;
                                 setDetailsOpen(true);
                                 if (chooseLocationFirst) setMapOpen(false);
                             }}>{chooseLocationFirst ? "Enter address manually" : "Enter address details"}</button>}
@@ -1007,7 +1023,7 @@ function DeliveryFlow() {
                             {chooseLocationFirst && <div className={styles.addressFields} hidden={hideSavedFields}>
                                 <label htmlFor="browse-delivery-address">House, street or landmark</label>
                                 <input id="browse-delivery-address" autoComplete="street-address" value={addressLine} disabled={savingPin}
-                                       onChange={event => {setAddressLine(event.target.value); setSavedId(null); invalidateArea();}}
+                                       onChange={event => {locationRestoreHandled.current = true; setAddressLine(event.target.value); setSavedId(null); invalidateArea();}}
                                        minLength={2} maxLength={300} required />
                                 {currentAddressOwner && features.customerAccountHub && savedId === null && <>
                                     <label htmlFor="browse-address-label">Save for next time (optional)</label>
@@ -1018,11 +1034,11 @@ function DeliveryFlow() {
                             <div className={styles.addressFields} hidden={locationConfirmed || hideSavedFields}>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
                             <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality} disabled={savingPin}
-                                   onChange={event => {setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
+                                   onChange={event => {locationRestoreHandled.current = true; setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
                                    minLength={2} maxLength={120} required placeholder="e.g. Hazratganj" />
                             {features.deliveryZones && <><label htmlFor="delivery-postal-code">Six-digit PIN code</label>
                                 <input id="delivery-postal-code" name="postalCode" inputMode="numeric" autoComplete="postal-code"
-                                       value={postalCode} disabled={savingPin} onChange={event => {setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
+                                       value={postalCode} disabled={savingPin} onChange={event => {locationRestoreHandled.current = true; setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
                             </div>
                             {!chooseLocationFirst && (!locationConfirmed || scheduleOnly) && features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
