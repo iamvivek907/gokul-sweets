@@ -127,3 +127,13 @@
     :global(.future-storefront) .page { padding: 16px 16px 80px; }
     :global(.future-storefront) .card { padding: 16px; }
 }
+
+.savedAddressList {display:grid;gap:8px;border:0;min-width:0;margin:12px 0;padding:0;}
+.savedAddressList legend {font-size:14px;font-weight:700;margin:0 0 8px;}
+.card .savedAddressList > button {display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;
+    border:1px solid #8b7980;padding:12px;border-radius:12px;background:#fff;color:#171717;min-width:0;}
+.card .savedAddressList > button[aria-pressed=true] {border-color:#980c31;background:#f9edf0;color:#980c31;box-shadow:inset 0 0 0 1px #980c31;}
+.savedAddressList button > span:first-child {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere;}
+.savedAddressList small {font-size:13px;font-weight:400;color:#606065;line-height:1.4;}
+.addressIndicator {flex:none;font-size:20px;}
+.inlinePickerMap {min-width:0;max-width:100%;}

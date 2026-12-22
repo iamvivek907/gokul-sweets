@@ -64,33 +64,29 @@ export default function DeliveryDispatchPage() {
         && (!deliveryStage || row.orderStatus === deliveryStage));
     const pageSize = 15;
     const shownPage = Math.min(orderPage, Math.max(0, Math.ceil(matchingOrders.length / pageSize) - 1));
-    return <main className="mx-auto max-w-6xl space-y-5 p-5">
+    return <main className="mx-auto max-w-6xl space-y-4 px-4 py-5 sm:px-6">
         <h1 className="text-2xl font-bold"><T text="Delivery dispatch" /></h1>
         <p className="text-sm">Pilot rider assignments are limited to one order per rider and window. Window times are IST.</p>
-        <label className="block"><T text="Branch" />{" "}<select className="ml-2 rounded border p-2" value={activeBranch ?? ""}
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"><label className="block min-w-0 text-sm font-semibold"><T text="Branch" /><select className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900" value={activeBranch ?? ""}
             onChange={event => {const next = Number(event.target.value); setRows([]); setRiders([]); setChosen({}); setOrderPage(0); setOrderSearch(""); setDeliveryStage(""); setBranchId(next); if (profile) rememberAdminBranchId(profile.staffId, next);}}>
             {branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
         </select></label>
+        <button type="button" className="min-h-11 rounded-lg border border-stone-500 bg-white px-4 font-semibold" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button></div>
         {branchError && <p role="alert">{branchError} <button type="button" className="underline" onClick={retryBranches}>Retry</button></p>}
-        <button type="button" className="rounded border px-3 py-2" onClick={() => refresh().catch(error => setMessage(String(error)))}><T text="Refresh" /></button>
         {message && <p role="status">{message}</p>}
         {activeBranch && authorization && <Link href="/admin/delivery-dispatch/setup"
             className="inline-flex min-h-11 items-center rounded-lg border px-4 font-semibold">Set up riders and delivery zones</Link>}
         {path && authorization && <DeliveryOperationsPanel key={`operations:${profile?.staffId}:${path}`} path={path} authorization={authorization} rows={rows} canPause={hasPermission("BRANCH_MANAGE")} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canPrepare={hasPermission("ORDER_START_PREPARATION")} canComplete={hasPermission("BRANCH_MANAGE") && hasPermission("ORDER_CONFIRM_DELIVERY")} refreshBoard={refresh} />}
         {path && authorization && <DeliveryTripBoard key={`trips:${profile?.staffId}:${path}`} path={path} authorization={authorization} canDispatch={hasPermission("ORDER_DISPATCH_DELIVERY")} canRescue={hasPermission("ORDER_DISPATCH_DELIVERY")&&hasPermission("BRANCH_MANAGE")} />}
-        {activeBranch && authorization && hasPermission("PAYROLL_MANAGE") && <RiderPayoutPanel
-            key={`payouts:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} canReconcile={hasPermission("BRANCH_MANAGE")} />}
-        {activeBranch && authorization && hasPermission("REPORT_VIEW") && <DeliveryEconomicsPanel
-            key={`economics:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} />}
         <section className="space-y-3" aria-label="Delivery orders">
             <h2 className="text-xl font-bold">Delivery orders</h2>
-            <div className="flex flex-wrap gap-3">
-                <label className="block text-sm font-semibold">Find order number
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                <label className="block min-w-0 text-sm font-semibold">Find order number
                     <input type="search" value={orderSearch} onChange={event=>{setOrderSearch(event.target.value);setOrderPage(0);}}
-                        className="mt-1 block min-h-11 rounded-lg border px-3" />
+                        className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900" />
                 </label>
                 <label className="block text-sm font-semibold">Status
-                    <select className="mt-1 block min-h-11 rounded-lg border px-3" value={deliveryStage}
+                    <select className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900" value={deliveryStage}
                         onChange={event=>{setDeliveryStage(event.target.value);setOrderPage(0);}}>
                         <option value="">All orders</option><option value="READY_FOR_DELIVERY">Ready at branch</option>
                         <option value="OUT_FOR_DELIVERY">With rider</option><option value="DELIVERED">Delivered</option>
@@ -150,5 +146,13 @@ export default function DeliveryDispatchPage() {
             <span className="text-sm">{shownPage*pageSize+1}–{Math.min((shownPage+1)*pageSize,matchingOrders.length)} of {matchingOrders.length}</span>
             <button type="button" disabled={(shownPage+1)*pageSize>=matchingOrders.length} onClick={()=>setOrderPage(shownPage+1)} className="min-h-11 rounded-lg border px-4 disabled:opacity-50">Next</button>
         </nav>}
+        {activeBranch && authorization && (hasPermission("PAYROLL_MANAGE") || hasPermission("REPORT_VIEW")) &&
+            <details className="rounded-xl border border-stone-300 bg-white p-4">
+                <summary className="min-h-11 cursor-pointer font-semibold">Earnings and rider payouts</summary>
+        {activeBranch && authorization && hasPermission("PAYROLL_MANAGE") && <RiderPayoutPanel
+            key={`payouts:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} canReconcile={hasPermission("BRANCH_MANAGE")} />}
+        {activeBranch && authorization && hasPermission("REPORT_VIEW") && <DeliveryEconomicsPanel
+            key={`economics:${profile?.staffId}:${activeBranch}`} branchId={activeBranch} authorization={authorization} />}
+            </details>}
     </main>;
 }

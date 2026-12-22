@@ -86,7 +86,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             setSelectedId(added.id);
             setSearch("");
             setName("");
-            setMessage(`${added.displayName} added. Approve their phone to continue.`);
+            setMessage(`${added.displayName} added. Approve their phone for sign-in.`);
             setStep(2);
         } catch {
             if (!controller.signal.aborted) setError("Could not confirm the rider was added. Check the roster before retrying.");
@@ -133,13 +133,18 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     const visible = riders.filter(rider => rider.name.toLowerCase().includes(search.trim().toLowerCase()));
     return <section id="rider-onboarding" className="scroll-mt-6 space-y-4 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6">
         <div>
-            <p className="text-sm font-semibold text-[#7a1625]">Step {step} of 3</p>
-            <h2 className="text-xl font-bold text-stone-900">{["Choose or add a rider", "Approve their phone", "Assign a delivery window"][step - 1]}</h2>
+            <p className="text-sm font-semibold text-[#7a1625]">Rider management</p>
+            <h2 className="text-xl font-bold text-stone-900">{["Riders", "Rider access", "Individual availability"][step - 1]}</h2>
         </div>
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}</p>}
         {available === false && <p className="text-sm text-stone-700">Rider device onboarding is unavailable for this deployment.</p>}
         {available === undefined && !error && <p role="status">Loading riders…</p>}
+        {step === 1 && available && <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-lg bg-emerald-50 p-2"><strong className="block text-xl text-emerald-900">{riders.filter(r=>r.presence==="ACTIVE").length}</strong><span className="text-xs text-emerald-900">Online</span></div>
+            <div className="rounded-lg bg-stone-100 p-2"><strong className="block text-xl text-stone-900">{riders.filter(r=>r.active&&r.presence!=="ACTIVE").length}</strong><span className="text-xs text-stone-700">Not online</span></div>
+            <div className="rounded-lg bg-stone-100 p-2"><strong className="block text-xl text-stone-900">{riders.filter(r=>!r.active).length}</strong><span className="text-xs text-stone-700">Inactive</span></div>
+        </div>}
         {step === 1 && canManage && available && <form onSubmit={add} className="flex flex-col items-stretch gap-3 rounded-xl bg-[#fff7f2] p-4 sm:flex-row sm:items-end">
             <label className="flex-1 text-sm font-semibold">Rider name
                 <input autoComplete="off" className={field} placeholder="Full name shown to dispatchers" value={name}
@@ -203,11 +208,11 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                 <div className="flex flex-wrap gap-3">
                     <button className={outline} disabled={busy} onClick={() => {
                         setCredential(undefined);setShowPassword(false);setMessage("");setError("");setStep(step - 1);
-                    }}>Back</button>
+                    }}>{step === 2 ? "Done" : "Back"}</button>
                     {step === 2 && <button className={primary} disabled={busy || !selected.active ||
                         ["NOT_ENROLLED", "MANUAL", "EXPIRED", "REVOKED"].includes(selected.presence)}
                         onClick={() => {setCredential(undefined);setShowPassword(false);setMessage("");setStep(3);}}>
-                        Continue to delivery window
+                        Manage individual availability
                     </button>}
                 </div>
             </div>}

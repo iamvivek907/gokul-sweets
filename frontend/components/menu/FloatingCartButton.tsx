@@ -12,6 +12,7 @@ import {useState, useEffect, useSyncExternalStore} from "react";
 import {startOfferArrival} from "@/lib/offerArrival";
 import Image from "next/image";
 import {hasDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import {useCart} from "@/hooks/useCart";
 
 
@@ -48,7 +49,7 @@ export default function FloatingCartButton() {
         return () => media.removeEventListener("change", update);
     }, []);
     const locationSet = useSyncExternalStore(subscribeDeliveryLocationDraft, hasDeliveryLocationDraft, () => false);
-    const delivery = features?.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout && locationSet && !cart.meals?.length;
+    const delivery = features?.deliveryLocalityCheck && features.deliveryAddressBoundaries && features.deliveryCheckout && locationSet && (modernDeliveryEnabled(features) || !cart.meals?.length);
     const quick = mobile && features?.simplifiedCheckout;
     const consolidated=quick&&features?.checkoutExperienceV2&&features.acceptedCheckoutQuote;
     const premium=mobile&&(features?.futuristicStorefrontV2===true||features?.checkoutExperienceV2===true)&&features?.contextualStorefrontV2===true;

@@ -342,6 +342,8 @@ export const hindi: Record<string,string> = {
  "Directions":"रास्ता देखें",
  "Status may have changed. Open your order for the latest update.":"स्थिति बदल सकती है। ताज़ा जानकारी के लिए अपना ऑर्डर खोलें।",
  "A little heads-up":"एक छोटी-सी खबर",
+ "Collect from":"यहाँ से लें",
+ "Delivery time confirmed at checkout":"चेकआउट पर डिलीवरी का समय तय होगा",
  "Ordering from":"ऑर्डर की शाखा",
  "Get order updates":"ऑर्डर की जानकारी पाएँ",
  "Know when your order is ready for pickup or on its way.":"जानें जब आपका ऑर्डर पिकअप के लिए तैयार हो या रास्ते में हो।",

@@ -13,6 +13,7 @@ import {T} from "@/lib/language";
 import Link from "next/link";
 import {Suspense, useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {useRouter, useSearchParams} from "next/navigation";
+import {modernDeliveryEnabled, savedDeliveryPoint} from "@/lib/storefrontFulfilment";
 import {getDeliveryLocationDraft, setDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {flushSync} from "react-dom";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
@@ -386,16 +387,16 @@ function DeliveryFlow() {
         setLocality(address.locality);
         setPostalCode(address.postalCode);
         setAddressLine(address.addressLine);
-        const point = typeof address.latitude === "number" && typeof address.longitude === "number"
-            ? {latitude: address.latitude, longitude: address.longitude} : null;
+        const point = savedDeliveryPoint(address);
+        const reuse = !!point && modernDeliveryEnabled(features);
         setSavedId(id);
         setAddressLabel("");
         setEditSavedDetails(false);
         setDetailsOpen(true);
-        setMapOpen(!!features?.deliveryAddressBoundaries && (locationOnly || !point));
+        setMapOpen(!!features?.deliveryAddressBoundaries && ((locationOnly && !reuse) || !point));
         setDevicePoint(point);
         setGpsAccuracy(null);
-        setPinNeedsConfirmation(!!point && locationOnly && !!features?.deliveryAddressBoundaries);
+        setPinNeedsConfirmation(!!point && locationOnly && !reuse && !!features?.deliveryAddressBoundaries);
         setLocationState(point ? "received" : "idle");
         setPinFeedback("");
         setMessage(point || !features?.deliveryAddressBoundaries ? ""
@@ -929,6 +930,7 @@ function DeliveryFlow() {
         );
     }
 
+    const modernDelivery = modernDeliveryEnabled(features);
     const chooseLocationFirst = locationOnly && features?.deliveryAddressBoundaries === true && features.deliveryCheckout;
     const hideSavedFields = chooseLocationFirst && savedId !== null && !!devicePoint && !mapOpen
         && !!addressLine && !!locality && (!features?.deliveryZones || /^\d{6}$/.test(postalCode)) && !editSavedDetails;
@@ -940,10 +942,10 @@ function DeliveryFlow() {
     useEffect(() => {
         if (locationOnly || scheduleOnly || !locationConfirmed || !identityChecked || recheckingAccount
             || recovery || dateOutOfRange || !cart.items.length || requestedScheduledQuote.current
-            || !getDeliveryLocationDraft()?.schedule || !dateForm.current) return;
+            || (!modernDelivery && !getDeliveryLocationDraft()?.schedule) || !dateForm.current) return;
         requestedScheduledQuote.current = true;
         dateForm.current.requestSubmit();
-    }, [locationOnly, scheduleOnly, locationConfirmed, identityChecked, recheckingAccount, recovery, dateOutOfRange, cart.items.length]);
+    }, [locationOnly, scheduleOnly, locationConfirmed, identityChecked, recheckingAccount, recovery, dateOutOfRange, cart.items.length, modernDelivery]);
 
     function keepSchedule(window: Quote["provisionalWindows"][number]) {
         if (!identityChecked || recheckingAccount || recheckOnForeground.current || locationState === "locating" || pinNeedsConfirmation) return;
@@ -1016,13 +1018,24 @@ function DeliveryFlow() {
                 </div> : recheckingAccount ? <p role="status" className={styles.result}>Checking your customer session...</p>
                     : <div className={styles.grid}>
                     <section className={styles.card} aria-labelledby="manual-location">
-                        {chooseLocationFirst && mapOpen && <div className={styles.pickerMap}>{locationMap}</div>}
+                        {chooseLocationFirst && mapOpen && !modernDelivery && <div className={styles.pickerMap}>{locationMap}</div>}
                         <h2 id="manual-location">{locationConfirmed ? "Delivery details" : "Where should we deliver?"}</h2>
                         {locationConfirmed ? <div className={styles.addressSummary}>
                             <div><strong>Deliver to</strong><span>{addressLine || locality}{addressLine && locality ? ` · ${locality}` : ""}</span></div>
                             <Link className={styles.back} href="/delivery/check?location=1">Change location</Link>
                         </div> : <>
-                        {savedAddresses.length > 0 && <>
+                        {savedAddresses.length > 0 && modernDelivery && <fieldset className={styles.savedAddressList}>
+                            <legend>Use a saved address</legend>
+                            {savedAddresses.map(address => <button key={address.id} type="button" aria-pressed={savedId === address.id}
+                                disabled={savingPin || checkoutPending || switching} onClick={() => chooseSavedAddress(address.id)}>
+                                <span><strong>{address.label}</strong><small>{address.addressLine} · {address.locality} · {address.postalCode}</small></span>
+                                <span aria-hidden="true" className={styles.addressIndicator}>{savedId === address.id ? "✓" : "›"}</span>
+                            </button>)}
+                            <button type="button" className={styles.outline} disabled={savingPin || checkoutPending || switching} onClick={() => {
+                                locationRestoreHandled.current = true; clearCustomerAddress(); setMapOpen(false); setDetailsOpen(true);
+                            }}>Add new address</button>
+                        </fieldset>}
+                        {savedAddresses.length > 0 && !modernDelivery && <>
                             <label htmlFor="delivery-saved-address">Use a saved address</label>
                             <select id="delivery-saved-address" value={savedId ?? ""} disabled={savingPin} onChange={event => {if (event.target.value) chooseSavedAddress(Number(event.target.value)); else {locationRestoreHandled.current = true; clearCustomerAddress();}}}>
                                 <option value="">Choose an address</option>
@@ -1039,7 +1052,7 @@ function DeliveryFlow() {
                                 </button>
                             </div>
                             {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
-                            {mapOpen && !chooseLocationFirst && locationMap}
+                            {mapOpen && (!chooseLocationFirst || modernDelivery) && <div className={chooseLocationFirst ? styles.inlinePickerMap : undefined}>{locationMap}</div>}
                             {mapOpen && devicePoint && <button type="button" className={chooseLocationFirst ? `${styles.action} ${styles.confirmPin}` : styles.outline}
                                 disabled={savingPin || locationState === "locating"}
                                 onClick={() => {setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
@@ -1093,7 +1106,7 @@ function DeliveryFlow() {
                                        value={postalCode} disabled={savingPin} onChange={event => {locationRestoreHandled.current = true; setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
                             </div>
-                            {!chooseLocationFirst && (!locationConfirmed || scheduleOnly || dateOutOfRange) && features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
+                            {!chooseLocationFirst && (!locationConfirmed || scheduleOnly || dateOutOfRange || modernDelivery) && features.deliveryCapacity && cart.items.length > 0 && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
                                        min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
                                        onChange={event => {setServiceDate(event.target.value); invalidateArea();}} required />
@@ -1120,7 +1133,7 @@ function DeliveryFlow() {
                                     onClick={() => void confirmDeliveryBranch()}>{switching ? "Changing branch…" : "Use this branch and keep my cart"}</button>
                             </div>}
                         {!showCheckout && quote?.pickup && <div className={styles.notice}>
-                            <strong>Pickup at {quote.pickup.branchName}</strong>
+                            <strong>{modernDelivery ? "Pickup is also available at" : "Pickup at"} {quote.pickup.branchName}</strong>
                             {quote.pickup.openingTime && quote.pickup.closingTime && <p>Branch hours {quote.pickup.openingTime.slice(0, 5)}–{quote.pickup.closingTime.slice(0, 5)} IST</p>}
                             <Link href={`/branches/${quote.pickup.branchId}`}>See pickup branch</Link>
                         </div>}

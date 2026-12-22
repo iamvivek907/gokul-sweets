@@ -95,3 +95,30 @@
     .future-storefront[data-customer-design=reference] .notification-opt-in .permission-actions {grid-template-columns: minmax(0,1fr);}
     .future-storefront[data-customer-design=reference] .gokul-floating-cart .reference-cart-photos {display: none;}
 }
+
+.future-storefront .storefront-fulfilment {
+    display:grid; gap:8px; min-width:0; margin:0 auto 12px; width:100%; max-width:1152px;
+    padding:0 16px; color:var(--ux-ink);
+}
+.future-storefront .gokul-editorial-home .storefront-fulfilment {padding:0;margin:0;}
+.future-storefront .storefront-fulfilment-tabs {
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;
+    border:1px solid #e4d9dd;border-radius:12px;background:#f9edf0;
+}
+.future-storefront .storefront-fulfilment-tabs > * {
+    display:grid;place-items:center;min-height:44px;border-radius:8px;
+    font-size:14px;font-weight:700;color:var(--ux-primary);text-align:center;
+}
+.future-storefront .storefront-fulfilment-tabs > [aria-current=true] {
+    background:var(--ux-primary);color:#fff;
+}
+.future-storefront .storefront-fulfilment-address {
+    display:flex;align-items:center;gap:12px;padding:10px 12px;min-height:60px;
+    border:1px solid #e4d9dd;border-radius:12px;background:#fff;color:var(--ux-primary);
+}
+.future-storefront .storefront-fulfilment-address svg {width:22px;height:22px;flex:none;}
+.future-storefront .storefront-fulfilment-address > span:nth-child(2) {display:grid;gap:3px;flex:1;min-width:0;overflow-wrap:anywhere;}
+.future-storefront .storefront-fulfilment-address small,.future-storefront .storefront-fulfilment > p {font-size:13px;color:var(--ux-muted);}
+.future-storefront .storefront-fulfilment-time {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;font-size:13px;}
+.future-storefront .storefront-fulfilment-time a {display:inline-flex;align-items:center;min-height:44px;color:var(--ux-primary);font-weight:700;text-decoration:underline;}
+.future-storefront .storefront-fulfilment :is(a,button):focus-visible {outline:2px solid var(--ux-primary);outline-offset:2px;}

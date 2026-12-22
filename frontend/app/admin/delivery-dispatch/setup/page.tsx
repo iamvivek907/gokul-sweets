@@ -31,11 +31,11 @@ export default function DeliverySetupPage() {
             </select>
         </label>
         {error && <p role="alert">{error} <button type="button" onClick={retry}>Retry</button></p>}
-        {branch && <div className="flex flex-wrap gap-3" aria-label="Setup sections">
+        {branch && <div className="grid grid-cols-2 gap-2" aria-label="Setup sections">
             <button type="button" aria-pressed={section === "riders"} onClick={() => setSection("riders")}
-                className="min-h-11 rounded-lg border px-4 aria-pressed:bg-[#7a1625] aria-pressed:text-white">Rider onboarding</button>
+                className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Riders</button>
             {canManage && <button type="button" aria-pressed={section === "zones"} onClick={() => setSection("zones")}
-                className="min-h-11 rounded-lg border px-4 aria-pressed:bg-[#7a1625] aria-pressed:text-white">Zones and windows</button>}
+                className="min-h-11 min-w-0 rounded-lg border px-2 text-sm font-semibold aria-pressed:bg-[#7a1625] aria-pressed:text-white">Coverage & schedule</button>}
         </div>}
         {branch && (section === "riders" || !canManage
             ? <RiderDeviceRoster key={`riders:${profile.staffId}:${branch}`} path={`/api/admin/branches/${branch}/delivery-dispatch`}

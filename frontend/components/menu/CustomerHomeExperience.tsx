@@ -14,6 +14,7 @@ import {useRouter} from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import StorefrontFulfilment from "./StorefrontFulfilment";
 import FloatingCartButton from "@/components/menu/FloatingCartButton";
 import CampaignMedia from "@/components/menu/CampaignMedia";
 import {useStorefrontConfiguration, type StorefrontFeatures} from "@/hooks/useStorefrontFeatures";
@@ -188,13 +189,14 @@ function Storefront({features}: {features: StorefrontFeatures}) {
     return <AppShell editorial showSocialPopup={false}>
         <div className={`gokul-editorial-home ${styles.home} ${features.futuristicStorefrontV2 || features.checkoutExperienceV2 ? styles.future : ""} ${directOrdering ? styles.orderingHome : ""} ${compactHome ? styles.shopHome : ""}`}>
         <div className={compactHome ? styles.orderingTop : undefined}>
-        {locationFirst && <Link href="/delivery/check?location=1&from=home" className={styles.deliveryEntry}>
+        {locationFirst && compactHome && <StorefrontFulfilment home/>}
+        {locationFirst && !compactHome && <Link href="/delivery/check?location=1&from=home" className={styles.deliveryEntry}>
             {compactHome && <span className={styles.deliveryIcon} aria-hidden="true"><CustomerIcon kind="pin"/></span>}
             <span className={styles.deliveryCopy}><strong>{deliveryLocation ? <><T text="Deliver to"/> {deliveryLocation.locality}</> : <T text="Where should we deliver?"/>}</strong>
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text="Ordering from"/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
+        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text={deliveryLocation ? "Ordering from" : "Collect from"}/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
             : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
@@ -206,7 +208,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
             {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">
                 <T text="Explore delivery by area"/><LinkFeedback/>
             </Link>}
-            <Link href={cart.isEmpty ? "/menu" : "/checkout/pickup"} className="inline-flex min-h-11 items-center underline">
+            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : "/checkout/pickup"} className="inline-flex min-h-11 items-center underline">
                 <T text="Order for later"/><LinkFeedback/>
             </Link>
         </div>}
@@ -270,7 +272,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         </section>}
         {!compactHome && <section className={styles.later}>
             <div><p className={styles.eyebrow}>Good things are worth planning</p><h2>Your next sweet occasion,<br /><em>sorted.</em></h2><p><T text="Choose your favourites. We'll show pickup dates that fit your whole cart." /></p></div>
-            <Link href={cart.isEmpty ? "/menu" : "/checkout/pickup"} className={styles.primary}><T text="Order for later" /><LinkFeedback /></Link>
+            <Link href={cart.isEmpty ? "/menu" : locationFirst && deliveryLocation ? "/delivery/check?schedule=1" : "/checkout/pickup"} className={styles.primary}><T text="Order for later" /><LinkFeedback /></Link>
         </section>}
         {special && <section className="mb-8 grid items-center gap-5 rounded-3xl border border-[#eadfd6] bg-white p-5 md:grid-cols-2">
             <CampaignMedia key={`${special.id}:${special.updatedAt}`} campaign={special} accessible={features.accessibleOrderingV2} onUnavailable={() => mediaFailure(special)} />

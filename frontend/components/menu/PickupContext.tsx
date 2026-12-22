@@ -25,8 +25,9 @@ import {getMenuPickupModeSnapshot} from "@/lib/menuPickupMode";
 import type {CartSwitchPreview} from "@/services/cartSwitchPreview";
 import type {MenuProduct} from "@/types/menu";
 
-export function useDateAvailability(products?: MenuProduct[]) {
+export function useDateAvailability(products?: MenuProduct[], enabled = true) {
     const features = useStorefrontFeatures();
+    const smartAvailability = enabled && !!features?.smartAvailability;
     const clock=usePickupClock();
     const today=clock ? [features?.today ?? "",indiaToday(new Date(clock))].sort().at(-1)! : features?.today ?? "";
     const {branch} = useSelectedBranch();
@@ -57,15 +58,15 @@ export function useDateAvailability(products?: MenuProduct[]) {
         ? intent.selection?.slot.id : undefined;
     // Service-rule edits change the live menu revision even when all SKUs remain browsable.
     const menuRevision = products?.[0]?.availabilityRevision ?? null;
-    const key = JSON.stringify([branch?.id, requestDate, itemsJson, revision, features?.smartAvailability,menuPreview,menuRevision,previewSlotId]);
+    const key = JSON.stringify([branch?.id, requestDate, itemsJson, revision, smartAvailability,menuPreview,menuRevision,previewSlotId]);
     // Retain the last preview while quantities refresh, but never across branch,
     // date, slot, or catalogue changes. Checkout still checks the exact cart.
-    const scope = useMemo(() => JSON.stringify([branch?.id,intent.date,intent.selection?.slot.id,intent.selection?.pickupType,features?.smartAvailability,menuPreview,candidates,menuRevision]),
-        [branch?.id, intent.date, intent.selection?.slot.id, intent.selection?.pickupType, features?.smartAvailability, menuPreview, candidates, menuRevision]);
+    const scope = useMemo(() => JSON.stringify([branch?.id,intent.date,intent.selection?.slot.id,intent.selection?.pickupType,smartAvailability,menuPreview,candidates,menuRevision]),
+        [branch?.id, intent.date, intent.selection?.slot.id, intent.selection?.pickupType, smartAvailability, menuPreview, candidates, menuRevision]);
     const hasRequested = requested.length > 0;
-    const validDate = requestDate && features?.smartAvailability && Number.isInteger(features.futureOrderingDays) && validPickupDate(requestDate,today,features.futureOrderingDays);
+    const validDate = requestDate && smartAvailability && Number.isInteger(features.futureOrderingDays) && validPickupDate(requestDate,today,features.futureOrderingDays);
     useEffect(() => {
-        if (!features?.smartAvailability || !branch || !requestDate || !validDate || !hasRequested) return;
+        if (!smartAvailability || !branch || !requestDate || !validDate || !hasRequested) return;
         const cached=menuPreview?recentMenuReads.current.get(key):undefined;
         if(cached&&performance.now() < Math.min((cached.receivedMonotonic??0)+8000,menuPreviewDeadline(cached)??Infinity)){
             let active=true;
@@ -100,22 +101,22 @@ export function useDateAvailability(products?: MenuProduct[]) {
                 }}).finally(() => release());
         }, firstInScope?0:150);
         return () => {controller.abort(); window.clearTimeout(timer); release(false);};
-    }, [features?.smartAvailability, branch, requestDate, validDate, hasRequested, itemsJson, key,scope,menuPreview,previewSlotId,refresh]);
+    }, [smartAvailability, branch, requestDate, validDate, hasRequested, itemsJson, key,scope,menuPreview,previewSlotId,refresh]);
     // Recheck slot capacity, cutoff and preparation as time passes, without changing the pickup.
     useEffect(() => {
-        if (!menuPreview || !features?.smartAvailability) return;
+        if (!menuPreview || !smartAvailability) return;
         const resume = () => {if (navigator.onLine && document.visibilityState === "visible") refresh.request();};
         const timer = window.setInterval(resume, 60000);
         window.addEventListener("online", resume); document.addEventListener("visibilitychange", resume);
         return () => {clearInterval(timer); window.removeEventListener("online", resume); document.removeEventListener("visibilitychange", resume);};
-    }, [menuPreview, features?.smartAvailability, refresh]);
+    }, [menuPreview, smartAvailability, refresh]);
     const branchId = branch?.id;
     useEffect(() => {
-        if (!menuPreview || !features?.smartAvailability || !branchId || !requestDate || !validDate || !hasRequested) return;
+        if (!menuPreview || !smartAvailability || !branchId || !requestDate || !validDate || !hasRequested) return;
         const controller = new AbortController();
         watchMenuState(branchId, requestDate, refresh.request, controller.signal);
         return () => controller.abort();
-    }, [menuPreview, features?.smartAvailability, branchId, requestDate, validDate, hasRequested, refresh]);
+    }, [menuPreview, smartAvailability, branchId, requestDate, validDate, hasRequested, refresh]);
     // Server time boundaries are independent of stock mutations. Never reuse a preview past one.
     const refreshedBoundary = useRef<string | null>(null);
     const snapshot = result?.data && (result.key === key || menuPreview && result.scope === scope)
@@ -161,9 +162,9 @@ export function useDateAvailability(products?: MenuProduct[]) {
     const selectedStillFits = !!data && !!intent.selection && branchPickupOptions(data)
         .some(value=>value.date===intent.selection?.date && value.slot.id===intent.selection.slot.id && value.pickupType==="NORMAL");
     const pendingCheckout = !!clock && (!!localStorage.getItem("gokul-pending-order") || !!localStorage.getItem("gokul-pending-payment") || !!sessionStorage.getItem("gokul-mobile-order-attempt"));
-    const needsAutomatic = !!features?.smartAvailability && (candidates.length > 0 || cart.isEmpty) && !pendingCheckout && !!clock && menuPreview && (intent.automatic || intent.expired) && (cart.isEmpty || cart.branchId===branch?.id&&(!intent.selection||intent.expired)) && !choosing && (!intent.selection || !validDate || (!!data && !selectedStillFits));
+    const needsAutomatic = !!smartAvailability && (candidates.length > 0 || cart.isEmpty) && !pendingCheckout && !!clock && menuPreview && (intent.automatic || intent.expired) && (cart.isEmpty || cart.branchId===branch?.id&&(!intent.selection||intent.expired)) && !choosing && (!intent.selection || !validDate || (!!data && !selectedStillFits));
     useEffect(() => {
-        if (!needsAutomatic || !branch || !features?.smartAvailability || !today || !Number.isInteger(features.futureOrderingDays)) return;
+        if (!needsAutomatic || !branch || !smartAvailability || !today || !Number.isInteger(features.futureOrderingDays)) return;
         const pending = () => !!localStorage.getItem("gokul-pending-order") || !!localStorage.getItem("gokul-pending-payment") || !!sessionStorage.getItem("gokul-mobile-order-attempt");
         if (pending()) return;
         const actualCart=cart.branchId===branch.id?availabilityItems(cart.items):[];
@@ -189,10 +190,10 @@ export function useDateAvailability(products?: MenuProduct[]) {
                 }).catch(()=>{if (!controller.signal.aborted) setAutomaticResult({key:autoKey,error:"We couldn’t find the soonest pickup. Try again or choose a time."});}).finally(() => release());
         },0);
         return ()=>{controller.abort();clearTimeout(timer);release(false);};
-    },[needsAutomatic,autoKey,branch,features?.smartAvailability,features?.futureOrderingDays,today,itemsJson,candidates.length,cart.branchId,cart.items,menuRevision,refresh]);
+    },[needsAutomatic,autoKey,branch,smartAvailability,features?.futureOrderingDays,today,itemsJson,candidates.length,cart.branchId,cart.items,menuRevision,refresh]);
     const automaticState = automaticResult?.key===autoKey ? automaticResult : null;
     const noPickupMessage = automaticState?.empty ? "No verified normal pickup is available in the booking window. Choose a date to explore other times." : null;
-    const pickupRequired = menuPreview && !!features?.smartAvailability && (!intent.selection || !validDate);
+    const pickupRequired = menuPreview && !!smartAvailability && (!intent.selection || !validDate);
     return {features, today, branch, intent, data, items, deadline, stockRevision:JSON.stringify([revision,menuRevision]), selectionUnavailable: selectionUnavailable || !!intent.selection && !validDate, error: result?.key === key ? result.error : null,
         noPickupMessage, pickupRequired, choosing, setChoosing, findingSoonest: needsAutomatic && !automaticState?.empty && !automaticState?.error, automaticError: automaticState?.error, hasItems: requested.length > 0, retry: refresh.request};
 }

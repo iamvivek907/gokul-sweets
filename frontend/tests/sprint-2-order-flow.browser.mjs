@@ -46,6 +46,7 @@ try {
         });
     }, {branch, product});
     let signedIn = true;
+    let modernDelivery = false;
     let customerSignedIn = true;
     let customerPhone = "+919876543210";
     let allWindowsHeld = false;
@@ -114,7 +115,7 @@ try {
         if (request.method() === "OPTIONS") return route.fulfill({status: 204, headers});
         let json = [];
         if (path === "/api/storefront/features") json = {
-            today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
+            today, futureOrderingDays: 30, futuristicStorefrontV2: modernDelivery, deliveryLocalityCheck: true, deliveryCheckout: true,
             deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
         };
         else if (path === "/api/branches") json = [branch, alternate];
@@ -990,6 +991,21 @@ try {
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
     assert.equal(newAddressPosts, addressPostsBefore + 1);
+    // Modern storefront: a previously confirmed saved pin needs no second GPS/map confirmation.
+    modernDelivery = true;
+    retainedPin = {latitude: 26.85, longitude: 80.94};
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
+    assert.equal(await confirmDeliveryLocation.count(), 0);
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    const fulfilment = page.getByRole("region", {name: "Ordering method"});
+    await fulfilment.getByText("Delivery", {exact: true}).waitFor();
+    await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await fulfilment.getByRole("button", {name: "Pickup", exact: true}).click();
+    await fulfilment.getByRole("link", {name: "Delivery", exact: true}).waitFor();
+    assert.equal(await fulfilment.getByText("Main Road", {exact: true}).count(), 0);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

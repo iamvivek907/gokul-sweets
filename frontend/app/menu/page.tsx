@@ -13,6 +13,8 @@ import AppShell
 import MenuScreen
     from "@/components/menu/MenuScreen";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
+import StorefrontFulfilment from "@/components/menu/StorefrontFulfilment";
+import {modernDeliveryEnabled, storefrontFulfilment} from "@/lib/storefrontFulfilment";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 
 
@@ -26,12 +28,15 @@ export default function MenuPage() {
     const scheduleMatchesCart = !!schedule && schedule.branchId === cart.branchId
         && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
         && schedule.fingerprint === createCartFingerprint(cart.items) && schedule.date >= (features?.today ?? "");
+    const modern = modernDeliveryEnabled(features);
+    const deliveryMode = storefrontFulfilment(features, draft) === "delivery";
     const deliveryReady = features?.deliveryLocalityCheck && features?.deliveryAddressBoundaries && features.deliveryCheckout;
 
     return (
         <AppShell showSocialPopup={!(phone===true&&features?.simplifiedCheckout&&features.checkoutExperienceV2)} editorial={features?.contextualStorefrontV2 === true}>
 
-            {deliveryReady && <nav aria-label="Delivery options" className="mx-auto flex max-w-6xl flex-wrap gap-x-4 px-4 text-sm font-semibold text-[#771e39]">
+            {modern && <StorefrontFulfilment/>}
+            {!modern && deliveryReady && <nav aria-label="Delivery options" className="mx-auto flex max-w-6xl flex-wrap gap-x-4 px-4 text-sm font-semibold text-[#771e39]">
                 <Link className="inline-flex min-h-11 items-center" href="/delivery/check?location=1">
                     {draft ? "Change delivery address" : "Set delivery address"}
                 </Link>
@@ -40,7 +45,7 @@ export default function MenuPage() {
                 </Link>}
             </nav>}
             <Suspense fallback={<BrandLoading />}>
-                <MenuScreen />
+                <MenuScreen deliveryMode={deliveryMode} />
             </Suspense>
 
         </AppShell>
