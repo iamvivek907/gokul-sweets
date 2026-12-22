@@ -41,6 +41,9 @@ try {
     let key;
     let decisions = 0;
     let retainedPin = {};
+    let newSavedAddress;
+    let heldAddressSave;
+    let newPinWrites = 0;
     let quotes = 0;
     let reservationCount = 0;
     let abandoned = 0;
@@ -95,7 +98,7 @@ try {
         let json = [];
         if (path === "/api/storefront/features") json = {
             today, futureOrderingDays: 30, deliveryLocalityCheck: true, deliveryCheckout: true,
-            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true
+            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
         };
         else if (path === "/api/branches") json = [branch, alternate];
         else if (path === "/api/branches/1") json = branch;
@@ -109,7 +112,21 @@ try {
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
                 json.addresses = customerPhone.endsWith("0001")
                     ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
-                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin}];
+                    : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin},
+                        ...(newSavedAddress ? [newSavedAddress] : [])];
+        } else if (path === "/api/customer/identity/account/addresses" && request.method() === "POST") {
+            const input = request.postDataJSON();
+            await heldAddressSave;
+            newSavedAddress = {id: 12, ...input};
+            json = newSavedAddress;
+        } else if (path.endsWith("/account/addresses/12/pin")) {
+            assert.equal(request.method(), "PUT");
+            const {latitude, longitude, ...details} = request.postDataJSON();
+            assert.deepEqual(details, {addressLine: newSavedAddress.addressLine, locality: newSavedAddress.locality, postalCode: newSavedAddress.postalCode});
+            assert.deepEqual({latitude, longitude}, {latitude: 26.85, longitude: 80.94});
+            newSavedAddress = {...newSavedAddress, latitude, longitude};
+            newPinWrites++;
+            return route.fulfill({status: 204, headers});
         } else if (path.endsWith("/account/addresses/10/pin")) {
             assert.equal(request.method(), "PUT");
             assert.deepEqual(request.postDataJSON(), {
@@ -647,6 +664,46 @@ try {
     assert.equal(await page.locator('input[name="delivery-window"]').isChecked(), true);
     await page.getByRole("link", {name: "Change location"}).click();
     await page.getByLabel("Delivery location map").waitFor();
+    // Scheduling must also work after a reload discards the prior in-memory delivery selection.
+    await page.goto(`${base}/delivery/check?schedule=1`);
+    await savedAddress.selectOption("10");
+    await page.getByLabel("Delivery date (IST)").fill(today);
+    await page.getByRole("button", {name: "Check area", exact: true}).click();
+    await page.getByRole("button", {name: "18:00–19:00 IST"}).click();
+    await page.waitForURL("**/menu");
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText("Your selected delivery time is still available.").waitFor();
+
+    // Block address edits until the save finishes, then persist the later pin with the same address.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: "Enter address manually"}).click();
+    const street = page.getByLabel("House, street or landmark");
+    const addressLabel = page.getByLabel("Save for next time (optional)");
+    await street.fill("House 12 Main Road");
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+    await page.getByLabel("Six-digit PIN code").fill("226001");
+    await addressLabel.fill("New home");
+    let releaseAddressSave;
+    heldAddressSave = new Promise(resolve => { releaseAddressSave = resolve; });
+    await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === "/api/customer/identity/account/addresses"
+            && request.method() === "POST"),
+        page.getByRole("button", {name: "Save address", exact: true}).click()
+    ]);
+    assert.equal(await street.isDisabled(), true);
+    assert.equal(await addressLabel.isDisabled(), true);
+    assert.equal(await savedAddress.isDisabled(), true);
+    releaseAddressSave();
+    await page.getByText("Address saved. Choose its spot on the map to use it for delivery.").waitFor();
+    await chooseLocation();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.waitForURL("**/menu");
+    assert.equal(newPinWrites, 1);
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("12");
+    await locationSelected.waitFor();
+    assert.equal(await page.getByRole("button", {name: "Save pin to this address"}).count(), 0);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation and cross-tab logout passed");
 } finally {
