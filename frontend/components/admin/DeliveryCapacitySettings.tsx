@@ -7,7 +7,7 @@ import {usePickupClock} from "@/hooks/usePickupClock";
 import {useEffect, useState, type FormEvent} from "react";
 import {listDeliveryWindows, saveDeliveryWindow, type DeliveryWindow} from "@/services/adminDeliveryCapacityApi";
 
-export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {branchId: number; zoneId: number; authorization: string}) {
+export function DeliveryCapacitySettings({branchId, zoneId, authorization, onUnsavedChange}: {branchId: number; zoneId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void}) {
     const [refresh, setRefresh] = useState(0);
     const [loaded, setLoaded] = useState(false);
     const now = usePickupClock(loaded);
@@ -20,6 +20,12 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    const [recurringDirty, setRecurringDirty] = useState(false);
+    const [manualDirty, setManualDirty] = useState(false);
+    useEffect(() => {
+        onUnsavedChange?.(recurringDirty || manualDirty || busy);
+        return () => onUnsavedChange?.(false);
+    }, [recurringDirty, manualDirty, busy, onUnsavedChange]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -31,19 +37,21 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (busy || recurringDirty || starts >= ends) return;
         setBusy(true); setError(""); setNotice("");
         try {
             const updated = await saveDeliveryWindow(branchId, zoneId, authorization,
                 {serviceDate: date, startsAt: starts, endsAt: ends, riderCapacity: capacity, paused});
             setWindows(current => [...current.filter(window => window.id !== updated.id), updated]
                 .sort((a, b) => `${a.serviceDate}${a.startsAt}`.localeCompare(`${b.serviceDate}${b.startsAt}`)));
+            setManualDirty(false);
             setNotice("Delivery window saved. Manage individual rider availability in Riders.");
         } catch (failure) {setError(failure instanceof Error ? failure.message : "Could not save window.");}
         finally {setBusy(false);}
     }
 
     return <div className="mt-6 space-y-3">
-        <RecurringDeliverySchedule branchId={branchId} zoneId={zoneId} authorization={authorization} onGenerated={()=>setRefresh(value=>value+1)}/>
+        <RecurringDeliverySchedule branchId={branchId} zoneId={zoneId} authorization={authorization} onGenerated={()=>setRefresh(value=>value+1)} onUnsavedChange={setRecurringDirty} disabled={busy || manualDirty}/>
         {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
         {loaded && now > 0 && !error && !windows.some(window => !window.paused && window.reservedCount < window.riderCapacity
             && Date.parse(window.serviceDate + "T" + window.endsAt + "+05:30") > now) &&
@@ -53,12 +61,13 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
         <h3 className="font-bold">Delivery windows (IST)</h3>
         <p className="mt-1 text-sm text-[#756763]">Choose a date, time and rider capacity. Open the window when dispatch can use it.</p>
         {notice && <p role="status" className="mt-2 text-[#17645b]">{notice}</p>}
-        <div className="mt-3 flex flex-wrap gap-2">{windows.map(window => <button type="button" key={window.id}
-            className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => {setDate(window.serviceDate);
-                setStarts(window.startsAt); setEnds(window.endsAt); setCapacity(window.riderCapacity); setPaused(window.paused);}}>
-            {window.serviceDate} · {window.startsAt.slice(0, 5)}–{window.endsAt.slice(0, 5)} · {window.paused ? "Paused" : `${window.reservedCount}/${window.riderCapacity} reserved`}
+        <div className="mt-3 flex flex-wrap gap-2">{windows.map(entry => <button type="button" key={entry.id}
+            className="min-h-11 rounded-lg border px-3 text-sm" disabled={busy || recurringDirty} onClick={() => {if (manualDirty && !window.confirm("Discard unsaved individual window changes?")) return;setManualDirty(false);setDate(entry.serviceDate);
+                setStarts(entry.startsAt.slice(0, 5)); setEnds(entry.endsAt.slice(0, 5)); setCapacity(entry.riderCapacity); setPaused(entry.paused);}}>
+            {entry.serviceDate} · {entry.startsAt.slice(0, 5)}–{entry.endsAt.slice(0, 5)} · {entry.paused ? "Paused" : `${entry.reservedCount}/${entry.riderCapacity} reserved`}
         </button>)}</div>
-        <form onSubmit={save} className="mt-4 grid gap-3 sm:grid-cols-2">
+        <form onSubmit={save} onChange={()=>setManualDirty(true)} className="mt-4 grid gap-3 sm:grid-cols-2">
+            <fieldset disabled={busy || recurringDirty} className="contents">
             <label className="text-sm"><T text="Service date" /><input className="mt-1 min-h-11 w-full rounded-lg border p-2" type="date" required value={date}
                 onChange={event => setDate(event.target.value)} /></label>
             <label className="text-sm">Rider capacity<input className="mt-1 min-h-11 w-full rounded-lg border p-2" type="number" min={1} max={1000} required value={capacity}
@@ -69,8 +78,11 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
                 onChange={event => setEnds(event.target.value)} /></label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={paused}
                 onChange={event => setPaused(event.target.checked)} />Paused</label>
-            <button type="submit" disabled={busy} className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">
+            {starts >= ends && <p role="status" className="text-sm text-red-800 sm:col-span-2">End time must be after start time.</p>}
+            {manualDirty && <button type="button" onClick={()=>{setManualDirty(false);setDate("");setStarts("10:00");setEnds("11:00");setCapacity(1);setPaused(true);}} className="min-h-11 rounded-lg border px-4 font-semibold">Discard changes</button>}
+            <button type="submit" disabled={busy || recurringDirty || starts >= ends} className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">
                 {busy ? "Saving..." : "Save delivery window"}</button>
+            </fieldset>
         </form>
     </details></div>;
 }

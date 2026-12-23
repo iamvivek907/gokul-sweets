@@ -17,7 +17,7 @@ export default function DeliverySetupPage() {
     const [unsaved, setUnsaved] = useState(false);
     const [roadUnsaved, setRoadUnsaved] = useState(false);
     const dirty = unsaved || roadUnsaved;
-    const canLeave = () => !dirty || window.confirm("Leave delivery setup? Unsaved coverage or zone changes may be lost.");
+    const canLeave = () => !dirty || window.confirm("Leave delivery setup? Unsaved coverage, zone or schedule changes may be lost.");
     useEffect(() => {
         if (!dirty) return;
         const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -30,7 +30,7 @@ export default function DeliverySetupPage() {
             if (!link || link.target && link.target !== "_self" || link.hasAttribute("download")) return;
             const destination = new URL(link.href);
             if (destination.origin !== window.location.origin || destination.pathname === window.location.pathname) return;
-            if (!window.confirm("Leave delivery setup? Unsaved coverage or zone changes may be lost.")) {
+            if (!window.confirm("Leave delivery setup? Unsaved coverage, zone or schedule changes may be lost.")) {
                 event.preventDefault();
                 event.stopPropagation();
             }
