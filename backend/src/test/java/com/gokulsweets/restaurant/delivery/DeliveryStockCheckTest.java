@@ -153,6 +153,8 @@ class DeliveryStockCheckTest {
         var validation = mock(OrderValidationService.class);
         var policies = mock(BranchInventoryPolicyRepository.class);
         var allocations = mock(InventoryDailyAllocationRepository.class);
+        // 23:55 IST on the previous day: exercise a genuinely future service date.
+        var futureClock = Clock.offset(IST, java.time.Duration.ofMinutes(-10));
         var check =
                 new DeliveryStockCheck(
                         inventory,
@@ -160,8 +162,9 @@ class DeliveryStockCheckTest {
                         policies,
                         allocations,
                         new InventoryAvailabilityService(),
-                        IST);
+                        futureClock);
         var date = LocalDate.of(2026, 9, 28);
+        assertThat(date).isAfter(LocalDate.now(futureClock));
         var requested = List.of(new CreateOrderItemRequest(5L, 1, null));
         var product = new Product();
         product.setId(5L);
