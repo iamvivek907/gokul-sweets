@@ -21,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 
@@ -163,11 +164,16 @@ public class PaymentStatusService {
                 prepareLateSuccessRefund(existingPayment, providerPaymentId);
                 return;
             }
+            // Use the same locked confirmation instant for deadline validation and scheduling.
+            LocalDateTime confirmedAt = LocalDateTime.now(BUSINESS_ZONE);
+            LocalDateTime promiseAt = confirmedAt;
+            if (existingPayment.getOrder() != null
+                    && existingPayment.getOrder().getDeliveryPromiseEnd() != null
+                    && promiseAt.getNano() != 0) promiseAt = promiseAt.withNano(0).plusSeconds(1);
             // A callback or browser refresh can beat the one-minute expiry scheduler.
             // Release the hold once, then route this verified late success to refund.
             if (existingPayment.getPaymentStatus() == PaymentStatus.PENDING
-                    && reconciliationPolicy.isLate(
-                            existingPayment, LocalDateTime.now(BUSINESS_ZONE))) {
+                    && reconciliationPolicy.isLate(existingPayment, promiseAt)) {
                 markExpired(paymentId);
                 prepareLateSuccessRefund(getPayment(paymentId), providerPaymentId);
                 return;
@@ -227,7 +233,7 @@ public class PaymentStatusService {
              */
             Payment payment = getPayment(paymentId);
             payment.setProviderPaymentId(providerPaymentId);
-            payment.setPaidAt(LocalDateTime.now(BUSINESS_ZONE));
+            payment.setPaidAt(confirmedAt);
             Order order = payment.getOrder();
             /*
              * Under the normal invariant the order must still be
@@ -259,6 +265,8 @@ public class PaymentStatusService {
                         order.getOrderStatus());
                 return;
             }
+            if (order.getOrderStatus() == OrderStatus.PENDING_PAYMENT)
+                refreshDeliveryTiming(order, promiseAt);
             order.setOrderStatus(OrderStatus.CONFIRMED);
             paymentRepository.save(payment);
             orderRepository.save(order);
@@ -771,6 +779,42 @@ public class PaymentStatusService {
                     __gokulMethodStartedNanos,
                     PaymentStatusService.class,
                     "cancelFailedOrder(Long)");
+        }
+    }
+
+    /**
+     * Moves an unpaid preparation target forward after a slow checkout without extending the
+     * accepted arrival deadline. Legacy orders and already-feasible targets are unchanged.
+     */
+    static void refreshDeliveryTiming(Order order, LocalDateTime confirmationTime) {
+        long started =
+                MethodTiming.start(
+                        PaymentStatusService.class, "refreshDeliveryTiming(Order,LocalDateTime)");
+        try {
+            if (order.getDeliveryPromiseEnd() == null) return;
+            var preparation =
+                    Duration.between(
+                            order.getDeliveryPrepareAt(), order.getDeliveryPlannedReadyAt());
+            var deadline = order.getDeliveryReadyDeadline();
+            var arrivalEnd = deadline.toLocalDate().atTime(order.getDeliveryPromiseEnd());
+            var transit = Duration.between(deadline, arrivalEnd);
+            var earliestReady = confirmationTime.plus(preparation);
+            var earliestArrival = earliestReady.plus(transit);
+            if (!earliestArrival.isBefore(arrivalEnd))
+                throw new IllegalStateException(
+                        "The delivery promise expired before payment confirmation.");
+            var oldArrival = deadline.toLocalDate().atTime(order.getDeliveryPromiseStart());
+            if (earliestArrival.isAfter(oldArrival))
+                order.setDeliveryPromiseStart(earliestArrival.toLocalTime());
+            if (earliestReady.isAfter(order.getDeliveryPlannedReadyAt())) {
+                order.setDeliveryPrepareAt(confirmationTime);
+                order.setDeliveryPlannedReadyAt(earliestReady);
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    PaymentStatusService.class,
+                    "refreshDeliveryTiming(Order,LocalDateTime)");
         }
     }
 

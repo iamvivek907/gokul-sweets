@@ -220,9 +220,13 @@ public class AdminOrderQueryService {
                     Comparator.comparing(
                                     (Order order) ->
                                             order.getFulfillmentType() == FulfillmentType.DELIVERY
-                                                    ? LocalDateTime.of(
-                                                            windows.get(order.getId()).date(),
-                                                            windows.get(order.getId()).start())
+                                                    ? (order.getDeliveryPlannedReadyAt() != null
+                                                            ? order.getDeliveryPlannedReadyAt()
+                                                            : LocalDateTime.of(
+                                                                    windows.get(order.getId())
+                                                                            .date(),
+                                                                    windows.get(order.getId())
+                                                                            .start()))
                                                     : LocalDateTime.of(
                                                             order.getPickupSlot().getSlotDate(),
                                                             order.getPickupSlot().getStartTime()))

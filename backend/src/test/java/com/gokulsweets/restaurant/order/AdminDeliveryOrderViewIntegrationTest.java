@@ -26,8 +26,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
@@ -38,6 +38,10 @@ import java.util.UUID;
 class AdminDeliveryOrderViewIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ApplicationClock clock;
+    @Autowired OrderRepository persistedOrders;
+    @Autowired DeliveryPreparationQueue persistedQueue;
+    @Autowired PreparationEligibilityService eligibility;
+    @Autowired jakarta.persistence.EntityManager entityManager;
 
     @Test
     void orderPageReadsOnlyLatestIdStatusAndNeverAnotherOrdersPayment() {
@@ -142,36 +146,55 @@ VALUES (?, 'hazratganj', '226001', '10:00', '20:00') RETURNING id
         Long windowId =
                 jdbc.queryForObject(
                         """
-INSERT INTO delivery_capacity_windows(zone_id, service_date, starts_at, ends_at, rider_capacity)
-VALUES (?, ?, ?, ?, 1) RETURNING id
+INSERT INTO delivery_capacity_windows(zone_id, service_date, starts_at, ends_at, rider_capacity,reserved_count)
+VALUES (?, ?, ?, ?, 2,2) RETURNING id
 """,
                         Long.class,
                         zoneId,
                         LocalDate.of(2026, 10, 1),
                         LocalTime.of(11, 0),
                         LocalTime.of(12, 0));
-        var branch = new Branch();
-        branch.setId(branchId);
-        branch.setName("Branch " + key);
-        var order = new Order();
-        order.setId(99L);
-        order.setOrderNumber("ADV-" + key);
-        order.setBranch(branch);
-        order.setCustomerName("Customer");
-        order.setCustomerPhone("9999999999");
-        order.setFulfillmentType(FulfillmentType.DELIVERY);
-        order.setDeliveryWindowId(windowId);
-        order.setDeliveryAddressLine("12 Main Road");
-        order.setDeliveryLocality("Hazratganj");
-        order.setDeliveryPostalCode("226001");
-        order.setOrderStatus(OrderStatus.PENDING_PAYMENT);
-        order.setTotalAmount(BigDecimal.TEN);
-        var repo = mock(OrderRepository.class);
-        when(repo.findDetailedByOrderNumber(order.getOrderNumber())).thenReturn(Optional.of(order));
-        when(repo.findByBranchId(eq(branchId), any())).thenReturn(new PageImpl<>(List.of(order)));
+        String legacy = "ADV-" + key;
+        String planned = "ADV-P-" + key;
+        jdbc.update(
+                """
+INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+VALUES (?, ?, repeat('0',64), CURRENT_TIMESTAMP+interval '15 minutes'),
+       (?, ?, repeat('0',64), CURRENT_TIMESTAMP+interval '15 minutes')
+""",
+                legacy,
+                windowId,
+                planned,
+                windowId);
+        jdbc.update(
+                """
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
+                   reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
+                   delivery_address_line,delivery_locality,delivery_postal_code)
+VALUES (?,?,'Customer','9999999999',10,'PENDING_PAYMENT',CURRENT_TIMESTAMP+interval '10 minutes',
+        'DELIVERY',?,?,'12 Main Road','Hazratganj','226001'),
+       (?,?,'Customer','9999999999',10,'PENDING_PAYMENT',CURRENT_TIMESTAMP+interval '10 minutes',
+        'DELIVERY',?,?,'12 Main Road','Hazratganj','226001')
+""",
+                legacy,
+                branchId,
+                windowId,
+                legacy,
+                planned,
+                branchId,
+                windowId,
+                planned);
+        jdbc.update(
+                """
+UPDATE orders SET delivery_promise_start='11:35',delivery_promise_end='11:55',
+    delivery_prepare_at='2026-10-01 10:35',delivery_planned_ready_at='2026-10-01 10:50',
+    delivery_ready_deadline='2026-10-01 11:45'
+WHERE order_number=?
+""",
+                planned);
         var service =
                 new AdminOrderQueryService(
-                        repo,
+                        persistedOrders,
                         mock(PaymentRepository.class),
                         mock(StaffAuthorizationService.class),
                         mock(PreparationEligibilityService.class),
@@ -180,13 +203,58 @@ VALUES (?, ?, ?, ?, 1) RETURNING id
                         jdbc,
                         mock(DeliveryPreparationQueue.class));
 
-        var detail = service.getOrder(order.getOrderNumber());
+        var detail = service.getOrder(legacy);
         assertThat(detail.pickupDate()).isNull();
         assertThat(detail.deliveryDate()).isEqualTo(LocalDate.of(2026, 10, 1));
         assertThat(detail.deliveryAddressLine()).isEqualTo("12 Main Road");
-        var summary = service.getOrders(branchId, null, 0, 10).orders().getFirst();
-        assertThat(summary.fulfillmentType()).isEqualTo(FulfillmentType.DELIVERY);
-        assertThat(summary.deliveryStartTime()).isEqualTo(LocalTime.of(11, 0));
+        assertThat(detail.deliveryStartTime()).isEqualTo(LocalTime.of(11, 0));
+        assertThat(detail.deliveryEndTime()).isEqualTo(LocalTime.of(12, 0));
+        var plannedDetail = service.getOrder(planned);
+        assertThat(plannedDetail.pickupDate()).isNull();
+        assertThat(plannedDetail.deliveryStartTime()).isEqualTo(LocalTime.of(11, 35));
+        assertThat(plannedDetail.deliveryEndTime()).isEqualTo(LocalTime.of(11, 55));
+        var summaries = service.getOrders(branchId, null, 0, 10).orders();
+        assertThat(summaries).hasSize(2);
+        assertThat(summaries)
+                .allSatisfy(
+                        summary ->
+                                assertThat(summary.fulfillmentType())
+                                        .isEqualTo(FulfillmentType.DELIVERY));
+        assertThat(summaries)
+                .filteredOn(summary -> summary.orderNumber().equals(legacy))
+                .singleElement()
+                .satisfies(
+                        summary -> {
+                            assertThat(summary.deliveryStartTime()).isEqualTo(LocalTime.of(11, 0));
+                            assertThat(summary.deliveryEndTime()).isEqualTo(LocalTime.of(12, 0));
+                        });
+        assertThat(summaries)
+                .filteredOn(summary -> summary.orderNumber().equals(planned))
+                .singleElement()
+                .satisfies(
+                        summary -> {
+                            assertThat(summary.deliveryStartTime()).isEqualTo(LocalTime.of(11, 35));
+                            assertThat(summary.deliveryEndTime()).isEqualTo(LocalTime.of(11, 55));
+                        });
+
+        // The later arrival needs to leave earlier; kitchen urgency follows ready time.
+        jdbc.update("UPDATE orders SET order_status='CONFIRMED' WHERE branch_id=?", branchId);
+        entityManager.clear();
+        var queueClock = mock(ApplicationClock.class);
+        when(queueClock.now()).thenReturn(LocalDateTime.of(2026, 10, 1, 11, 5));
+        var queueService =
+                new AdminOrderQueryService(
+                        persistedOrders,
+                        mock(PaymentRepository.class),
+                        mock(StaffAuthorizationService.class),
+                        eligibility,
+                        new PreparationWindowProperties(),
+                        queueClock,
+                        jdbc,
+                        persistedQueue);
+        var queue = queueService.getPreparationQueue(branchId, 1);
+        assertThat(queue.orders()).extracting(item -> item.orderNumber()).containsExactly(planned);
+        assertThat(queue.hasMore()).isTrue();
     }
 
     @Test
