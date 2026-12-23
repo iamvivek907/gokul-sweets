@@ -19,7 +19,7 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
   // entire scrolling page or calling showModal/close on repeated mobile taps.
   if(inlineModal&&surface){
    const overlay=surface.parentElement;
-   const savedRoot=root.style.overflow,savedBody=body.style.overflow;
+   const savedRoot=root.style.overflow,savedBody=body.style.overflow,savedAnchor=root.style.overflowAnchor;
    const changed=new Set<HTMLElement>();
    const isolate=()=>{
     for(let node:HTMLElement|null=overlay;node&&node!==body;node=node.parentElement){
@@ -33,16 +33,22 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
    for(let node:HTMLElement|null=overlay;node&&node!==body;node=node.parentElement){
     if(node.parentElement)observer.observe(node.parentElement,{childList:true});
    }
-   root.style.overflow="hidden";body.style.overflow="hidden";
+   root.style.overflow="hidden";body.style.overflow="hidden";root.style.overflowAnchor="none";
    surface.querySelector<HTMLElement>(initialFocusSelector??"[data-sheet-close]")?.focus({preventScroll:true});
    return()=>{
     observer.disconnect();
     changed.forEach(node=>{node.inert=false;});
-    root.style.overflow=savedRoot;body.style.overflow=savedBody;
+    root.style.overflow=savedRoot;body.style.overflow=savedBody;root.style.overflowAnchor=savedAnchor;
     if(restoreFocusOnClose?.current!==false&&previous?.isConnected)previous.focus({preventScroll:true});
     // WebKit can scroll the document while focusing an element in a fixed overlay.
     // Restore the entry coordinates after releasing overflow and returning focus.
     if(window.scrollX!==x||window.scrollY!==y)window.scrollTo({left:x,top:y,behavior:"instant"});
+    // WebKit may apply another focus scroll after React's layout cleanup.
+    // Correct once after the overlay is removed, but never move a newly focused control.
+    requestAnimationFrame(()=>{
+     if(surface.isConnected||!previous?.isConnected||previous.inert||document.activeElement!==previous)return;
+     if(window.scrollX!==x||window.scrollY!==y)window.scrollTo({left:x,top:y,behavior:"instant"});
+    });
    };
   }
   const saved={position:body.style.position,top:body.style.top,left:body.style.left,width:body.style.width,overflow:body.style.overflow,rootOverflow:root.style.overflow};
@@ -100,8 +106,8 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
   if(event.key!=="Tab")return;
   const controls=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')).filter(node=>node.getClientRects().length>0);
   const first=controls[0],last=controls.at(-1);
-  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
-  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus({preventScroll:true});}
+  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus({preventScroll:true});}
  }} onCancel={event=>{event.preventDefault();if(tactile)dismiss();else closeImmediately();}} onClick={event=>{if(inlineModal)return;const box=event.currentTarget.getBoundingClientRect();if(event.target===event.currentTarget&&(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom)){if(tactile)dismiss();else closeImmediately();}}}>
   {polished&&!hideClose&&<button type="button" className={styles.floatingClose} aria-label={translate(closeLabel)} onClick={()=>dismiss(true)} data-sheet-close autoFocus={!inlineModal}><span aria-hidden="true">×</span></button>}
   {polished?<div className={styles.frame}>{content}</div>:content}

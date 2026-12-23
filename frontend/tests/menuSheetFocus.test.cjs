@@ -33,8 +33,9 @@ test('a completed restore never refocuses the same connected trigger on a later 
 });
 
 test('dish overlay never enters the native top layer, moves the menu, or schedules stale focus',()=>{
- const effects=[],frames=[],calls=[],observers=[];
+ const effects=[],frames=[],calls=[],observers=[],scrolls=[];
  let document;
+ const window={scrollY:100,scrollX:0,scrollTo:({top,left})=>{window.scrollY=top;window.scrollX=left;scrolls.push(top);}};
  class Element {
   constructor(parent=null,inert=false){this.parentElement=parent;this.inert=inert;this.children=[];this.style={};this.isConnected=true;if(parent)parent.children.push(this);}
   focus(){document.activeElement=this;calls.push(this);}
@@ -51,7 +52,7 @@ test('dish overlay never enters the native top layer, moves the menu, or schedul
   disconnect(){this.disconnected=true;}
  }
  const exports={},mocks={react:{useLayoutEffect:callback=>effects.push(callback),useId:()=> 'sheet',useRef:()=>({current:surface})},'react-dom':{createPortal:node=>node},'react/jsx-runtime':jsx,'@/hooks/useStorefrontFeatures':{useStorefrontFeatures:()=>({futuristicStorefrontV2:true})},'@/hooks/useMenuSheetDismiss':{useMenuSheetDismiss:()=>()=>{}},'@/lib/language':{T:()=>null,useTranslation:()=>text=>text},'./MenuDiscoverySheet.module.css':{default:{}}};
- vm.runInNewContext(ts.transpileModule(fs.readFileSync('components/menu/MenuDiscoverySheet.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,require:id=>mocks[id],document,HTMLElement:Element,MutationObserver:Observer,window:{scrollY:100,scrollX:0,scrollTo:()=>assert.fail('menu scroll must not move')},requestAnimationFrame:fn=>frames.push(fn)});
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('components/menu/MenuDiscoverySheet.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,require:id=>mocks[id],document,HTMLElement:Element,MutationObserver:Observer,window,requestAnimationFrame:fn=>frames.push(fn)});
  for(let i=0;i<3;i++){
   exports.default({title:'Dish',onClose:()=>{},inlineModal:true,stableMenuLayer:true,restoreFocus:trigger});
   const cleanup=effects.pop()();
@@ -66,6 +67,13 @@ test('dish overlay never enters the native top layer, moves the menu, or schedul
   assert.equal(other.inert,true,'a pre-existing inert element is not unlocked');
   assert.deepEqual(body.style,{position:'relative',top:'2px',overflow:'clip'});
   assert.equal(root.style.overflow,'auto');assert.equal(document.activeElement,trigger);
-  assert.equal(observers.at(-1).disconnected,true);assert.equal(frames.length,0);
+  assert.equal(observers.at(-1).disconnected,true);assert.equal(frames.length,1);
+  surface.isConnected=false;
+  window.scrollY=280; // WebKit's delayed focus scroll, after the overlay has unmounted.
+  if(i===1)document.activeElement=late;
+  frames.shift()();
+  assert.equal(window.scrollY,i===1?280:100,'restore only the original focus target');
+  assert.equal(scrolls.length,i===0?1:i===1?1:2);
+  window.scrollY=100;surface.isConnected=true;document.activeElement=trigger;
  }
 });

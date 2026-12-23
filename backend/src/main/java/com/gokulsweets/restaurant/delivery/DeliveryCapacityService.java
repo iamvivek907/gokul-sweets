@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +34,7 @@ import java.util.List;
 /** Coordinates delivery capacity operations. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DeliveryCapacityService {
 
     /** Time allowed to reach the payment page after reserving a PhonePe delivery window. */
@@ -503,7 +505,7 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
             // A delivery window represents arrival. Preparation may begin before it opens.
             long readyAndRideSeconds =
                     road == null ? 0 : road.preparationMins() * 60L + road.travelSeconds();
-            var windows =
+            var scheduledWindows =
                     jdbc
                             .query(
                                     """
@@ -532,12 +534,16 @@ ORDER BY w.starts_at
                                     zoneId,
                                     Date.valueOf(request.serviceDate()),
                                     businessNow,
-                                    readyAndRideSeconds)
-                            .stream()
+                                    readyAndRideSeconds);
+            var payableWindows =
+                    scheduledWindows.stream()
                             .filter(
                                     window ->
                                             !latestPaymentAt(window, road)
                                                     .isBefore(firstPayableStart))
+                            .toList();
+            var riderWindows =
+                    payableWindows.stream()
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()
@@ -551,24 +557,55 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                                                     window.id(),
                                                                     request.branchId())
                                                             > window.reservedCount())
+                            .toList();
+            var windows =
+                    riderWindows.stream()
                             .filter(
                                     window ->
                                             stockQuote
                                                     .windowAvailable()
                                                     .test(window.startsAt(), window.endsAt()))
                             .toList();
+            String notice;
+            if (!windows.isEmpty()) {
+                notice =
+                        "Delivery windows are available. Stock and rider capacity are"
+                                + " rechecked when you confirm your order.";
+            } else {
+                // Do not log pins, contact details, or basket contents. These counts identify
+                // the exact zone and filter that rejected a quote, without exposing customer data.
+                log.info(
+                        "delivery_capacity_unavailable branchId={} zoneId={} date={} "
+                                + "scheduled={} payable={} riderEligible={} stockEligible={}",
+                        request.branchId(),
+                        zoneId,
+                        request.serviceDate(),
+                        scheduledWindows.size(),
+                        payableWindows.size(),
+                        riderWindows.size(),
+                        windows.size());
+                if (scheduledWindows.isEmpty()) {
+                    notice =
+                            "No open delivery times fit this area's hours and preparation time."
+                                    + " Choose another date or pickup.";
+                } else if (payableWindows.isEmpty()) {
+                    notice =
+                            "It is too late to pay for the remaining delivery times."
+                                    + " Choose another date or pickup.";
+                } else if (riderWindows.isEmpty()) {
+                    notice =
+                            "No rider is available for the remaining delivery times."
+                                    + " Choose another date or pickup.";
+                } else {
+                    notice =
+                            "Your items cannot be prepared in the remaining delivery times."
+                                    + " Choose another date, review your cart or choose pickup.";
+                }
+            }
             return new Quote(
                     windows,
                     false,
-                    windows.isEmpty()
-                            ? future
-                                    ? "No rider window can support the approved production and"
-                                          + " delivery capacity for this cart. Choose another date"
-                                          + " or pickup."
-                                    : "No delivery windows are available for checkout. Choose a"
-                                            + " later date or pickup."
-                            : "Delivery windows are available. Stock and rider capacity are"
-                                    + " rechecked when you confirm your order.",
+                    notice,
                     List.of(),
                     spatial == null
                             ? null

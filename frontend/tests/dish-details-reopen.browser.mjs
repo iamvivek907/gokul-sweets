@@ -51,9 +51,17 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
    for(let cycle=0;cycle<36;cycle++){
     const id=[1,1,2,3,15,15][cycle%6];
     const trigger=page.getByRole('button',{name:'View details · Dish '+id,exact:true});
-    await trigger.scrollIntoViewIfNeeded();
+    await trigger.evaluate(node=>node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+    // Use a physical viewport tap rather than locator.tap(), which may perform
+    // another automatic scroll on WebKit after scrollIntoViewIfNeeded.
+    const box=await trigger.boundingBox();
+    const viewport=page.viewportSize();
+    const x=Math.min(viewport.width-1,Math.max(1,box.x+box.width/2));
+    const y=Math.min(viewport.height-1,Math.max(1,box.y+box.height/2));
+    assert.equal(await trigger.evaluate((node,{x,y})=>node.contains(document.elementFromPoint(x,y)),{x,y}),true,'touch must land on the dish card');
     const beforeY=await page.evaluate(()=>scrollY);
-    await trigger.tap();
+    await page.touchscreen.tap(x,y);
     const dialog=page.getByRole('dialog',{name:'Dish '+id,exact:true});
     await dialog.waitFor();
     assert.equal(await page.evaluate(()=>window.nativeDishOpens),0,'dish details must not re-enter the native top layer');
@@ -75,7 +83,7 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
     assert.equal(await page.locator('.page-content').evaluate(node=>!!node.closest('[inert]')),false,'background is interactive again');
     const after=await page.evaluate(()=>({marker:window.dishDocumentMarker,cart:localStorage.getItem('gokul-cart'),bodyPosition:document.body.style.position,bodyOverflow:document.body.style.overflow,rootOverflow:document.documentElement.style.overflow}));
     assert.deepEqual(after,original,'same document, cart, and scroll-lock state after closing');
-    const afterY=await page.evaluate(()=>scrollY);
+    const afterY=await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(scrollY)))));
     assert.ok(Math.abs(afterY-beforeY)<4,device+' cycle '+cycle+': closing must not jump the menu ('+beforeY+' → '+afterY+')');
     assert.equal(await method.locator('[aria-current=true]').innerText(),activeMode,'pickup/delivery selector persists');
     assert.deepEqual(errors,[]);assert.deepEqual(navigations,[]);

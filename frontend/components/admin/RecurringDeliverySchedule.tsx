@@ -61,7 +61,7 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
     return <section aria-label="Recurring delivery schedule" className="space-y-3 rounded-xl border border-stone-300 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div><h3 className="font-bold text-stone-900">Recurring delivery schedule</h3>
-                <p className="mt-1 text-sm text-stone-700">Set your usual delivery hours and riders once. New windows are generated for the next seven days, within branch hours. Changes affect new windows only; existing bookings and manual overrides remain unchanged.</p></div>
+                <p className="mt-1 text-sm text-stone-700">Set up recurring arrival windows once. New windows are generated for the next seven days, within branch and zone hours. Each assigned rider can serve one order per window. Split a full shift into shorter windows and avoid overlapping assignments in other zones.</p></div>
             {available && <button type="button" disabled={busy} onClick={() => {setForm(empty);setEditingId(null);setEditing(true);setMessage("");}}
                 className="min-h-11 rounded-lg border border-[#7a1625] px-3 font-semibold text-[#7a1625]">Add recurring window</button>}
         </div>
@@ -72,6 +72,7 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
         {templates.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stone-200 p-3">
             <div className="min-w-0"><strong>{item.startsAt.slice(0,5)}–{item.endsAt.slice(0,5)} IST</strong>
                 <p className="text-sm text-stone-700">{days.filter((_,i) => item.weekdayMask & (1 << i)).join(", ")} · {item.riderCapacity} orders per window</p>
+                <p className="text-sm text-stone-700">{item.riderIds.map(id => riders.find(r => r.id === id)?.displayName ?? "Unavailable rider").join(", ")}</p>
                 <p className={item.active ? "text-sm font-semibold text-emerald-800" : "text-sm font-semibold text-stone-700"}>{item.active ? "Generating" : "Stopped"}</p></div>
             <button type="button" disabled={busy} className="min-h-11 rounded-lg border px-4 font-semibold" onClick={() => {setEditingId(item.id);setForm({startsAt:item.startsAt.slice(0,5),endsAt:item.endsAt.slice(0,5),weekdayMask:item.weekdayMask,riderCapacity:item.riderCapacity,active:item.active,riderIds:item.riderIds});setEditing(true);setMessage("");}}>Edit</button>
         </div>)}

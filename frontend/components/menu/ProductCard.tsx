@@ -11,7 +11,7 @@ import {menuMoney,menuDescription,comparisonPrice} from "@/lib/menuPresentationD
 
 import Image from "next/image";
 import DietaryLabel from "./DietaryLabel";
-import {useState,type ReactNode} from "react";
+import {useRef,useState,type ReactNode} from "react";
 
 import type { MenuProduct } from "@/types/menu";
 import type { ProductRatingSummary } from "@/types/review";
@@ -110,7 +110,8 @@ export default function ProductCard({
     const spiceLevel = dishFacts?.spiceLevel;
     const sharedSpiceLevel = spiceLevel && memberIds.every(id => details[id]?.spiceLevel === spiceLevel)
         ? spiceLevel : null;
-    const [detailsTrigger,setDetailsTrigger]=useState<HTMLElement|null>(null);
+    const [detailsTrigger,setDetailsTrigger]=useState<{element:HTMLElement;scroll:{x:number;y:number}}|null>(null);
+    const pointerScroll=useRef<{x:number;y:number}|null>(null);
     const previous=comparisonPrice(product);
     const description=refined?menuDescription(product):product.description;
     const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
@@ -165,7 +166,11 @@ export default function ProductCard({
         >
 
 
-            {refined&&<button type="button" className={`${styles.open} menu-details-trigger menu-card-open`} aria-label={`${t("View details")} · ${product.name}`} onClick={event=>onOpenDetails?onOpenDetails():setDetailsTrigger(event.currentTarget)}><span className="sr-only">{t("View details")} · {product.name}</span></button>}
+            {refined&&<button type="button" className={`${styles.open} menu-details-trigger menu-card-open`} aria-label={`${t("View details")} · ${product.name}`} onPointerDown={event=>{pointerScroll.current=event.isPrimary&&event.button===0?{x:window.scrollX,y:window.scrollY}:null;}} onPointerCancel={()=>{pointerScroll.current=null;}} onClick={event=>{
+                const scroll=event.detail>0&&pointerScroll.current?pointerScroll.current:{x:window.scrollX,y:window.scrollY};
+                pointerScroll.current=null;
+                if(onOpenDetails)onOpenDetails();else setDetailsTrigger({element:event.currentTarget,scroll});
+            }}><span className="sr-only">{t("View details")} · {product.name}</span></button>}
             {/* ============================================================ */}
             {/* Product Image                                                 */}
 
@@ -727,7 +732,7 @@ export default function ProductCard({
             </div>
 
         </article>
-        {detailsTrigger&&<ProductDetailsSheet restoreFocus={detailsTrigger} key={product.id} product={product} onClose={()=>setDetailsTrigger(null)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setDetailsTrigger(null);onAdd(product);}:undefined}/>}
+        {detailsTrigger&&<ProductDetailsSheet restoreFocus={detailsTrigger.element} initialScroll={detailsTrigger.scroll} key={product.id} product={product} onClose={()=>setDetailsTrigger(null)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setDetailsTrigger(null);onAdd(product);}:undefined}/>}
         </>
     );
 }
