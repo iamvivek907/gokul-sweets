@@ -78,6 +78,13 @@ try{
     }
    }else assert.equal(await page.locator('[data-customer-design]').count(),0,'flag-OFF preserves the existing presentation');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${route} fits ${width}px`);
+   if(route==='/menu'&&themed){
+    const help=page.locator('.menu-standalone-help');await help.waitFor();
+    assert.match(await help.innerText(),/How to order/,'standalone help has a visible label');
+    assert.ok((await help.boundingBox()).height>=44,'help remains touch sized');
+    const contrast=await help.evaluate(node=>{const lum=color=>color.match(/\d+/g).slice(0,3).map(Number).map(v=>{const s=v/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);const style=getComputedStyle(node),a=lum(style.color),b=lum(style.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);});
+    assert.ok(contrast>=4.5,'visible help text has at least 4.5:1 contrast');
+   }
    if(route==='/branches/1'&&themed){
     assert.equal(await page.locator('.branch-overview').count(),1);assert.equal(await page.locator('.branch-home-actions').getByRole('link',{name:/Browse menu/}).count(),1);
     await page.getByRole('heading',{name:'Your order, ready to collect',exact:true}).waitFor();

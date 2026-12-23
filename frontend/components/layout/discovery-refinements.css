@@ -112,6 +112,11 @@ html:has(.future-storefront)::-webkit-scrollbar,.future-storefront :is(.mobile-m
  display:grid;place-items:center;flex:none;width:44px;height:44px;min-height:44px;
  padding:0;border:1px solid #e8daef;border-radius:13px;background:#f4edf9;color:#654a8c;
 }
+.future-storefront button.menu-pickup-help.menu-standalone-help{
+ display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;height:auto;
+ padding:8px 12px;margin-inline-start:auto;color:#654a8c;font-size:13px;font-weight:650;
+}
+.future-storefront .menu-standalone-help>span{font-weight:750;flex:none}
 .future-storefront button.menu-pickup-help:focus-visible{outline:2px solid #7352a8;outline-offset:2px}
 .mobile-menu-pairing-slot:empty,.menu-grid-pairing:has(>.mobile-menu-pairing-slot:empty){display:none}
 
