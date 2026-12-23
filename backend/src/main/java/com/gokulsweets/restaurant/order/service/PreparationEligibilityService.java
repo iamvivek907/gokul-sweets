@@ -115,6 +115,16 @@ public class PreparationEligibilityService {
                 if (starts.isEmpty())
                     throw new IllegalStateException(
                             "Delivery window is unavailable for the confirmed order.");
+                if (order.getDeliveryPrepareAt() != null
+                        && order.getDeliveryPlannedReadyAt() != null)
+                    return eligibility(
+                            order.getDeliveryPlannedReadyAt(),
+                            Math.toIntExact(
+                                    Duration.between(
+                                                    order.getDeliveryPrepareAt(),
+                                                    order.getDeliveryPlannedReadyAt())
+                                            .toMinutes()),
+                            now);
                 int leadMinutes = preparationWindowProperties.getDeliveryLeadMinutes();
                 if (leadMinutes < 0)
                     throw new IllegalStateException(

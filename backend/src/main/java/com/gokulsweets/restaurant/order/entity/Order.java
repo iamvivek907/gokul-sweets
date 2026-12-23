@@ -149,6 +149,22 @@ public class Order {
     @Column(name = "delivery_release_key_hash", length = 64)
     private String deliveryReleaseKeyHash;
 
+    // Immutable order-specific route promise; legacy deliveries retain their rider window.
+    @Column(name = "delivery_promise_start")
+    private LocalTime deliveryPromiseStart;
+
+    @Column(name = "delivery_promise_end")
+    private LocalTime deliveryPromiseEnd;
+
+    @Column(name = "delivery_prepare_at")
+    private LocalDateTime deliveryPrepareAt;
+
+    @Column(name = "delivery_planned_ready_at")
+    private LocalDateTime deliveryPlannedReadyAt;
+
+    @Column(name = "delivery_ready_deadline")
+    private LocalDateTime deliveryReadyDeadline;
+
     @Column(name = "delivery_preferred_arrival")
     private LocalTime deliveryPreferredArrival;
 

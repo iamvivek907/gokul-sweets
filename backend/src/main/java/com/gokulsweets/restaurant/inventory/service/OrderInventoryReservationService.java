@@ -202,7 +202,13 @@ public class OrderInventoryReservationService {
                         "The selected delivery window is no longer reserved for this order.");
             WindowStart window = windows.getFirst();
             synchronizePendingInventory(
-                    order, validatedOrder, window.date(), window.start(), false);
+                    order,
+                    validatedOrder,
+                    window.date(),
+                    order.getDeliveryReadyDeadline() == null
+                            ? window.start()
+                            : order.getDeliveryReadyDeadline().toLocalTime(),
+                    false);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

@@ -34,6 +34,15 @@ class PaymentReconciliationPolicyTest {
     }
 
     @Test
+    void plannedDeliveryDeadlineCannotBeBypassedByLegacyReconciliationFlag() {
+        Payment payment = payment(now.plusSeconds(1), now.plusMinutes(5));
+        payment.getOrder().setDeliveryPromiseEnd(now.plusMinutes(30).toLocalTime());
+        assertThat(policy.isLate(payment, now)).isFalse();
+        payment.setExpiresAt(now);
+        assertThat(policy.isLate(payment, now)).isTrue();
+    }
+
+    @Test
     void verifiesSignedPaytmStatusOrderAndAmountBeforeAcceptingProviderSuccess() {
         Payment payment = payment(now.plusMinutes(5), now.plusMinutes(5));
         payment.setProviderOrderId("GKS-PAY-41");

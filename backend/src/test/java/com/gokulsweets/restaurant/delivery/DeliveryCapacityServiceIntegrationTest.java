@@ -189,6 +189,42 @@ class DeliveryCapacityServiceIntegrationTest {
                         0,
                         false);
         assertThat(service.quote(pinned, road).provisionalWindows()).hasSize(1);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> false,
+                                TODAY.atTime(10, 25),
+                                5 * 60,
+                                (from, until) ->
+                                        List.of(
+                                                new DeliveryTiming.Interval(
+                                                        TODAY.atTime(10, 15),
+                                                        TODAY.atTime(10, 55)))));
+        var midWindow =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                TODAY.atTime(10, 20).atZone(IST.getZone()).toInstant(),
+                                IST.getZone()),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        var planned = midWindow.quote(pinned, road).provisionalWindows().getFirst();
+        assertThat(planned.id()).isEqualTo(window.id());
+        assertThat(planned.earliestArrivalAt()).isAfterOrEqualTo(TODAY.atTime(10, 26));
+        assertThat(planned.endsAt()).isEqualTo(LocalTime.of(10, 55));
+        assertThat(DeliveryCapacityService.latestPaymentAt(planned, road))
+                .isEqualTo(TODAY.atTime(10, 49));
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(10, 42)));
         var longRoute =
                 new ZoneLookupService.Offer(
                         branch,

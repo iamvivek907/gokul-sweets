@@ -50,12 +50,13 @@ public class DeliveryPreparationQueue {
                             "SELECT o.id "
                                     + FROM
                                     + """
-                                      AND (w.service_date, w.starts_at) <= (?, ?)
-                                      ORDER BY w.service_date, w.starts_at, o.created_at, o.id
-                                      LIMIT ?
-                                      """,
+AND (o.delivery_prepare_at <= ? OR (o.delivery_prepare_at IS NULL AND (w.service_date, w.starts_at) <= (?, ?)))
+ORDER BY COALESCE(o.delivery_planned_ready_at, w.service_date+w.starts_at), o.created_at, o.id
+LIMIT ?
+""",
                             (rs, row) -> rs.getLong(1),
                             branchId,
+                            now,
                             cutoff.toLocalDate(),
                             cutoff.toLocalTime(),
                             limit);
@@ -103,9 +104,13 @@ public class DeliveryPreparationQueue {
         try {
             LocalDateTime cutoff = cutoff(now);
             return jdbc.queryForObject(
-                    "SELECT COUNT(*) " + FROM + " AND (w.service_date, w.starts_at) <= (?, ?)",
+                    "SELECT COUNT(*) "
+                            + FROM
+                            + " AND (o.delivery_prepare_at <= ? OR (o.delivery_prepare_at IS NULL"
+                            + " AND (w.service_date, w.starts_at) <= (?, ?)))",
                     Long.class,
                     branchId,
+                    now,
                     cutoff.toLocalDate(),
                     cutoff.toLocalTime());
         } finally {
@@ -129,11 +134,13 @@ public class DeliveryPreparationQueue {
                         DeliveryPreparationQueue.class, "overdueCount(Long,LocalDateTime)");
         try {
             return jdbc.queryForObject(
-                    "SELECT COUNT(*) " + FROM + " AND (w.service_date, w.starts_at) <= (?, ?)",
+                    "SELECT COUNT(*) "
+                            + FROM
+                            + " AND (COALESCE(o.delivery_planned_ready_at,"
+                            + " w.service_date+w.starts_at)) <= ?",
                     Long.class,
                     branchId,
-                    now.toLocalDate(),
-                    now.toLocalTime());
+                    now);
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

@@ -402,7 +402,7 @@ SELECT order_status FROM orders WHERE id=? AND branch_id=? AND fulfillment_type=
                                 jdbc.queryForObject(
                                         """
 SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
-WHERE o.id=? AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
+WHERE o.id=? AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
 """,
                                         Boolean.class,
                                         order))) {

@@ -100,27 +100,7 @@ public class DeliveryRiderHoldService {
                     || request == null
                     || windowId <= 0)
                 throw new IllegalArgumentException("Invalid rider hold request.");
-            // Zone configuration acquires this lock before editing its windows or product
-            // eligibility.
-            var zones =
-                    jdbc.queryForList(
-                            "SELECT zone_id FROM delivery_capacity_windows WHERE id = ?",
-                            Long.class,
-                            windowId);
-            if (zones.isEmpty()) return false;
-            Long zoneId = zones.getFirst();
-            if (jdbc.queryForList(
-                            "SELECT id FROM delivery_zones WHERE id = ? FOR SHARE",
-                            Long.class,
-                            zoneId)
-                    .isEmpty()) return false;
-            if (jdbc.queryForList(
-                            "SELECT id FROM delivery_capacity_windows WHERE id = ? AND zone_id = ?"
-                                    + " FOR UPDATE",
-                            Long.class,
-                            windowId,
-                            zoneId)
-                    .isEmpty()) return false;
+            if (!lockWindow(windowId)) return false;
             // A retry of the same committed reservation succeeds even when the window is now full.
             var previous =
                     jdbc.query(
@@ -198,6 +178,37 @@ WHERE id = ? AND NOT paused AND reserved_count < rider_capacity
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, DeliveryRiderHoldService.class, "commit(String)");
+        }
+    }
+
+    /** Acquires the zone/window locks before the final quote is priced in order creation. */
+    public boolean lockWindow(long windowId) {
+        long started = MethodTiming.start(DeliveryRiderHoldService.class, "lockWindow(long)");
+        try {
+            // Zone configuration acquires this lock before editing its windows or product
+            // eligibility.
+            var zones =
+                    jdbc.queryForList(
+                            "SELECT zone_id FROM delivery_capacity_windows WHERE id = ?",
+                            Long.class,
+                            windowId);
+            if (zones.isEmpty()) return false;
+            Long zoneId = zones.getFirst();
+            if (jdbc.queryForList(
+                            "SELECT id FROM delivery_zones WHERE id = ? FOR SHARE",
+                            Long.class,
+                            zoneId)
+                    .isEmpty()) return false;
+            if (jdbc.queryForList(
+                            "SELECT id FROM delivery_capacity_windows WHERE id = ? AND zone_id = ?"
+                                    + " FOR UPDATE",
+                            Long.class,
+                            windowId,
+                            zoneId)
+                    .isEmpty()) return false;
+            return true;
+        } finally {
+            MethodTiming.finish(started, DeliveryRiderHoldService.class, "lockWindow(long)");
         }
     }
 

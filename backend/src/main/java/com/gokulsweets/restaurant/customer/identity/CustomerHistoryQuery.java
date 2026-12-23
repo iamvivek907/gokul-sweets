@@ -155,8 +155,9 @@ public class CustomerHistoryQuery {
                             ? " ORDER BY CASE WHEN o.order_status IN"
                                   + " ('READY_FOR_PICKUP','READY_FOR_DELIVERY','OUT_FOR_DELIVERY')"
                                   + " THEN 0 ELSE 1 END, COALESCE(ps.slot_date,dw.service_date)"
-                                  + " ASC, COALESCE(ps.start_time,dw.starts_at) ASC,o.id ASC LIMIT"
-                                  + " ?"
+                                  + " ASC,"
+                                  + " COALESCE(ps.start_time,o.delivery_promise_start,dw.starts_at)"
+                                  + " ASC,o.id ASC LIMIT ?"
                             : after != null
                                     ? " ORDER BY o.created_at ASC,o.id ASC LIMIT ?"
                                     : " ORDER BY o.created_at DESC,o.id DESC LIMIT ?");

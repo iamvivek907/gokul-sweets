@@ -228,6 +228,9 @@ class DeliveryStockCheckTest {
                     .isTrue();
         }
         assertThat(quote.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 1))).isFalse();
+        assertThat(quote.serviceIntervals().apply(date.atTime(12, 0), date.atTime(14, 0)))
+                .containsExactly(
+                        new DeliveryTiming.Interval(date.atTime(12, 0), date.atTime(13, 0)));
         verify(validation).validatePickupCartWithWindows(2L, requested);
         verify(policies).findByBranchProductIdIn(List.of(8L));
         verify(allocations).findByBranchProductIdInAndServiceDate(List.of(8L), date);

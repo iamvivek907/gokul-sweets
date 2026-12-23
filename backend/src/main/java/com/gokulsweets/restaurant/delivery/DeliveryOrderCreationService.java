@@ -124,6 +124,15 @@ public class DeliveryOrderCreationService {
             boolean checkTopology = roadTopology != null && roadTopology.ready();
             var road = checkTopology ? capacity.checkRoad(request.quote()) : null;
             if (checkTopology) jdbc.query("SELECT pg_advisory_xact_lock_shared(4872048)", rs -> {});
+            if (checkTopology) {
+                if (!riders.lockWindow(request.windowId()))
+                    throw new IllegalStateException(
+                            "The selected delivery window is no longer available.");
+                jdbc.queryForObject(
+                        "SELECT id FROM branches WHERE id=? FOR SHARE",
+                        Long.class,
+                        request.quote().branchId());
+            }
             var prepared =
                     checkTopology
                             ? preparation.prepare(
@@ -158,6 +167,9 @@ public class DeliveryOrderCreationService {
             if (!held)
                 throw new IllegalStateException(
                         "The selected delivery window is no longer available.");
+            if (!expiresAt.isAfter(LocalDateTime.now(inventoryClock)))
+                throw new IllegalStateException(
+                        "Delivery payment time expired. Review the current estimate.");
             var order = new Order();
             order.setOrderNumber(numbers.generate());
             order.setBranch(prepared.validated().branch());
@@ -168,6 +180,21 @@ public class DeliveryOrderCreationService {
                 order.setDeliveryReleaseKeyHash(digest(request.reservationReleaseKey().toString()));
             }
             order.setDeliveryPreferredArrival(request.quote().preferredArrival());
+            var plan = prepared.window().plan();
+            if (plan != null) {
+                var target = plan.earliest();
+                if (request.quote().preferredArrival() != null)
+                    target =
+                            prepared.window()
+                                    .serviceDate()
+                                    .atTime(request.quote().preferredArrival());
+                var readyAt = target.minusSeconds(plan.transitSeconds());
+                order.setDeliveryPromiseStart(plan.earliest().toLocalTime());
+                order.setDeliveryPromiseEnd(plan.end().toLocalTime());
+                order.setDeliveryPrepareAt(readyAt.minusSeconds(plan.preparationSeconds()));
+                order.setDeliveryPlannedReadyAt(readyAt);
+                order.setDeliveryReadyDeadline(plan.end().minusSeconds(plan.transitSeconds()));
+            }
             order.setDeliveryAddressLine(request.addressLine().trim());
             order.setDeliveryLocality(request.quote().locality().trim());
             order.setDeliveryPostalCode(request.quote().postalCode());

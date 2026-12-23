@@ -96,6 +96,23 @@ public class PaymentStatusService {
                 MethodTiming.start(PaymentStatusService.class, "markPaid(Long,String)");
         try {
             Payment existingPayment = getPayment(paymentId);
+            if (existingPayment.getPaymentStatus() == PaymentStatus.PENDING
+                    && existingPayment.getOrder() != null
+                    && existingPayment.getOrder().getDeliveryPromiseEnd() != null) {
+                // The expiry path takes the payment row before the capacity window. Recheck
+                // the deadline after waiting on both locks, not before a blocked transition.
+                existingPayment =
+                        paymentRepository
+                                .findRefundByIdForUpdate(paymentId)
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalArgumentException(
+                                                        "Payment does not exist."));
+                if (!deliveryRiderHolds.lockWindow(
+                        existingPayment.getOrder().getDeliveryWindowId()))
+                    throw new IllegalStateException(
+                            "Delivery capacity is unavailable for payment.");
+            }
             /*
              * Already PAID:
              *
@@ -122,8 +139,8 @@ public class PaymentStatusService {
                             order.getOrderStatus());
                     return;
                 }
-                orderInventoryCommitmentService.confirmPendingOrderHolds(order.getOrderNumber());
                 commitDeliveryCapacity(order);
+                orderInventoryCommitmentService.confirmPendingOrderHolds(order.getOrderNumber());
                 rebateRedemptionService.recordRedemptionIfApplicable(order);
                 log.debug(
                         "Duplicate paid event processed idempotently: paymentId={}, orderId={}",
@@ -186,9 +203,9 @@ public class PaymentStatusService {
                                 order.getOrderStatus());
                         return;
                     }
+                    commitDeliveryCapacity(order);
                     orderInventoryCommitmentService.confirmPendingOrderHolds(
                             order.getOrderNumber());
-                    commitDeliveryCapacity(order);
                     rebateRedemptionService.recordRedemptionIfApplicable(order);
                     return;
                 }
@@ -245,8 +262,8 @@ public class PaymentStatusService {
             order.setOrderStatus(OrderStatus.CONFIRMED);
             paymentRepository.save(payment);
             orderRepository.save(order);
-            orderInventoryCommitmentService.confirmPendingOrderHolds(order.getOrderNumber());
             commitDeliveryCapacity(order);
+            orderInventoryCommitmentService.confirmPendingOrderHolds(order.getOrderNumber());
             rebateRedemptionService.recordRedemptionIfApplicable(order);
             orderRepository.flush();
             paymentRepository.flush();

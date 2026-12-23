@@ -47,8 +47,8 @@ WITH timed AS (
      AND NOT EXISTS(SELECT 1 FROM order_items i LEFT JOIN branch_products bp ON bp.branch_id=o.branch_id AND bp.product_id=i.product_id
         WHERE i.order_id=o.id AND NOT COALESCE(bp.early_preparation_allowed,FALSE))) early_preparation,
    CASE WHEN o.fulfillment_type='DELIVERY' THEN w.service_date ELSE s.slot_date END service_date,
-   CASE WHEN o.fulfillment_type='DELIVERY' THEN w.starts_at ELSE s.start_time END starts_at,
-   CASE WHEN o.fulfillment_type='DELIVERY' THEN w.ends_at ELSE s.end_time END ends_at,
+   CASE WHEN o.fulfillment_type='DELIVERY' THEN COALESCE(o.delivery_promise_start,w.starts_at) ELSE s.start_time END starts_at,
+   CASE WHEN o.fulfillment_type='DELIVERY' THEN COALESCE(o.delivery_promise_end,w.ends_at) ELSE s.end_time END ends_at,
    CASE WHEN o.fulfillment_type='DELIVERY' THEN ? WHEN o.pickup_type='PRIORITY' THEN ?
         WHEN o.pickup_type='ADMIN_OVERRIDE' THEN ? ELSE ? END lead
   FROM orders o LEFT JOIN pickup_slots s ON s.id=o.pickup_slot_id
@@ -81,7 +81,7 @@ WITH timed AS (
             """
 SELECT o.order_number,o.customer_order_number,o.order_status,
  CASE WHEN o.fulfillment_type='DELIVERY' THEN w.service_date ELSE s.slot_date END service_date,
- CASE WHEN o.fulfillment_type='DELIVERY' THEN w.starts_at ELSE s.start_time END pickup_time,
+ CASE WHEN o.fulfillment_type='DELIVERY' THEN COALESCE(o.delivery_promise_start,w.starts_at) ELSE s.start_time END pickup_time,
  i.product_id,i.product_name,i.sale_mode,
  CASE WHEN i.sale_mode='WEIGHT' THEN i.weight_grams ELSE i.quantity END amount
 FROM orders o JOIN order_items i ON i.order_id=o.id

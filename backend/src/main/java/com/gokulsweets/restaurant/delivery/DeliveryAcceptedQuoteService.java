@@ -405,6 +405,11 @@ public class DeliveryAcceptedQuoteService {
             }
             append(value, window.startsAt().toString());
             append(value, window.endsAt().toString());
+            if (window.plan() != null) {
+                append(value, "order-promise-v1");
+                append(value, Long.toString(window.plan().preparationSeconds()));
+                append(value, Long.toString(window.plan().transitSeconds()));
+            }
             append(value, quote.locality().trim());
             append(value, quote.postalCode());
             append(value, Double.toString(quote.latitude()));

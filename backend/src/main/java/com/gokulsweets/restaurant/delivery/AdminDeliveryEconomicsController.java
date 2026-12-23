@@ -54,7 +54,7 @@ WITH report_orders AS (
     SELECT o.id, o.order_status, s.contribution, s.journey_cost, a.actual_journey_cost,
            CASE WHEN p.state='DELIVERED' THEN partner.occurred_at
                 ELSE d.recorded_at END AS recorded_at, p.state AS partner_state,
-           ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata') AS due_at,
+           ((w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata') AS due_at,
            COALESCE((SELECT SUM(COALESCE(refund_amount,amount)) FROM payments
                      WHERE order_id=o.id AND payment_status='REFUNDED'),0) AS refunded
     FROM orders o
