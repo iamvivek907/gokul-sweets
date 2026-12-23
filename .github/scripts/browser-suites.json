@@ -22,6 +22,7 @@
     "tests/return-review.browser.mjs",
     "tests/branch-loading-reviews.browser.mjs"
   ],
+  "menu-mobile": ["tests/dish-details-reopen.browser.mjs"],
   "menu": [
     "tests/order-sheet-routes.browser.mjs",
     "tests/menu-search-premium.browser.mjs",

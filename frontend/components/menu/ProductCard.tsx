@@ -110,7 +110,7 @@ export default function ProductCard({
     const spiceLevel = dishFacts?.spiceLevel;
     const sharedSpiceLevel = spiceLevel && memberIds.every(id => details[id]?.spiceLevel === spiceLevel)
         ? spiceLevel : null;
-    const [showDetails,setShowDetails]=useState(false);
+    const [detailsTrigger,setDetailsTrigger]=useState<HTMLElement|null>(null);
     const previous=comparisonPrice(product);
     const description=refined?menuDescription(product):product.description;
     const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
@@ -165,7 +165,7 @@ export default function ProductCard({
         >
 
 
-            {refined&&<button type="button" className={`${styles.open} menu-details-trigger menu-card-open`} aria-label={`${t("View details")} · ${product.name}`} onClick={()=>onOpenDetails?onOpenDetails():setShowDetails(true)}><span className="sr-only">{t("View details")} · {product.name}</span></button>}
+            {refined&&<button type="button" className={`${styles.open} menu-details-trigger menu-card-open`} aria-label={`${t("View details")} · ${product.name}`} onClick={event=>onOpenDetails?onOpenDetails():setDetailsTrigger(event.currentTarget)}><span className="sr-only">{t("View details")} · {product.name}</span></button>}
             {/* ============================================================ */}
             {/* Product Image                                                 */}
 
@@ -727,7 +727,7 @@ export default function ProductCard({
             </div>
 
         </article>
-        {showDetails&&<ProductDetailsSheet key={product.id} product={product} onClose={()=>setShowDetails(false)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setShowDetails(false);onAdd(product);}:undefined}/>}
+        {detailsTrigger&&<ProductDetailsSheet restoreFocus={detailsTrigger} key={product.id} product={product} onClose={()=>setDetailsTrigger(null)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setDetailsTrigger(null);onAdd(product);}:undefined}/>}
         </>
     );
 }
