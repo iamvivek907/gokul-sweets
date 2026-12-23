@@ -266,66 +266,75 @@ RETURNING id, reserved_count
      * product, stock, service-hours and rider checks as checkout for each minimum portion.
      */
     public MenuPreview menuPreview(QuoteRequest request, LocalTime preferredArrival) {
-        requireEnabled();
-        var today = LocalDate.now(inventoryClock);
-        if (request.serviceDate().isBefore(today)
-                || request.serviceDate().isAfter(today.plusDays(30)))
-            return new MenuPreview(List.of());
-        var eligible =
-                jdbc.queryForList(
-                        """
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+        try {
+            requireEnabled();
+            var today = LocalDate.now(inventoryClock);
+            if (request.serviceDate().isBefore(today)
+                    || request.serviceDate().isAfter(today.plusDays(30)))
+                return new MenuPreview(List.of());
+            var eligible =
+                    jdbc.queryForList(
+                            """
 SELECT DISTINCT zp.product_id FROM delivery_zone_products zp
 JOIN delivery_zones z ON z.id=zp.zone_id
 WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
 """,
-                        Long.class,
-                        request.branchId(),
-                        request.postalCode());
-        if (request.items().stream().noneMatch(item -> eligible.contains(item.productId())))
-            return new MenuPreview(List.of());
-        var road =
-                topology != null && topology.pilot(request.branchId())
-                        ? topology.check(
-                                request.latitude(),
-                                request.longitude(),
-                                null,
-                                request.branchId(),
-                                List.of())
-                        : null;
-        if (road != null && road.candidates().isEmpty()) {
-            if ("ROUTING_UNAVAILABLE".equals(road.status())
-                    || "UNVERIFIED_COVERAGE".equals(road.status()))
-                throw new ResponseStatusException(
-                        HttpStatus.SERVICE_UNAVAILABLE, "Delivery coverage could not be verified.");
-            return new MenuPreview(List.of());
-        }
-        var seen = new java.util.HashSet<Long>();
-        var candidates =
-                request.items().stream()
-                        .filter(
-                                item ->
-                                        eligible.contains(item.productId())
-                                                && seen.add(item.productId()))
-                        .map(
-                                item ->
-                                        new CreateOrderItemRequest(
-                                                item.productId(),
-                                                item.quantity(),
-                                                item.weightGrams()))
-                        .toList();
-        var available = new ArrayList<Long>();
-        for (int i = 0; i < candidates.size(); i += 10) {
-            var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
-            if (previewHasWindow(request, road, group, preferredArrival)) {
-                group.forEach(item -> available.add(item.productId()));
-            } else if (group.size() > 1) {
-                for (var item : group) {
-                    if (previewHasWindow(request, road, List.of(item), preferredArrival))
-                        available.add(item.productId());
+                            Long.class,
+                            request.branchId(),
+                            request.postalCode());
+            if (request.items().stream().noneMatch(item -> eligible.contains(item.productId())))
+                return new MenuPreview(List.of());
+            var road =
+                    topology != null && topology.pilot(request.branchId())
+                            ? topology.check(
+                                    request.latitude(),
+                                    request.longitude(),
+                                    null,
+                                    request.branchId(),
+                                    List.of())
+                            : null;
+            if (road != null && road.candidates().isEmpty()) {
+                if ("ROUTING_UNAVAILABLE".equals(road.status())
+                        || "UNVERIFIED_COVERAGE".equals(road.status()))
+                    throw new ResponseStatusException(
+                            HttpStatus.SERVICE_UNAVAILABLE,
+                            "Delivery coverage could not be verified.");
+                return new MenuPreview(List.of());
+            }
+            var seen = new java.util.HashSet<Long>();
+            var candidates =
+                    request.items().stream()
+                            .filter(
+                                    item ->
+                                            eligible.contains(item.productId())
+                                                    && seen.add(item.productId()))
+                            .map(
+                                    item ->
+                                            new CreateOrderItemRequest(
+                                                    item.productId(),
+                                                    item.quantity(),
+                                                    item.weightGrams()))
+                            .toList();
+            var available = new ArrayList<Long>();
+            for (int i = 0; i < candidates.size(); i += 10) {
+                var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
+                if (previewHasWindow(request, road, group, preferredArrival)) {
+                    group.forEach(item -> available.add(item.productId()));
+                } else if (group.size() > 1) {
+                    for (var item : group) {
+                        if (previewHasWindow(request, road, List.of(item), preferredArrival))
+                            available.add(item.productId());
+                    }
                 }
             }
+            return new MenuPreview(List.copyOf(available));
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
         }
-        return new MenuPreview(List.copyOf(available));
     }
 
     /** A shared valid interval proves eligibility for every constituent minimum portion. */
@@ -334,28 +343,41 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             ZoneLookupService.Result road,
             List<CreateOrderItemRequest> items,
             LocalTime preferredArrival) {
-        var batch =
-                new QuoteRequest(
-                        request.branchId(),
-                        request.locality(),
-                        request.postalCode(),
-                        request.serviceDate(),
-                        items,
-                        request.latitude(),
-                        request.longitude(),
-                        preferredArrival);
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "previewHasWindow(QuoteRequest,ZoneLookupService.Result,List<CreateOrderItemRequest>,LocalTime)");
         try {
-            var result = road == null ? quote(batch, null, true) : reservationQuote(batch, road);
-            return result.provisionalWindows().stream()
-                    .anyMatch(
-                            window ->
-                                    preferredArrival == null
-                                            || window.supportsArrival(preferredArrival));
-        } catch (IllegalArgumentException invalidProduct) {
-            return false;
+            var batch =
+                    new QuoteRequest(
+                            request.branchId(),
+                            request.locality(),
+                            request.postalCode(),
+                            request.serviceDate(),
+                            items,
+                            request.latitude(),
+                            request.longitude(),
+                            preferredArrival);
+            try {
+                var result =
+                        road == null ? quote(batch, null, true) : reservationQuote(batch, road);
+                return result.provisionalWindows().stream()
+                        .anyMatch(
+                                window ->
+                                        preferredArrival == null
+                                                || window.supportsArrival(preferredArrival));
+            } catch (IllegalArgumentException invalidProduct) {
+                return false;
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "previewHasWindow(QuoteRequest,ZoneLookupService.Result,List<CreateOrderItemRequest>,LocalTime)");
         }
     }
 
+    /** Product identifiers with an eligible, unreserved delivery interval. */
     public record MenuPreview(List<Long> availableProductIds) {}
 
     /** Resolves the provider route before checkout takes the branch or window locks. */
@@ -880,27 +902,50 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
                     null);
         }
 
+        /** Applies the later of routed payment readiness and approved stock readiness. */
         Window withStockArrival(LocalDateTime stockArrival) {
-            if (stockArrival == null
-                    || (earliestArrivalAt != null && !stockArrival.isAfter(earliestArrivalAt)))
-                return this;
-            return new Window(
-                    id,
-                    zoneId,
-                    serviceDate,
-                    startsAt,
-                    endsAt,
-                    riderCapacity,
-                    reservedCount,
-                    paused,
-                    stockArrival);
+            long started =
+                    MethodTiming.start(
+                            DeliveryCapacityService.Window.class,
+                            "withStockArrival(LocalDateTime)");
+            try {
+                if (stockArrival == null
+                        || (earliestArrivalAt != null && !stockArrival.isAfter(earliestArrivalAt)))
+                    return this;
+                return new Window(
+                        id,
+                        zoneId,
+                        serviceDate,
+                        startsAt,
+                        endsAt,
+                        riderCapacity,
+                        reservedCount,
+                        paused,
+                        stockArrival);
+            } finally {
+                MethodTiming.finish(
+                        started,
+                        DeliveryCapacityService.Window.class,
+                        "withStockArrival(LocalDateTime)");
+            }
         }
 
+        /** Checks whether the requested arrival can fit this capacity and readiness interval. */
         boolean supportsArrival(LocalTime arrival) {
-            return !arrival.isBefore(startsAt)
-                    && arrival.isBefore(endsAt)
-                    && (earliestArrivalAt == null
-                            || !serviceDate.atTime(arrival).isBefore(earliestArrivalAt));
+            long started =
+                    MethodTiming.start(
+                            DeliveryCapacityService.Window.class, "supportsArrival(LocalTime)");
+            try {
+                return !arrival.isBefore(startsAt)
+                        && arrival.isBefore(endsAt)
+                        && (earliestArrivalAt == null
+                                || !serviceDate.atTime(arrival).isBefore(earliestArrivalAt));
+            } finally {
+                MethodTiming.finish(
+                        started,
+                        DeliveryCapacityService.Window.class,
+                        "supportsArrival(LocalTime)");
+            }
         }
     }
 

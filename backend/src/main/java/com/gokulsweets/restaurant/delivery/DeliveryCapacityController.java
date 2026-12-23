@@ -126,13 +126,24 @@ public class DeliveryCapacityController {
                     @org.springframework.format.annotation.DateTimeFormat(
                             iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
                     java.time.LocalTime preferredArrival) {
-        if (!capacity.enabled()) return ResponseEntity.notFound().build();
-        if (!menuPreviewPermits.tryAcquire())
-            return ResponseEntity.status(429).header("Retry-After", "5").build();
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityController.class,
+                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
         try {
-            return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+            if (!capacity.enabled()) return ResponseEntity.notFound().build();
+            if (!menuPreviewPermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "5").build();
+            try {
+                return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+            } finally {
+                menuPreviewPermits.release();
+            }
         } finally {
-            menuPreviewPermits.release();
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityController.class,
+                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
         }
     }
 
