@@ -233,6 +233,18 @@ class DeliveryStockCheckTest {
                 .isFalse();
         assertThat(routed.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(11, 50)))
                 .isTrue();
+        allocation.setExpectedReadyAt(null);
+        var missingPlan = check.forQuote(2L, date, requested, 0L);
+        assertThat(missingPlan.daily().available()).isFalse();
+        assertThat(missingPlan.daily().reason()).contains("not scheduled for future delivery");
+        assertThat(missingPlan.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 0)))
+                .isFalse();
+        allocation.setExpectedReadyAt(LocalDateTime.of(2026, 9, 28, 11, 30));
+        policy.setControlMode(InventoryControlMode.READY_STOCK);
+        var readyStock = check.forQuote(2L, date, requested, 0L);
+        assertThat(readyStock.daily().available()).isFalse();
+        assertThat(readyStock.daily().reason()).contains("not scheduled for future delivery");
+        policy.setControlMode(InventoryControlMode.DAILY_PRODUCTION);
         allocation.setStatus(InventoryAllocationStatus.DRAFT);
         allocation.setForecastQuantity(BigDecimal.valueOf(100));
         assertThat(check.checkWindow(2L, date, LocalTime.of(12, 0), requested).available())

@@ -200,6 +200,13 @@ public class DeliveryStockCheck {
                         (start, end) -> false);
             var cart = validation.validatePickupCartWithWindows(branchId, requested);
             var snapshot = snapshot(date, cart.items());
+            if (snapshot.daily().available() && snapshot.futurePlanMissing())
+                return new QuoteStock(
+                        new Check(
+                                false,
+                                "Some items are not scheduled for future delivery yet. Choose"
+                                        + " today or review your cart."),
+                        (start, end) -> false);
             var requestItems = List.copyOf(requested);
             var earliestArrival = snapshot.earliest().plusSeconds(Math.max(0, travelSeconds));
             return new QuoteStock(
