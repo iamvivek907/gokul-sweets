@@ -536,8 +536,7 @@ ORDER BY w.starts_at
                             .stream()
                             .filter(
                                     window ->
-                                            !window.serviceDate()
-                                                    .atTime(window.startsAt())
+                                            !latestPaymentAt(window, road)
                                                     .isBefore(firstPayableStart))
                             .filter(
                                     window ->
@@ -657,6 +656,28 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             @NotNull LocalTime endsAt,
             @Min(1) @Max(1000) int riderCapacity,
             boolean paused) {}
+
+    /** Latest payment time that preserves both the window start and the routed arrival promise. */
+    static LocalDateTime latestPaymentAt(Window window, ZoneLookupService.Offer road) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "latestPaymentAt(Window,ZoneLookupService.Offer)");
+        try {
+            var startsAt = window.serviceDate().atTime(window.startsAt());
+            if (road == null) return startsAt;
+            var latest =
+                    window.serviceDate()
+                            .atTime(window.endsAt())
+                            .minusSeconds(road.preparationMins() * 60L + road.travelSeconds());
+            return latest.isBefore(startsAt) ? latest : startsAt;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "latestPaymentAt(Window,ZoneLookupService.Offer)");
+        }
+    }
 
     /**
      * Immutable window data contract.

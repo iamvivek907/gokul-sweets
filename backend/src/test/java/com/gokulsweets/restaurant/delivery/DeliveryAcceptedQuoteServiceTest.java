@@ -1,5 +1,6 @@
 package com.gokulsweets.restaurant.delivery;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
@@ -198,6 +199,59 @@ class DeliveryAcceptedQuoteServiceTest {
         assertThatThrownBy(() -> service.accept(routed, price, legacy(), window, replacement))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("changed");
+    }
+
+    @Test
+    void routedQuoteExpiresBeforePreparationAndTravelWouldMissArrival() {
+        flags.setDeliveryAcceptedQuote(true);
+        flags.setDeliveryRiderHolds(true);
+        flags.setDeliveryAddressBoundaries(true);
+        var date = LocalDate.of(2026, 9, 28);
+        var clock = Clock.fixed(date.atTime(10, 51).toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
+        var capped = new DeliveryAcceptedQuoteService(flags, preparation, clock);
+        ReflectionTestUtils.setField(
+                capped, "signingKey", "delivery-quote-test-signing-key-at-least-32-characters");
+        var quote =
+                new DeliveryCapacityService.QuoteRequest(
+                        1L,
+                        "Hazratganj",
+                        "226001",
+                        date,
+                        List.of(new CreateOrderItemRequest(42L, 1, null)),
+                        26.85,
+                        80.94);
+        var request =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote, 2L, "Customer", "9999999999", "12 Main Road", null);
+        var window =
+                new DeliveryCapacityService.Window(
+                        2L, 1L, date, LocalTime.of(11, 0), LocalTime.NOON, 1, 0, false);
+        var route =
+                new ZoneLookupService.Offer(
+                        1L,
+                        "Branch",
+                        UUID.randomUUID(),
+                        1,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        30,
+                        20 * 60L,
+                        45,
+                        false);
+        var amount = new BigDecimal("100.00");
+        when(preparation.prepare(quote, 2L))
+                .thenReturn(
+                        new DeliveryOrderPreparationService.Prepared(
+                                null,
+                                new OrderCalculationResult(
+                                        List.of(), amount, BigDecimal.ZERO, BigDecimal.ZERO, amount),
+                                window,
+                                legacy(),
+                                route));
+        assertThat(DeliveryCapacityService.latestPaymentAt(window, route))
+                .isEqualTo(date.atTime(10, 55));
+        assertThat(capped.preview(request).expiresAt())
+                .isEqualTo(date.atTime(10, 55).toInstant(ZoneOffset.UTC).toString());
     }
 
     private static DeliveryEconomicsService.Assessment legacy() {

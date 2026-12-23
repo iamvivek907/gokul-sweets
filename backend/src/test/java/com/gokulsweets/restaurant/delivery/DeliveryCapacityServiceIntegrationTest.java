@@ -13,6 +13,7 @@ import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
 import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
 import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
@@ -140,6 +141,45 @@ class DeliveryCapacityServiceIntegrationTest {
                         0,
                         false);
         assertThat(service.quote(pinned, road).provisionalWindows()).hasSize(1);
+        var longRoute =
+                new ZoneLookupService.Offer(
+                        branch,
+                        "Delivery branch",
+                        UUID.randomUUID(),
+                        1,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        30,
+                        20 * 60L,
+                        45,
+                        false);
+        var routing = mock(PaymentRoutingService.class);
+        when(routing.activeProvider()).thenReturn(PaymentProviderType.PHONEPE);
+        var phonePe = new PhonePeProperties();
+        var cutoff = TODAY.atTime(9, 55).atZone(IST.getZone()).toInstant();
+        var payable = cutoff.minusSeconds(phonePe.minimumCheckoutSeconds() + 60);
+        var atCutoff =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(payable, IST.getZone()),
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe);
+        assertThat(atCutoff.quote(pinned, longRoute).provisionalWindows()).hasSize(1);
+        var tooLate =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(payable.plusMillis(1), IST.getZone()),
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe);
+        assertThat(tooLate.quote(pinned, longRoute).provisionalWindows()).isEmpty();
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
         assertThat(service.quote(pinned, road).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);

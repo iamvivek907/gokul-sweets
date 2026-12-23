@@ -183,8 +183,7 @@ public class DeliveryAcceptedQuoteService {
             long expiry =
                     Math.min(
                             Instant.now(clock).plusSeconds(300).getEpochSecond(),
-                            window.serviceDate()
-                                    .atTime(window.startsAt())
+                            DeliveryCapacityService.latestPaymentAt(window, prepared.road())
                                     .atZone(clock.getZone())
                                     .toEpochSecond());
             String token =
