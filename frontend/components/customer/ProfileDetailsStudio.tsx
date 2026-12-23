@@ -67,7 +67,7 @@ export default function ProfileDetailsStudio({mode,name,phone,nameDraft,onNameDr
             </div>
         </>}
         <div className={styles.placesHeading}><div><span className={styles.eyebrow}><T text="SAVED PLACES"/></span><h3><T text={addresses.length?"Your address collection":"Where’s home for you?"}/></h3></div><span>{addresses.length}/5 saved</span></div>
-        <p className={styles.context}><T text="Today, orders are collected at the shop. Sharing your locality and postal code helps us plan future delivery areas. Saving an address does not confirm delivery availability."/></p>
+        <p className={styles.context}><T text="Saved for your account. Delivery coverage and final address are checked separately at checkout."/></p>
         <div className={styles.places}>{addresses.map(saved=><article key={saved.id} className={styles.place}><CustomerIcon kind="pin"/><div><strong>{saved.label}</strong><p>{saved.addressLine}</p><small>{saved.locality} · {saved.postalCode}</small></div><div className={styles.placeActions}>
             <button type="button" disabled={busy} onClick={()=>{setEditId(saved.id);setDraft({label:saved.label,addressLine:saved.addressLine,locality:saved.locality,postalCode:saved.postalCode});setMessage("");form.current?.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}}><T text="Edit"/></button>
             <button type="button" disabled={busy} onClick={()=>setRemoveId(saved.id)}><T text="Remove"/></button>

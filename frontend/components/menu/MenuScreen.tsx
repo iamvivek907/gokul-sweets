@@ -1471,7 +1471,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                                     sm:text-4xl
                                 "
                             >
-                                {pickupCheck.features?.contextualStorefrontV2 ? "Find something worth sharing" : "Explore our menu"}
+                                {deliveryMode ? <T text="Your delivery menu"/> : pickupCheck.features?.contextualStorefrontV2 ? "Find something worth sharing" : "Explore our menu"}
                             </h1>
 
 
@@ -1484,7 +1484,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                                     text-[#756763]
                                 "
                             >
-                                {pickupCheck.features?.contextualStorefrontV2
+                                {deliveryMode ? <T text="Choose your favourites for delivery."/> : pickupCheck.features?.contextualStorefrontV2
                                     ? `Browsing ${branch.name}. Prices are shown per piece or per kg. Choose a pickup date to preview availability; we confirm the final quote before payment.`
                                     : dateAware
                                     ? "Choose a pickup date to see what fits, or browse first and decide later."
@@ -1514,7 +1514,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                                     text-[#c88a20]
                                 "
                             >
-                                <T text="Pickup branch" /></p>
+                                <T text={deliveryMode ? "Ordering from" : "Pickup branch"} /></p>
 
 
                             <p

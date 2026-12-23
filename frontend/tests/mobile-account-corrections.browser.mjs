@@ -81,6 +81,8 @@ try{
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   if(process.env.SCREENSHOT_DIR){await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await mkdir(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/profile-studio-${width}.png`,fullPage:true});}
   await page.goto(`${base}/profile/addresses`);await page.locator('#account-addresses').waitFor();await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
+  assert.equal(await page.getByText('Saved for your account. Delivery coverage and final address are checked separately at checkout.',{exact:true}).isVisible(),true);
+  assert.equal(await page.getByText(/Today, orders are collected at the shop/).isVisible(),false,'address guidance does not claim pickup-only service');
   const addressLine=page.getByLabel('Address line',{exact:true});await addressLine.fill('  House 88, Station Road  ');
   await page.getByLabel('Locality',{exact:true}).fill('Tamkuhi Road');await page.getByLabel('Postal code',{exact:true}).fill('274407');
   assert.equal(await addressLine.inputValue(),'  House 88, Station Road  ');const previousLocation=location;failAddress=true;await page.getByRole('button',{name:'Save address',exact:true}).click();

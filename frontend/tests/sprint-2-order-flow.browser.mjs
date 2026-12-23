@@ -1006,6 +1006,7 @@ try {
     retainedPin = {latitude: 26.85, longitude: 80.94};
     await page.goto(`${base}/delivery/check?location=1`);
     await page.getByRole("button", {name: /Home House 10 Main Road/}).waitFor();
+    await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-address-390.png",fullPage:true});
     await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
     assert.equal(await confirmDeliveryLocation.count(), 0);
@@ -1014,6 +1015,11 @@ try {
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await page.getByRole('heading',{name:'Your delivery menu',exact:true}).waitFor();
+    assert.equal(await page.getByText('Ordering from',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByText('Pickup branch',{exact:true}).isVisible(),false,'delivery fallback menu never labels the source a pickup branch');
+    assert.equal(await page.getByText(/You'll select a convenient pickup time/).isVisible(),false);
+    await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-menu-390.png"});
     await fulfilment.getByRole("link", {name:"Schedule for later"}).click();
     await page.getByRole("heading", {name:"Schedule delivery"}).waitFor();
