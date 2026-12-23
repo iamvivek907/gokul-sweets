@@ -1,6 +1,7 @@
 "use client";
 import RecurringDeliverySchedule from "./RecurringDeliverySchedule";
 import {T} from "@/lib/language";
+import {usePickupClock} from "@/hooks/usePickupClock";
 
 
 import {useEffect, useState, type FormEvent} from "react";
@@ -8,6 +9,8 @@ import {listDeliveryWindows, saveDeliveryWindow, type DeliveryWindow} from "@/se
 
 export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {branchId: number; zoneId: number; authorization: string}) {
     const [refresh, setRefresh] = useState(0);
+    const [loaded, setLoaded] = useState(false);
+    const now = usePickupClock(loaded);
     const [windows, setWindows] = useState<DeliveryWindow[]>([]);
     const [date, setDate] = useState("");
     const [starts, setStarts] = useState("10:00");
@@ -21,7 +24,7 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
     useEffect(() => {
         const controller = new AbortController();
         listDeliveryWindows(branchId, zoneId, authorization, controller.signal)
-            .then(next => {if (!controller.signal.aborted) setWindows(next);})
+            .then(next => {if (!controller.signal.aborted) {setWindows(next); setLoaded(true); setError("");}})
             .catch(failure => {if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load windows.");});
         return () => controller.abort();
     }, [branchId, zoneId, authorization, refresh]);
@@ -41,11 +44,14 @@ export function DeliveryCapacitySettings({branchId, zoneId, authorization}: {bra
 
     return <div className="mt-6 space-y-3">
         <RecurringDeliverySchedule branchId={branchId} zoneId={zoneId} authorization={authorization} onGenerated={()=>setRefresh(value=>value+1)}/>
+        {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+        {loaded && now > 0 && !error && !windows.some(window => !window.paused && window.reservedCount < window.riderCapacity
+            && Date.parse(window.serviceDate + "T" + window.endsAt + "+05:30") > now) &&
+            <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">No open upcoming delivery windows for this zone. Set a recurring schedule and assign rider availability before accepting delivery orders.</p>}
         <details className="rounded-xl border border-[#d8c9bd] bg-white p-4">
         <summary className="min-h-11 cursor-pointer font-bold">Individual delivery windows</summary>
         <h3 className="font-bold">Delivery windows (IST)</h3>
         <p className="mt-1 text-sm text-[#756763]">Choose a date, time and rider capacity. Open the window when dispatch can use it.</p>
-        {error && <p role="alert" className="mt-2 text-red-800">{error}</p>}
         {notice && <p role="status" className="mt-2 text-[#17645b]">{notice}</p>}
         <div className="mt-3 flex flex-wrap gap-2">{windows.map(window => <button type="button" key={window.id}
             className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => {setDate(window.serviceDate);

@@ -75,7 +75,7 @@ try{
  const firstDetails=page.getByRole('dialog',{name:'Sweet 1',exact:true});await firstDetails.waitFor();
  blocked=true;await page.evaluate(()=>window.dispatchEvent(new Event('online')));
  await page.waitForFunction(()=>document.querySelector('#gokul-product-5').compareDocumentPosition(document.querySelector('#gokul-product-1'))&Node.DOCUMENT_POSITION_FOLLOWING);
- assert.equal(await firstDetails.evaluate(dialog=>dialog.matches(':modal')),true,'moving the open card itself preserves its native modal');
+ assert.equal(await firstDetails.evaluate(dialog=>dialog.open&&dialog.getAttribute('aria-modal')==='true'),true,'moving the open card itself preserves its accessible dialog');
  await firstDetails.getByRole('button',{name:'Close',exact:true}).click();await firstDetails.waitFor({state:'hidden'});
  blocked=false;await page.evaluate(()=>window.dispatchEvent(new Event('online')));
  await pairingEnabled();

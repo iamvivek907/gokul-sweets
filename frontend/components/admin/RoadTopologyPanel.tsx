@@ -139,6 +139,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
 
     async function save(path: string, method: string, message: string, body?: object) {
         if (busy || (drawing && !path.endsWith("/override"))) return;
+        if ((path.endsWith("/status") || path.endsWith("/rollout")) && (loadedRevision !== revision || loadError)) return;
         setBusy(true);
         setError("");
         setFeedback("");
@@ -221,6 +222,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         </div>
         <div className="space-y-3 rounded-xl border border-stone-300 bg-stone-50 p-4" aria-label="Coverage readiness">
             <h3 className="font-bold">{live ? "Coverage is live" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
+            {live && <p className="text-sm text-stone-800">Published road coverage alone does not open checkout. Enable an eligible zone, its products and operating hours, and schedule rider availability.</p>}
             {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
             <dl className="grid gap-2 text-sm">
                 {[["Branch location", center ? "Available" : "Required"], ["Coverage draft", status.draft_id ? "Generated" : "Required"],
@@ -286,7 +288,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             {status.tiers.map(item => {
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
                 if (!zone) return null;
-                return <form key={`${revision}:${item.tier}`} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
+                return <form key={`${loadedRevision}:${item.tier}:${item.enabled}:${item.fee}:${item.minimum}`} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
                         void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
                             enabled: form.get("enabled") === "on", fee: Number(form.get("fee")), minimum: Number(form.get("minimum")),
@@ -295,11 +297,11 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" defaultChecked={item.enabled} /> Open</label>
                     <label className="text-sm">Fee floor ₹<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" defaultValue={item.fee} required /></label>
                     <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" defaultValue={item.minimum} required /></label>
-                    <button className={control} disabled={busy || drawing}>Save tier</button>
+                    <button className={control} disabled={busy || drawing || loadedRevision !== revision || !!loadError}>Save tier</button>
                 </form>;
             })}
         </div>}
-        {status.published_id && <form key={revision} className="flex flex-wrap items-end gap-3"
+        {status.published_id && <form key={`${loadedRevision}:${status.mode}:${status.max_ride_mins}`} className="flex flex-wrap items-end gap-3"
             onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
                 void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
                     pilot: form.get("mode") === "PILOT", rideMins: Number(form.get("rideMins")),
@@ -308,7 +310,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
             <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
                 type="number" min="1" max="30" defaultValue={status.max_ride_mins} required /></label>
-            <button className={control} disabled={busy || drawing}>Save checkout mode</button>
+            <button className={control} disabled={busy || drawing || loadedRevision !== revision || !!loadError}>Save checkout mode</button>
         </form>}
         {products.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Product travel limits</summary>

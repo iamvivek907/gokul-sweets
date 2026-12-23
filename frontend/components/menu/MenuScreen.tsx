@@ -1365,7 +1365,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 `}
             >
 
-                {pickupCheck.features?.contextualStorefrontV2 && <BranchMenuGallery branch={branch} products={allProducts} activeTab={branchTab} onTabChange={setBranchTab} />}
+                {pickupCheck.features?.contextualStorefrontV2 && <BranchMenuGallery deliveryMode={deliveryMode} branch={branch} products={allProducts} activeTab={branchTab} onTabChange={setBranchTab} />}
 
                 {!pickupCheck.features?.contextualStorefrontV2&&<header
                     className="

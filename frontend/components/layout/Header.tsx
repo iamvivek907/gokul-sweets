@@ -13,6 +13,7 @@ import BranchSelector from "@/components/branch/BranchSelector";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {useCart} from "@/hooks/useCart";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import {usesDirectOrderingHome} from "@/lib/entryIntent";
 import CustomerNotificationBell from "@/components/customer/CustomerNotificationBell";
 import CustomerAccountLink from "@/components/customer/CustomerAccountLink";
@@ -21,6 +22,7 @@ import ReferenceWordmark from "./ReferenceWordmark";
 
 export default function Header() {
     const features = useStorefrontFeatures();
+    const locationLabel = modernDeliveryEnabled(features) ? "ORDERING BRANCH" : "PICKUP BRANCH";
     const futuristic = features?.futuristicStorefrontV2 === true || features?.checkoutExperienceV2 === true;
     const {branch} = useSelectedBranch();
     const cart = useCart();
@@ -99,10 +101,10 @@ export default function Header() {
 
                 {futuristic && pathname !== "/branches" && !pathname.startsWith("/checkout/") && <div className="future-branch-control">
                     {features?.cartSwitchPreview || cart.isEmpty
-                        ? <BranchSelector locationControl destination={stayOnPage ? "stay" : "menu"} />
+                        ? <BranchSelector locationControl locationLabel={locationLabel} destination={stayOnPage ? "stay" : "menu"} />
                         : <Link href="/cart" className="gokul-location-control future-branch-review" aria-label="Review cart before changing branch">
                             <span className="gokul-location-pin" aria-hidden="true"><CustomerIcon kind="pin"/></span>
-                            <span className="gokul-location-name"><small><T text="PICKUP BRANCH" /></small><strong>{branch?.name ?? "Choose branch"}</strong></span>
+                            <span className="gokul-location-name"><small><T text={locationLabel} /></small><strong>{branch?.name ?? "Choose branch"}</strong></span>
                             <span className="gokul-location-chevron" aria-hidden="true">⌄</span>
                         <LinkFeedback /></Link>}
                 </div>}

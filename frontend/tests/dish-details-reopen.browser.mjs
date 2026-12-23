@@ -45,6 +45,7 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
    await method.waitFor();
    const activeMode=device==='iPhone 13'?'Delivery':'Pickup';
    assert.equal(await method.locator('[aria-current=true]').innerText(),activeMode);
+   assert.equal(await page.locator('.gokul-branch-intro .gokul-overline').textContent(),activeMode==='Delivery'?'Your delivery menu':'Your pickup menu');
    page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations.push(frame.url());});
    const original=await page.evaluate(()=>({marker:window.dishDocumentMarker,cart:localStorage.getItem('gokul-cart'),bodyPosition:document.body.style.position,bodyOverflow:document.body.style.overflow,rootOverflow:document.documentElement.style.overflow}));
    for(let cycle=0;cycle<36;cycle++){
@@ -74,10 +75,16 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
     assert.equal(await page.locator('.page-content').evaluate(node=>!!node.closest('[inert]')),false,'background is interactive again');
     const after=await page.evaluate(()=>({marker:window.dishDocumentMarker,cart:localStorage.getItem('gokul-cart'),bodyPosition:document.body.style.position,bodyOverflow:document.body.style.overflow,rootOverflow:document.documentElement.style.overflow}));
     assert.deepEqual(after,original,'same document, cart, and scroll-lock state after closing');
-    assert.ok(Math.abs(await page.evaluate(()=>scrollY)-beforeY)<4,'closing must not jump the menu');
+    const afterY=await page.evaluate(()=>scrollY);
+    assert.ok(Math.abs(afterY-beforeY)<4,device+' cycle '+cycle+': closing must not jump the menu ('+beforeY+' → '+afterY+')');
     assert.equal(await method.locator('[aria-current=true]').innerText(),activeMode,'pickup/delivery selector persists');
     assert.deepEqual(errors,[]);assert.deepEqual(navigations,[]);
    }
+   await page.goto(base+'/branches/1');
+   await page.locator('.branch-overview').waitFor();
+   await page.getByRole('heading',{name:'Pickup or delivery',exact:true}).waitFor();
+   assert.equal(await page.getByLabel('Customer footer').getByText('Pickup or delivery',{exact:true}).count(),1);
+   assert.equal(await page.getByLabel('Customer footer').getByText('Pickup only',{exact:true}).count(),0);
    console.log('PASS '+device+' repeated touch dish open/close, focus, document and cart');
   }finally{await context.close();}
  }finally{await browser.close();}

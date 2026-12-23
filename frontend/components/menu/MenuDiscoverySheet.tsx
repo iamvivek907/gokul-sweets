@@ -40,6 +40,9 @@ export default function MenuDiscoverySheet({title,children,onClose,onDismissStar
     changed.forEach(node=>{node.inert=false;});
     root.style.overflow=savedRoot;body.style.overflow=savedBody;
     if(restoreFocusOnClose?.current!==false&&previous?.isConnected)previous.focus({preventScroll:true});
+    // WebKit can scroll the document while focusing an element in a fixed overlay.
+    // Restore the entry coordinates after releasing overflow and returning focus.
+    if(window.scrollX!==x||window.scrollY!==y)window.scrollTo({left:x,top:y,behavior:"instant"});
    };
   }
   const saved={position:body.style.position,top:body.style.top,left:body.style.left,width:body.style.width,overflow:body.style.overflow,rootOverflow:root.style.overflow};

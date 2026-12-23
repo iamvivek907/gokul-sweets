@@ -12,7 +12,7 @@ import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import BranchDetails from "@/components/branch/BranchDetails";
 import {getBranch} from "@/services/branchApi";
 
-export default function BranchMenuGallery({branch, products, activeTab, onTabChange}: {branch: Branch; products: MenuProduct[]; activeTab: "menu" | "details"; onTabChange: (tab: "menu" | "details") => void}) {
+export default function BranchMenuGallery({branch, products, activeTab, onTabChange, deliveryMode = false}: {deliveryMode?: boolean; branch: Branch; products: MenuProduct[]; activeTab: "menu" | "details"; onTabChange: (tab: "menu" | "details") => void}) {
     useTranslation();
     const features = useStorefrontFeatures();
     const branchExperience = features?.branchExperience === true;
@@ -29,10 +29,10 @@ export default function BranchMenuGallery({branch, products, activeTab, onTabCha
 
     return <div className="gokul-branch-gallery menu-order-header" data-branch-tab={activeTab}>
         <div className="gokul-branch-intro">
-            <p className="gokul-overline"><T text="Your pickup menu"/></p>
+            <p className="gokul-overline"><T text={deliveryMode ? "Your delivery menu" : "Your pickup menu"}/></p>
             <h1>{branch.name}</h1>
-            <p><T text="Choose your pickup, find a favourite and make it yours." /></p>
-            <div className="gokul-branch-meta"><span>{[branch.address, branch.city].filter(Boolean).join(", ") || "Your selected pickup branch"}</span>
+            <p><T text={deliveryMode ? "Choose your favourites for delivery." : "Choose your pickup, find a favourite and make it yours."} /></p>
+            <div className="gokul-branch-meta"><span>{[branch.address, branch.city].filter(Boolean).join(", ") || (deliveryMode ? "Your selected branch" : "Your selected pickup branch")}</span>
                 <a href="#gokul-menu-search" className="gokul-branch-menu-cta"><T text="Browse menu" /></a></div>
         </div>
         {activeTab === "menu" && (photos.length ? <div className="gokul-gallery-photos" aria-label="Food from this branch's menu">
