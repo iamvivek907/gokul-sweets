@@ -29,6 +29,8 @@ interface ProductCardProps {
     unavailableForPickup?: boolean;
     pickupMessage?: string;
     pickupChecking?: boolean;
+    additionBlocked?: boolean;
+    additionBusy?: boolean;
     soldOut?: boolean;
     product: MenuProduct;
     ratingSummary: Pick<ProductRatingSummary, "averageRating" | "ratingCount"> | null;
@@ -89,6 +91,8 @@ export default function ProductCard({
     unavailableForPickup = false,
     pickupMessage,
     pickupChecking = false,
+    additionBlocked = false,
+    additionBusy = false,
     product,
     soldOut = product.available === false && product.serviceAvailability?.code === "SOLD_OUT",
     ratingSummary,
@@ -141,6 +145,7 @@ export default function ProductCard({
     return (
         <>
         <article
+            aria-busy={additionBusy || undefined}
             data-sold-out={refined && soldOut ? "true" : undefined}
             onPointerDownCapture={event=>{if(unavailableForPickup&&!pickupChecking&&pickupMessage!=="Checking pickup"&&product.serviceAvailability?.code!=="CHECKING"&&event.target instanceof Element&&event.target.closest("button:disabled"))window.dispatchEvent(new Event("gokul-pickup-attention"));}}
             className={`
@@ -505,7 +510,7 @@ export default function ProductCard({
                         <button
                             data-ordering-target="add"
                             type="button"
-                            disabled={!isAvailable || unavailableForPickup}
+                            disabled={!isAvailable || unavailableForPickup || additionBlocked}
                             tabIndex={
                                 isInCart
                                     ? -1
@@ -621,7 +626,7 @@ export default function ProductCard({
                                                 selectionLabel
                                             }
                                             type="button"
-                                            disabled={!isAvailable || unavailableForPickup}
+                                            disabled={!isAvailable || unavailableForPickup || additionBlocked}
                                             tabIndex={
                                                 isInCart
                                                     ? 0
@@ -692,7 +697,7 @@ export default function ProductCard({
                             <button
                                 type="button"
                                 disabled={
-                                    !isAvailable || unavailableForPickup
+                                    !isAvailable || unavailableForPickup || additionBlocked
                                 }
                                 tabIndex={
                                     isInCart
@@ -732,7 +737,8 @@ export default function ProductCard({
             </div>
 
         </article>
-        {detailsTrigger&&<ProductDetailsSheet restoreFocus={detailsTrigger.element} initialScroll={detailsTrigger.scroll} key={product.id} product={product} onClose={()=>setDetailsTrigger(null)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup?()=>{setDetailsTrigger(null);onAdd(product);}:undefined}/>}
+        {additionBusy&&<p role="status" className="menu-availability-note">Checking delivery availability…</p>}
+        {detailsTrigger&&<ProductDetailsSheet restoreFocus={detailsTrigger.element} initialScroll={detailsTrigger.scroll} key={product.id} product={product} onClose={()=>setDetailsTrigger(null)} blockedReason={unavailableForPickup?pickupMessage:undefined} onAdd={refined&&!isWeighted&&!purchaseControl&&!isInCart&&isAvailable&&!unavailableForPickup&&!additionBlocked?()=>{setDetailsTrigger(null);onAdd(product);}:undefined}/>}
         </>
     );
 }

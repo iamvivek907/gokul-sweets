@@ -23,3 +23,10 @@ test('scheduled arrival expires at the IST instant',()=>{
  assert.equal(arrivalPreferenceIsFuture(pref,new Date('2026-12-23T06:29:59Z')),true);
  assert.equal(arrivalPreferenceIsFuture(pref,new Date('2026-12-23T06:30:00Z')),false);
 });
+test('preferred time inside capacity is rejected before the server-calculated earliest arrival',()=>{
+ const revised=[{...windows[0],earliestArrivalAt:'2026-12-23T12:42:01'}];
+ const pref={date:'2026-12-23',time:'12:42',branchId:1};
+ assert.equal(chooseDeliveryWindow(revised,pref),undefined);
+ assert.equal(chooseDeliveryWindow(revised,{...pref,time:'12:43'}).id,2);
+ assert.match(exportsObject.formatArrivalWindow(revised[0]),/12:43/);
+});

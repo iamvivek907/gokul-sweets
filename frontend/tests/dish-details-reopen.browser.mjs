@@ -51,15 +51,21 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
    for(let cycle=0;cycle<36;cycle++){
     const id=[1,1,2,3,15,15][cycle%6];
     const trigger=page.getByRole('button',{name:'View details · Dish '+id,exact:true});
-    await trigger.evaluate(node=>node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
-    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
-    // Use a physical viewport tap rather than locator.tap(), which may perform
-    // another automatic scroll on WebKit after scrollIntoViewIfNeeded.
-    const box=await trigger.boundingBox();
-    const viewport=page.viewportSize();
-    const x=Math.min(viewport.width-1,Math.max(1,box.x+box.width/2));
-    const y=Math.min(viewport.height-1,Math.max(1,box.y+box.height/2));
-    assert.equal(await trigger.evaluate((node,{x,y})=>node.contains(document.elementFromPoint(x,y)),{x,y}),true,'touch must land on the dish card');
+    // WebKit can finish scroll/focus restoration over several animation frames.
+    // Require a real, stable hit target before tapping; never bypass an overlay with JS click.
+    let hit;
+    for(let frame=0;frame<20;frame++){
+     if(frame%5===0)await trigger.evaluate(node=>node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+     hit=await trigger.evaluate(node=>{
+      const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const target=document.elementFromPoint(x,y);
+      return {x,y,landed:node.contains(target),target:target?.outerHTML.slice(0,200)};
+     });
+     if(hit.landed)break;
+    }
+    assert.equal(hit.landed,true,device+' cycle '+cycle+': touch must land on the dish card; target='+hit.target);
+    const {x,y}=hit;
     const beforeY=await page.evaluate(()=>scrollY);
     await page.touchscreen.tap(x,y);
     const dialog=page.getByRole('dialog',{name:'Dish '+id,exact:true});

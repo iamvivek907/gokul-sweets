@@ -106,7 +106,8 @@ public class RoadDeliveryRecommendation {
                                 request.serviceDate(),
                                 request.items(),
                                 request.latitude(),
-                                request.longitude());
+                                request.longitude(),
+                                request.preferredArrival());
                 price(candidate, route).ifPresent(viable::add);
             }
             return viable.stream()

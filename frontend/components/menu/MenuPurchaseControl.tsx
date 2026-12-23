@@ -8,7 +8,7 @@ export default function MenuPurchaseControl({name,quantity,label,addLabel,blocke
   {quantity>0?<div role="group" aria-label={`${name} quantity: ${label??quantity}`}>
    <button type="button" aria-label={`Remove one ${name}`} onClick={onDecrease}>−</button>
    {onManage?<button type="button" className="menu-purchase-value" aria-label={`Manage ${name}. Currently ${label??quantity}`} onClick={onManage}>{label??quantity}</button>:<span>{label??quantity}</span>}
-   <button type="button" disabled={blocked||busy} aria-label={`Add one more ${name}`} onClick={onAdd}>+</button>
-  </div>:<button type="button" disabled={blocked||busy} aria-label={addLabel??`Add ${name} to cart`} onClick={()=>{menuTapFeedback();onAdd();}}><T text="Add"/></button>}
+   <button type="button" disabled={blocked||busy} aria-label={`Add one more ${name}`} onClick={onAdd}>{busy?"…":"+"}</button>
+  </div>:<button type="button" disabled={blocked||busy} aria-label={addLabel??`Add ${name} to cart`} onClick={()=>{menuTapFeedback();onAdd();}}><T text={busy?"Checking…":"Add"}/></button>}
  </div>;
 }

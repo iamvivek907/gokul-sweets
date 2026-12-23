@@ -537,7 +537,7 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
             long branchProduct =
                     jdbc.queryForObject(
                             "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?)"
-                                + " RETURNING id",
+                                    + " RETURNING id",
                             Long.class,
                             branch,
                             sku);

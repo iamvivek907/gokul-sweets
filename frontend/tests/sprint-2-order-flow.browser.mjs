@@ -212,6 +212,7 @@ try {
             const window = expectedQuoteLatitude === 26.84
                 ? {id: 4, serviceDate: requestedDate, startsAt: "17:00", endsAt: "18:00"}
                 : {id: 5, serviceDate: requestedDate, startsAt: "18:00", endsAt: "19:00"};
+            if (modernDelivery) window.earliestArrivalAt = requestedDate + "T18:20:00";
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
@@ -1031,7 +1032,9 @@ try {
     const modernRequest = (await modernQuote).postDataJSON();
     assert.equal(modernRequest.latitude,26.85);
     assert.equal(modernRequest.longitude,80.94);
+    assert.equal(modernRequest.preferredArrival,"18:30");
     await page.getByText("Estimated arrival",{exact:true}).waitFor();
+    await page.getByText(/6:20.*7:00/).waitFor();
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();

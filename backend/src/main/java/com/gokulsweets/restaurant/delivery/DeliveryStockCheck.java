@@ -219,7 +219,8 @@ public class DeliveryStockCheck {
                                     && end.isAfter(start)
                                     && !date.atTime(start).isBefore(snapshot.earliest())
                                     && !date.atTime(end).isBefore(earliestArrival)
-                                    && fitsServiceWindow(cart, date, start, end, requestItems));
+                                    && fitsServiceWindow(cart, date, start, end, requestItems),
+                    earliestArrival);
         } finally {
             MethodTiming.finish(
                     started,
@@ -347,7 +348,14 @@ public class DeliveryStockCheck {
     private record StockSnapshot(Check daily, LocalDateTime earliest, boolean futurePlanMissing) {}
 
     /** Immutable request-local stock decision and interval evaluator. */
-    public record QuoteStock(Check daily, BiPredicate<LocalTime, LocalTime> windowAvailable) {}
+    public record QuoteStock(
+            Check daily,
+            BiPredicate<LocalTime, LocalTime> windowAvailable,
+            LocalDateTime earliestArrival) {
+        public QuoteStock(Check daily, BiPredicate<LocalTime, LocalTime> windowAvailable) {
+            this(daily, windowAvailable, null);
+        }
+    }
 
     /**
      * Immutable check data contract.

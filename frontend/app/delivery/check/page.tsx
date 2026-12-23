@@ -56,7 +56,7 @@ type CapacityCheckRequest = Omit<DeliveryCartCheck, "latitude" | "longitude"> & 
     latitude: number | null;
     longitude: number | null;
 };
-type Quote = {provisionalWindows: {id: number; serviceDate: string; startsAt: string; endsAt: string}[];
+type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[];
     orderable: boolean; notice: string; unavailableProductIds?: number[]; coverageStatus?: string;
     road?: {branchName: string; minimum: number};
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
@@ -97,6 +97,7 @@ function DeliveryFlow() {
     const [serviceDate, setServiceDate] = useState("");
     const [arrivalTime, setArrivalTime] = useState("12:00");
     const [pinRevision, setPinRevision] = useState(0);
+    const lastAutoQuoteKey = useRef("");
     const [pending, setPending] = useState(false);
     const [quote, setQuote] = useState<Quote | null>(null);
     const [alternative, setAlternative] = useState<{option: DeliveryOption; request: CapacityCheckRequest; fingerprint: string}>();
@@ -213,6 +214,7 @@ function DeliveryFlow() {
     useEffect(() => {
         if (!features?.deliveryCheckout) return;
         function invalidateAccount(reason: "identity" | "history" | "foreground") {
+            lastAutoQuoteKey.current = "";
             setAddressBook(null);
             setSavedAddressError("");
             setIdentity(null);
@@ -706,6 +708,7 @@ function DeliveryFlow() {
                 return;
             }
             const request = {branchId: cart.branchId, locality: area, postalCode, serviceDate: serviceDate || features.today,
+                preferredArrival: modernDeliveryEnabled(features) ? getDeliveryLocationDraft()?.arrivalPreference?.time : undefined,
                 latitude: features.deliveryAddressBoundaries ? point?.latitude ?? null : null,
                 longitude: features.deliveryAddressBoundaries ? point?.longitude ?? null : null,
                 items: cart.items.map(item => ({productId: item.product.id,
@@ -983,8 +986,7 @@ function DeliveryFlow() {
         || serviceDate > businessDateOffset(Math.min(features.futureOrderingDays, 30))
         || (preference && !scheduleOnly && !arrivalPreferenceIsFuture(preference))));
     const autoQuoteKey = JSON.stringify([activeCartKey,serviceDate,devicePoint?.latitude,devicePoint?.longitude,
-        locality,postalCode,pinRevision]);
-    const lastAutoQuoteKey = useRef("");
+        locality,postalCode,pinRevision,identityRevision,preference?.time]);
     const legacyAutoQuote = useRef(false);
     const selectedArrival = quote?.provisionalWindows.find(window => window.id === selectedWindowId);
 
@@ -1266,7 +1268,7 @@ function DeliveryFlow() {
                             {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
                                 onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
                             <form onSubmit={reviewPrice}>
-                                {modernDelivery && selectedArrival ? <div className={styles.result}><strong>Estimated arrival</strong><p>{formatArrivalWindow(selectedArrival)} IST</p></div> : <fieldset className={styles.windows}>
+                                {modernDelivery && selectedArrival ? <div className={styles.result}><strong>Estimated arrival</strong><p>{formatArrivalWindow(accepted?.quote.earliestArrivalAt && accepted.quote.windowId === selectedArrival.id ? {...selectedArrival, earliestArrivalAt:accepted.quote.earliestArrivalAt} : selectedArrival)} IST</p></div> : <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>
                                     {quote.provisionalWindows.map(window => <label key={window.id} className={styles.window}>
                                         <input type="radio" name="delivery-window" value={window.id}

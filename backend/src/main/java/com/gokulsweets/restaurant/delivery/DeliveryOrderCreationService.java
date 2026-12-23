@@ -490,6 +490,10 @@ WHERE i.idempotency_key=? AND o.fulfillment_type='DELIVERY' AND o.delivery_relea
             append(canonical, String.valueOf(quote.branchId()));
             append(canonical, String.valueOf(request.windowId()));
             append(canonical, quote.serviceDate().toString());
+            if (quote.preferredArrival() != null) {
+                append(canonical, "preferred-arrival");
+                append(canonical, quote.preferredArrival().toString());
+            }
             append(canonical, quote.locality().trim());
             append(canonical, quote.postalCode());
             append(canonical, String.valueOf(quote.latitude()));

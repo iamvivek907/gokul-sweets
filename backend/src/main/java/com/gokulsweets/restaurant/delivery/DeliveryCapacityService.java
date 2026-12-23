@@ -342,15 +342,15 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
                         request.serviceDate(),
                         items,
                         request.latitude(),
-                        request.longitude());
+                        request.longitude(),
+                        preferredArrival);
         try {
             var result = road == null ? quote(batch, null, true) : reservationQuote(batch, road);
             return result.provisionalWindows().stream()
                     .anyMatch(
                             window ->
                                     preferredArrival == null
-                                            || (!preferredArrival.isBefore(window.startsAt())
-                                                    && preferredArrival.isBefore(window.endsAt())));
+                                            || window.supportsArrival(preferredArrival));
         } catch (IllegalArgumentException invalidProduct) {
             return false;
         }
@@ -606,7 +606,9 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                     jdbc.query(
                             """
 SELECT w.id, w.zone_id, w.service_date, w.starts_at, w.ends_at,
-       w.rider_capacity, w.reserved_count, w.paused
+       w.rider_capacity, w.reserved_count, w.paused,
+       greatest(w.service_date + w.starts_at,
+                greatest(w.service_date + b.opening_time, ?::timestamp) + ? * interval '1 second') AS earliest_arrival
 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
 JOIN branches b ON b.id = z.branch_id
 WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
@@ -626,7 +628,10 @@ ORDER BY w.starts_at
                                             rs.getTime("ends_at").toLocalTime(),
                                             rs.getInt("rider_capacity"),
                                             rs.getInt("reserved_count"),
-                                            rs.getBoolean("paused")),
+                                            rs.getBoolean("paused"),
+                                            rs.getTimestamp("earliest_arrival").toLocalDateTime()),
+                            firstPayableStart,
+                            readyAndRideSeconds,
                             zoneId,
                             Date.valueOf(request.serviceDate()),
                             businessNow,
@@ -638,21 +643,29 @@ ORDER BY w.starts_at
                                             !latestPaymentAt(window, road)
                                                     .isBefore(firstPayableStart))
                             .toList();
+            // One capacity lookup for the candidate date, rather than one query per window.
+            var riderEligibleIds =
+                    flags.isDeliveryDispatchPilot() && !payableWindows.isEmpty()
+                            ? new java.util.HashSet<>(
+                                    jdbc.queryForList(
+                                            """
+SELECT w.id FROM delivery_capacity_windows w
+JOIN delivery_rider_availability a ON a.window_id = w.id AND a.available
+JOIN delivery_pilot_riders r ON r.id = a.rider_id AND r.active AND r.branch_id = ?
+WHERE w.zone_id = ? AND w.service_date = ?
+GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
+""",
+                                            Long.class,
+                                            request.branchId(),
+                                            zoneId,
+                                            Date.valueOf(request.serviceDate())))
+                            : java.util.Set.<Long>of();
             var riderWindows =
                     payableWindows.stream()
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()
-                                                    || jdbc.queryForObject(
-                                                                    """
-SELECT count(*) FROM delivery_rider_availability a
-JOIN delivery_pilot_riders r ON r.id = a.rider_id
-WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
-""",
-                                                                    Integer.class,
-                                                                    window.id(),
-                                                                    request.branchId())
-                                                            > window.reservedCount())
+                                                    || riderEligibleIds.contains(window.id()))
                             .toList();
             var windows =
                     riderWindows.stream()
@@ -661,6 +674,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                             stockQuote
                                                     .windowAvailable()
                                                     .test(window.startsAt(), window.endsAt()))
+                            .map(window -> window.withStockArrival(stockQuote.earliestArrival()))
+                            .filter(
+                                    window ->
+                                            !window.earliestArrivalAt()
+                                                    .isAfter(
+                                                            window.serviceDate()
+                                                                    .atTime(window.endsAt())))
+                            .filter(
+                                    window ->
+                                            request.preferredArrival() == null
+                                                    || window.supportsArrival(
+                                                            request.preferredArrival()))
                             .toList();
             String notice;
             if (!windows.isEmpty()) {
@@ -832,7 +857,52 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             LocalTime endsAt,
             int riderCapacity,
             int reservedCount,
-            boolean paused) {}
+            boolean paused,
+            LocalDateTime earliestArrivalAt) {
+        public Window(
+                long id,
+                long zoneId,
+                LocalDate serviceDate,
+                LocalTime startsAt,
+                LocalTime endsAt,
+                int riderCapacity,
+                int reservedCount,
+                boolean paused) {
+            this(
+                    id,
+                    zoneId,
+                    serviceDate,
+                    startsAt,
+                    endsAt,
+                    riderCapacity,
+                    reservedCount,
+                    paused,
+                    null);
+        }
+
+        Window withStockArrival(LocalDateTime stockArrival) {
+            if (stockArrival == null
+                    || (earliestArrivalAt != null && !stockArrival.isAfter(earliestArrivalAt)))
+                return this;
+            return new Window(
+                    id,
+                    zoneId,
+                    serviceDate,
+                    startsAt,
+                    endsAt,
+                    riderCapacity,
+                    reservedCount,
+                    paused,
+                    stockArrival);
+        }
+
+        boolean supportsArrival(LocalTime arrival) {
+            return !arrival.isBefore(startsAt)
+                    && arrival.isBefore(endsAt)
+                    && (earliestArrivalAt == null
+                            || !serviceDate.atTime(arrival).isBefore(earliestArrivalAt));
+        }
+    }
 
     /**
      * Immutable quote request data contract.
@@ -852,7 +922,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             @NotNull LocalDate serviceDate,
             @NotEmpty @Size(max = 50) List<@NotNull @Valid CreateOrderItemRequest> items,
             Double latitude,
-            Double longitude) {
+            Double longitude,
+            LocalTime preferredArrival) {
+        public QuoteRequest(
+                long branchId,
+                String locality,
+                String postalCode,
+                LocalDate serviceDate,
+                List<CreateOrderItemRequest> items,
+                Double latitude,
+                Double longitude) {
+            this(branchId, locality, postalCode, serviceDate, items, latitude, longitude, null);
+        }
 
         /**
          * Creates a quote request instance.

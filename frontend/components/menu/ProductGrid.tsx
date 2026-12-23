@@ -21,6 +21,7 @@ import type {
 
 
 interface ProductGridProps {
+    deliveryBusyId?: number|null;
     pairingSeed?:number;
     pairing?:ReactNode;
     afterLeadingRows?:ReactNode;
@@ -60,6 +61,7 @@ interface ProductGridProps {
 
 
 export default function ProductGrid({
+    deliveryBusyId,
     pairingSeed,
     pairing,
     afterLeadingRows,
@@ -138,7 +140,7 @@ export default function ProductGrid({
         if(row.group&&row.products)return <Fragment key={row.group.key}><div id={`gokul-product-${product.id}`} data-menu-product-card tabIndex={-1} className="relative min-w-0 scroll-mt-24">
             {/* Every size remains a link destination at the shared card's position. */}
             {Array.from(new Set(row.products.map(option=>option.id))).filter(id=>id!==product.id).map(id=><span key={id} id={`gokul-product-${id}`} aria-hidden="true" className="pointer-events-none absolute left-0 top-0 h-px w-px scroll-mt-24"/>)}
-            <MobilePortionCard compact={compactGroups} group={row.group} products={row.products} quantities={quantities} onAdd={onAdd} onIncrease={onIncrease} onDecrease={onDecrease} ratings={ratingSummaries} loading={ratingsLoading} pickupItems={pickupItems} dateAware={dateAware} pickupChecking={pickupChecking} pickupStatusMessage={pickupStatusMessage}/></div>{pairing&&row.products.some(p=>p.id===pairingSeed)&&<div className="menu-grid-pairing">{pairing}</div>}</Fragment>;
+            <MobilePortionCard deliveryBusyId={deliveryBusyId} compact={compactGroups} group={row.group} products={row.products} quantities={quantities} onAdd={onAdd} onIncrease={onIncrease} onDecrease={onDecrease} ratings={ratingSummaries} loading={ratingsLoading} pickupItems={pickupItems} dateAware={dateAware} pickupChecking={pickupChecking} pickupStatusMessage={pickupStatusMessage}/></div>{pairing&&row.products.some(p=>p.id===pairingSeed)&&<div className="menu-grid-pairing">{pairing}</div>}</Fragment>;
         const pickup = pickupById.get(product.id);
         const unavailable = !!dateAware && (pickupChecking || pickup?.available !== true);
         return (
@@ -150,6 +152,8 @@ export default function ProductGrid({
                     </span>
                 )}
                 <ProductCard
+                    additionBlocked={deliveryBusyId!=null}
+                    additionBusy={deliveryBusyId===product.id}
                     premium={portionGroups!==undefined&&compactGroups}
                     refined={refined}
                     unavailableForPickup={unavailable}

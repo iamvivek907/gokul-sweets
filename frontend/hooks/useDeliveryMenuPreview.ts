@@ -5,7 +5,7 @@ import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/de
 import {arrivalPreferenceIsFuture, chooseDeliveryWindow, type ArrivalWindow} from "@/lib/deliveryArrival";
 import {datedMenuAvailable, menuServiceDeadline} from "@/lib/datedMenuAvailability";
 import {businessDateOffset} from "@/lib/businessTime";
-import {apiClient} from "@/services/apiClient";
+import {apiClient, ApiError} from "@/services/apiClient";
 import type {MenuProduct} from "@/types/menu";
 
 export type DeliveryPreviewItem = {productId: number; quantity: number | null; weightGrams: number | null};
@@ -48,12 +48,20 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
             try {
                 for (let i = 0; i < items.length; i += 50) {
                     const url = "/api/storefront/delivery/menu-preview" + (preference ? "?preferredArrival=" + encodeURIComponent(preference.time) : "");
-                    const response = await apiClient<{availableProductIds: number[]}>(url, {
+                    const fetchBatch = () => apiClient<{availableProductIds: number[]}>(url, {
                         method: "POST", credentials: "omit",
                         body: JSON.stringify({branchId, locality: location.locality, postalCode: location.postalCode,
                             serviceDate: date, ...location.point, items: items.slice(i, i + 50)}),
                         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
                     });
+                    let response;
+                    try {response=await fetchBatch();}
+                    catch (error) {
+                        if (!(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || controller.signal.aborted) throw error;
+                        await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(5000,Math.max(1000,error.retryAfterMs??1500))));
+                        if(controller.signal.aborted)return;
+                        response=await fetchBatch();
+                    }
                     response.availableProductIds.forEach(id => ids.add(id));
                 }
                 if (!controller.signal.aborted) {
@@ -64,8 +72,8 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                 if (!controller.signal.aborted) {setClock(Date.now());setFailure(scope);}
             }
         };
-        void check();
-        return () => controller.abort();
+        const timer=window.setTimeout(()=>void check(),150);
+        return () => {window.clearTimeout(timer);controller.abort();};
     }, [enabled, location, branchId, expired, items, itemKey, date, preference, revision]);
     const matches = (value: Scope | undefined) => enabled && !expired && !!value && value.location === location
         && value.branchId === branchId && value.date === date && value.itemKey === itemKey;
@@ -87,7 +95,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
             if (!requested.length || requested.length > 50) return false;
             const response = await apiClient<{provisionalWindows: ArrivalWindow[]}>("/api/storefront/delivery/quote", {
                 method: "POST", credentials: "omit", body: JSON.stringify({branchId, locality: location.locality,
-                    postalCode: location.postalCode, serviceDate: date, ...location.point, items: requested}),
+                    postalCode: location.postalCode, serviceDate: date, preferredArrival: preference?.time, ...location.point, items: requested}),
                 signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
             });
             return !signal.aborted && getDeliveryLocationDraft() === location

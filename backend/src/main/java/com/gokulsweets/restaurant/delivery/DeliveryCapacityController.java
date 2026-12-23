@@ -79,6 +79,9 @@ public class DeliveryCapacityController {
         }
     }
 
+    private final java.util.concurrent.Semaphore quotePermits =
+            new java.util.concurrent.Semaphore(4);
+
     /**
      * Handles {@code POST /api/storefront/delivery/quote} for delivery capacity.
      *
@@ -94,7 +97,13 @@ public class DeliveryCapacityController {
                         "quote(DeliveryCapacityService.QuoteRequest)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
-            return ResponseEntity.ok(capacity.quote(request));
+            if (!quotePermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "3").build();
+            try {
+                return ResponseEntity.ok(capacity.quote(request));
+            } finally {
+                quotePermits.release();
+            }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -105,7 +114,7 @@ public class DeliveryCapacityController {
 
     // Protect the public advisory endpoint from exhausting backend worker/DB capacity.
     private final java.util.concurrent.Semaphore menuPreviewPermits =
-            new java.util.concurrent.Semaphore(4);
+            new java.util.concurrent.Semaphore(2);
 
     /** Checks minimum portions without holding inventory or rider capacity. */
     @PostMapping("/api/storefront/delivery/menu-preview")

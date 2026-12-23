@@ -117,6 +117,31 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
                 .containsExactly(product);
         assertThat(service.menuPreview(quote, LocalTime.of(11, 0)).availableProductIds()).isEmpty();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(10, 42)));
+        assertThat(service.quote(quote).provisionalWindows())
+                .singleElement()
+                .extracting(DeliveryCapacityService.Window::earliestArrivalAt)
+                .isEqualTo(TODAY.atTime(10, 42));
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
+                .isEmpty();
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 45)).availableProductIds())
+                .containsExactly(product);
+        var early =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "Hazratganj",
+                        "226001",
+                        TODAY,
+                        items,
+                        null,
+                        null,
+                        LocalTime.of(10, 30));
+        assertThat(service.quote(early).provisionalWindows()).isEmpty();
         flags.setDeliveryDispatchPilot(true);
         var withoutRider = service.quote(quote);
         assertThat(withoutRider.provisionalWindows()).isEmpty();

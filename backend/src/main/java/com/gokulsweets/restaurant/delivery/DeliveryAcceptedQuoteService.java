@@ -107,7 +107,8 @@ public class DeliveryAcceptedQuoteService {
             String paymentFee,
             String paymentFeeTax,
             String paymentFeeRate,
-            Attempt attempt) {
+            Attempt attempt,
+            String earliestArrivalAt) {
 
         /**
          * Creates a quote instance.
@@ -157,6 +158,7 @@ public class DeliveryAcceptedQuoteService {
                     "0.00",
                     "0.00",
                     "0.00",
+                    null,
                     null);
         }
     }
@@ -225,7 +227,10 @@ public class DeliveryAcceptedQuoteService {
                     price.paymentFee().toPlainString(),
                     price.paymentFeeTax().toPlainString(),
                     price.paymentFeeRate().toPlainString(),
-                    issueAttempt(expiry));
+                    issueAttempt(expiry),
+                    window.earliestArrivalAt() == null
+                            ? null
+                            : window.earliestArrivalAt().toString());
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
@@ -394,6 +399,10 @@ public class DeliveryAcceptedQuoteService {
             append(value, Long.toString(quote.branchId()));
             append(value, Long.toString(request.windowId()));
             append(value, quote.serviceDate().toString());
+            if (quote.preferredArrival() != null) {
+                append(value, "preferred-arrival");
+                append(value, quote.preferredArrival().toString());
+            }
             append(value, window.startsAt().toString());
             append(value, window.endsAt().toString());
             append(value, quote.locality().trim());
