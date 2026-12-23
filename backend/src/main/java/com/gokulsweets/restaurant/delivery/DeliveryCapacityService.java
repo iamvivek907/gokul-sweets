@@ -623,6 +623,30 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         spatial == null ? null : "STOCK_UNAVAILABLE",
                         spatial == null ? null : spatial.pickup(),
                         null);
+            // ASAP is a current-menu request, not an implicit preorder for a dish whose
+            // service hours have not begun. Explicit scheduled arrivals use their own interval.
+            if (road != null
+                    && stockQuote.serviceIntervals() != null
+                    && !future
+                    && request.preferredArrival() == null
+                    && (businessNow.isBefore(opensAt)
+                            || stockQuote
+                                    .serviceIntervals()
+                                    .apply(businessNow, businessNow.plusNanos(1))
+                                    .stream()
+                                    .noneMatch(
+                                            period ->
+                                                    !businessNow.isBefore(period.start())
+                                                            && businessNow.isBefore(period.end()))))
+                return new Quote(
+                        List.of(),
+                        false,
+                        "Some items are not available for delivery right now. Schedule for later"
+                                + " or review your cart.",
+                        List.of(),
+                        spatial == null ? null : "PRODUCT_UNAVAILABLE",
+                        spatial == null ? null : spatial.pickup(),
+                        null);
             // A delivery window represents arrival. Preparation may begin before it opens.
             long readyAndRideSeconds =
                     road == null ? 0 : road.preparationMins() * 60L + road.travelSeconds();

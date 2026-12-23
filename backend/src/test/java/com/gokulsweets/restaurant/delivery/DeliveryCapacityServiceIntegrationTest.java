@@ -223,6 +223,30 @@ class DeliveryCapacityServiceIntegrationTest {
                 .thenReturn(
                         new DeliveryStockCheck.QuoteStock(
                                 new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> false,
+                                TODAY.atTime(10, 35),
+                                5 * 60,
+                                (from, until) ->
+                                        List.of(
+                                                new DeliveryTiming.Interval(
+                                                        TODAY.atTime(10, 30),
+                                                        TODAY.atTime(10, 55)))));
+        assertThat(midWindow.quote(pinned, road).provisionalWindows()).isEmpty();
+        var later =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "HAZRATGANJ",
+                        "226001",
+                        TODAY,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(10, 45));
+        assertThat(midWindow.quote(later, road).provisionalWindows()).hasSize(1);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
                                 (start, end) -> true,
                                 TODAY.atTime(10, 42)));
         var longRoute =
