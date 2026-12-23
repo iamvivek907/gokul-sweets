@@ -7,6 +7,7 @@ export type DeliveryLocationDraft = {
     postalCode: string;
     addressLine: string;
     point: {latitude: number; longitude: number};
+    arrivalPreference?: {date: string; time: string; branchId: number};
     schedule?: {date: string; startsAt: string; windowId: number; branchId: number; fingerprint: string; label: string};
 };
 

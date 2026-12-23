@@ -103,6 +103,17 @@ public class DeliveryCapacityController {
         }
     }
 
+    /** Checks minimum portions without holding inventory or rider capacity. */
+    @PostMapping("/api/storefront/delivery/menu-preview")
+    public ResponseEntity<DeliveryCapacityService.MenuPreview> menuPreview(
+            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request,
+            @org.springframework.web.bind.annotation.RequestParam(name = "preferredArrival", required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
+            java.time.LocalTime preferredArrival) {
+        if (!capacity.enabled()) return ResponseEntity.notFound().build();
+        return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+    }
+
     /** Finds a better eligible branch without reserving stock, capacity or payment. */
     @PostMapping("/api/storefront/delivery/alternatives")
     public ResponseEntity<RoadDeliveryRecommendation.Option> alternatives(

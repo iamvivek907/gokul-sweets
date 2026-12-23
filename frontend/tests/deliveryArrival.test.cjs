@@ -1,0 +1,25 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const ts=require('typescript'),fs=require('node:fs'),vm=require('node:vm');
+const exportsObject={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/deliveryArrival.ts','utf8'),
+ {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:exportsObject});
+const {chooseDeliveryWindow,arrivalPreferenceIsFuture}=exportsObject;
+const windows=[{id:2,serviceDate:'2026-12-23',startsAt:'12:00:00',endsAt:'13:00:00'},
+ {id:1,serviceDate:'2026-12-23',startsAt:'11:00:00',endsAt:'12:00:00'}];
+test('ASAP picks earliest eligible capacity without mutating quote',()=>{
+ assert.equal(chooseDeliveryWindow(windows).id,1);
+ assert.equal(windows[0].id,2);
+ assert.equal(chooseDeliveryWindow([]),undefined);
+});
+test('scheduled arrival selects only a matching half-open window, never a later date',()=>{
+ const pref={date:'2026-12-23',time:'12:00',branchId:1};
+ assert.equal(chooseDeliveryWindow(windows,pref).id,2);
+ assert.equal(chooseDeliveryWindow(windows,{...pref,time:'13:00'}),undefined);
+ assert.equal(chooseDeliveryWindow(windows,{...pref,date:'2026-12-24'}),undefined);
+});
+test('scheduled arrival expires at the IST instant',()=>{
+ const pref={date:'2026-12-23',time:'12:00',branchId:1};
+ assert.equal(arrivalPreferenceIsFuture(pref,new Date('2026-12-23T06:29:59Z')),true);
+ assert.equal(arrivalPreferenceIsFuture(pref,new Date('2026-12-23T06:30:00Z')),false);
+});

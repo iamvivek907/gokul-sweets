@@ -241,3 +241,26 @@ html:lang(hi) :is(h1,h2,h3){line-height:1.4;font-weight:700}html:lang(hi) .langu
 .gokul-admin-shell .gokul-admin-primary:active { background:#102e2b; color:#fff; }
 .gokul-admin-shell .gokul-admin-primary:focus-visible { outline:3px solid #980c31; outline-offset:3px; }
 .menu-product-details .dish-details-add { width:100%; min-height:48px; border-radius:10px; background:#980c31; color:#fff; font-weight:700; }
+
+.menu-delivery-status {
+    margin: 8px 16px;
+    padding: 12px 16px;
+    border: 1px solid #ddd1d3;
+    border-radius: 12px;
+    color: #33232a;
+    background: #fff;
+    overflow-wrap: anywhere;
+}
+.menu-delivery-status :is(a,button) {
+    color: #861432;
+    font-weight: 650;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+}
+.menu-delivery-status :is(a,button):focus-visible {
+    outline: 2px solid #861432;
+    outline-offset: 3px;
+}

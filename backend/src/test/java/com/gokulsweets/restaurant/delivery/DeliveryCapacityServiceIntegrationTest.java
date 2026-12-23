@@ -113,10 +113,14 @@ class DeliveryCapacityServiceIntegrationTest {
                 .extracting(DeliveryCapacityService.Window::id)
                 .isEqualTo(window.id());
         assertThat(service.quote(quote).orderable()).isFalse();
+        assertThat(service.menuPreview(quote, null).availableProductIds()).containsExactly(product);
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds()).containsExactly(product);
+        assertThat(service.menuPreview(quote, LocalTime.of(11, 0)).availableProductIds()).isEmpty();
         flags.setDeliveryDispatchPilot(true);
         var withoutRider = service.quote(quote);
         assertThat(withoutRider.provisionalWindows()).isEmpty();
         assertThat(withoutRider.notice()).contains("No rider is available");
+        assertThat(service.menuPreview(quote, null).availableProductIds()).isEmpty();
         long rider =
                 jdbc.queryForObject(
                         "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,?)"

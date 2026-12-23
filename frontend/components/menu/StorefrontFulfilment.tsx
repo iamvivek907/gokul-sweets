@@ -21,6 +21,7 @@ export default function StorefrontFulfilment({home = false}: {home?: boolean}) {
     if (!modernDeliveryEnabled(features)) return null;
     const locationHref = home ? "/delivery/check?location=1&from=home" : "/delivery/check?location=1";
     const schedule = draft?.schedule;
+    const preference = draft?.arrivalPreference;
     const matches = !!schedule && schedule.branchId === cart.branchId
         && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
         && schedule.fingerprint === createCartFingerprint(cart.items) && deliveryScheduleIsFuture(schedule, now);
@@ -41,8 +42,8 @@ export default function StorefrontFulfilment({home = false}: {home?: boolean}) {
             </Link>
             {cart.meals?.length ? <div className="storefront-fulfilment-time"><p role="status"><T text="App-exclusive meals currently support pickup only."/></p><button type="button" onClick={()=>setDeliveryLocationDraft(undefined)}><T text="Switch to pickup"/></button></div>
                 : <div className="storefront-fulfilment-time">
-                    <span>{matches ? `${schedule.date} · ${schedule.label}` : <T text="Delivery time confirmed at checkout"/>}</span>
-                    {cart.items.length > 0 && <Link href="/delivery/check?schedule=1"><T text={schedule && !matches ? "Recheck delivery time" : "Schedule delivery"}/></Link>}
+                    <span>{preference ? `${preference.date} · ${preference.time} IST` : matches ? `${schedule.date} · ${schedule.label}` : <T text="As soon as possible"/>}</span>
+                    <Link href="/delivery/check?schedule=1"><T text={preference ? "Change time" : "Schedule for later"}/></Link>
                 </div>}
         </> : <>
             {branch && !home && <p><T text="Collect from"/> · {branch.name}</p>}
