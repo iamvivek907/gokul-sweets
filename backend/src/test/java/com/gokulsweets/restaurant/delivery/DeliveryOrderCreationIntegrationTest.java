@@ -137,7 +137,14 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var items = List.of(new CreateOrderItemRequest(productId, 1, null));
         var quote =
                 new DeliveryCapacityService.QuoteRequest(
-                        branchId, "Hazratganj", "226001", date, items, 26.85, 80.94);
+                        branchId,
+                        "Hazratganj",
+                        "226001",
+                        date,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(11, 45));
         var window =
                 new DeliveryCapacityService.Window(
                         windowId,
@@ -307,6 +314,14 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         assertThat(saved.getDeliveryReleaseKeyHash())
                 .isEqualTo(DeliveryOrderCreationService.digest(releaseKey.toString()))
                 .isNotEqualTo(releaseKey.toString());
+        assertThat(saved.getDeliveryPreferredArrival()).isEqualTo(LocalTime.of(11, 45));
+        assertThat(
+                        jdbc.queryForObject(
+                                        "SELECT delivery_preferred_arrival FROM orders WHERE id = ?",
+                                        java.sql.Time.class,
+                                        saved.getId())
+                                .toLocalTime())
+                .isEqualTo(LocalTime.of(11, 45));
         assertThat(saved.getPickupSlot()).isNull();
         assertThat(saved.getItems()).hasSize(1);
         var kitchenWindow = deliveryWindows.require(saved);

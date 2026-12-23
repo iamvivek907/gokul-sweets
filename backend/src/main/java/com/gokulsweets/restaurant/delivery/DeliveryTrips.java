@@ -97,7 +97,8 @@ public class DeliveryTrips {
             String address,
             String customerPhone,
             Double latitude,
-            Double longitude) {
+            Double longitude,
+            LocalTime preferredArrival) {
         /** Creates a stop summary with no rider contact information. */
         public StopView(
                 long orderId,
@@ -106,7 +107,7 @@ public class DeliveryTrips {
                 int sequence,
                 long eta,
                 String address) {
-            this(orderId, orderNumber, state, sequence, eta, address, null, null, null);
+            this(orderId, orderNumber, state, sequence, eta, address, null, null, null, null);
         }
     }
 
@@ -1114,7 +1115,7 @@ SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
 CASE WHEN next_stop.allowed THEN o.customer_phone END,
 CASE WHEN next_stop.allowed THEN p.latitude END,
-CASE WHEN next_stop.allowed THEN p.longitude END
+CASE WHEN next_stop.allowed THEN p.longitude END, o.delivery_preferred_arrival
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
 LEFT JOIN delivery_order_points p ON p.order_id=o.id
 CROSS JOIN LATERAL (
@@ -1135,7 +1136,8 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getString(6),
                                                             stop.getString(7),
                                                             stop.getObject(8, Double.class),
-                                                            stop.getObject(9, Double.class)),
+                                                            stop.getObject(9, Double.class),
+                                                            stop.getObject(10, LocalTime.class)),
                                             rider,
                                             rider,
                                             rs.getObject(1, UUID.class),

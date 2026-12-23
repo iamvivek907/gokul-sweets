@@ -548,6 +548,7 @@ export default function OrderDetailPage() {
                             {order.fulfillmentType === "DELIVERY" ? <>
                                 <p className="mt-2 font-bold text-[#241715]">{order.deliveryDate ? formatOrderDate(order.deliveryDate) : "Confirming window"}</p>
                                 <p className="mt-1 text-sm text-[#756763]">{order.deliveryStartTime && order.deliveryEndTime ? `${formatOrderTime(order.deliveryStartTime)} – ${formatOrderTime(order.deliveryEndTime)} IST` : "Window pending"}</p>
+                                {order.deliveryPreferredArrival && <p className="mt-1 text-sm text-[#756763]">Preferred arrival: {formatOrderTime(order.deliveryPreferredArrival)} IST (not guaranteed)</p>}
                                 <p className="mt-2 text-xs text-[#756763]">{order.deliveryAddressLine}, {order.deliveryLocality} {order.deliveryPostalCode}</p>
                             </> : <>
                                 <p className="mt-2 font-bold text-[#241715]">{order.pickupDate ? formatOrderDate(order.pickupDate) : "Pickup time pending"}</p>

@@ -55,6 +55,7 @@ public class DeliveryDispatchPilotService {
      * @param address the address
      * @param tripId grouped trip currently holding the assignment
      * @param returnedNeedsPreparation whether the returned parcel has exceeded its ready hold
+     * @param preferredArrival customer requested arrival, not a guaranteed ETA
      */
     public record BoardRow(
             long orderId,
@@ -69,7 +70,8 @@ public class DeliveryDispatchPilotService {
             String customerPhone,
             String address,
             UUID tripId,
-            boolean returnedNeedsPreparation) {}
+            boolean returnedNeedsPreparation,
+            LocalTime preferredArrival) {}
 
     /**
      * Immutable rider data contract.
@@ -113,7 +115,7 @@ SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
        ("""
                             + DeliveryOperations.EXPIRED_RETURN
                             + """
-       ) AS returned_needs_preparation
+       ) AS returned_needs_preparation, o.delivery_preferred_arrival
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
@@ -139,7 +141,8 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     rs.getString(10),
                                     rs.getString(11),
                                     rs.getObject(12, UUID.class),
-                                    rs.getBoolean(13)),
+                                    rs.getBoolean(13),
+                                    rs.getObject(14, LocalTime.class)),
                     Math.max(2, Math.min(60, maxReadyHoldMinutes)),
                     branchId,
                     Date.valueOf(LocalDate.now(inventoryClock)),

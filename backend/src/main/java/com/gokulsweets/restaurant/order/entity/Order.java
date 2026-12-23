@@ -17,6 +17,7 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -147,6 +148,9 @@ public class Order {
 
     @Column(name = "delivery_release_key_hash", length = 64)
     private String deliveryReleaseKeyHash;
+
+    @Column(name = "delivery_preferred_arrival")
+    private LocalTime deliveryPreferredArrival;
 
     @Column(name = "delivery_address_line", length = 300)
     private String deliveryAddressLine;

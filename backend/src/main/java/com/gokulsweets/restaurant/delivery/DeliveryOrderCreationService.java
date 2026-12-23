@@ -167,6 +167,7 @@ public class DeliveryOrderCreationService {
             if (request.reservationReleaseKey() != null) {
                 order.setDeliveryReleaseKeyHash(digest(request.reservationReleaseKey().toString()));
             }
+            order.setDeliveryPreferredArrival(request.quote().preferredArrival());
             order.setDeliveryAddressLine(request.addressLine().trim());
             order.setDeliveryLocality(request.quote().locality().trim());
             order.setDeliveryPostalCode(request.quote().postalCode());

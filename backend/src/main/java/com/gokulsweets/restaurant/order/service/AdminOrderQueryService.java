@@ -430,6 +430,7 @@ public class AdminOrderQueryService {
                     window == null ? null : window.date(),
                     window == null ? null : window.start(),
                     window == null ? null : window.end(),
+                    order.getDeliveryPreferredArrival(),
                     order.getDeliveryAddressLine(),
                     order.getDeliveryLocality(),
                     order.getDeliveryPostalCode(),

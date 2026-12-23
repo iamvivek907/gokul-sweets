@@ -3,7 +3,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
-type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string};
+type Stop = {orderId: number; orderNumber: string; state: string; sequence: number; eta: number; address: string; preferredArrival?: string | null};
 type Trip = {id: string; rider: string; state: string; departure: number; returnAt: number; liveRoadForecast?: boolean; metres: number; cost: number; payout: number; expiresAt: number; revisionOf?: string | null; stops: Stop[]};
 type Rollout = {automated: boolean; schedulerEnabled: boolean};
 type Proposal = {roadBased: boolean; canOffer: boolean; deferred: number[]; attention: number[]; revisionPossible?: boolean; plan: {
@@ -219,7 +219,7 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
             {trip.state==="OFFERED"&&<p className="text-sm">Response by {ist(trip.expiresAt)}</p>}
             <ol className="my-3 space-y-2">{trip.stops.map(stop=><li key={stop.orderId} className="flex gap-3 rounded-lg bg-stone-50 p-3">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#7a1625] font-bold text-white">{stop.sequence}</span>
-                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p><p className="text-sm capitalize">{label(stop.state)}{(trip.state !== "IN_PROGRESS" || trip.liveRoadForecast) && <> · ETA {ist(stop.eta)}</>}</p></div>
+                <div className="min-w-0"><p className="font-semibold">{stop.orderNumber}</p><p className="break-words text-sm text-stone-700">{stop.address}</p>{stop.preferredArrival && <p className="text-sm">Preferred arrival: {stop.preferredArrival.slice(0, 5)} IST (not guaranteed)</p>}<p className="text-sm capitalize">{label(stop.state)}{(trip.state !== "IN_PROGRESS" || trip.liveRoadForecast) && <> · ETA {ist(stop.eta)}</>}</p></div>
             </li>)}</ol>
             {canDispatch&&["OFFERED","ACCEPTED"].includes(trip.state)&&<button disabled={busy} onClick={()=>void action("cancel",trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Release trip</button>}
             {canRescue&&trip.state==="IN_PROGRESS"&&<><button disabled={busy} onClick={()=>setRescueTrip(rescueTrip===trip.id?null:trip.id)} className="mb-2 min-h-11 w-full rounded-xl border border-[#7a1625] font-semibold text-[#7a1625]">Supervisor rescue / handover</button>

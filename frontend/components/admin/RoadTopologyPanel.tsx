@@ -1,12 +1,15 @@
 "use client";
 
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import type {FeatureCollection} from "geojson";
 import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap";
 import {adminFetch} from "@/services/adminApi";
 import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/services/adminDeliveryZonesApi";
 
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
+type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
+const tierBaseline = (item: Tier, publishedId?: string) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum]);
+const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
 const coverageLabels = {
     REVIEW_ONLY: "Review only",
     BRANCH_CLOSED: "Pilot configured · Branch closed",
@@ -41,16 +44,20 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const [showRouting, setShowRouting] = useState(false);
     const [revision, setRevision] = useState(0);
     const [loadedRevision, setLoadedRevision] = useState(-1);
+    const savingRef = useRef(false);
+    const [drafts, setDrafts] = useState<Record<string, SettingsDraft>>({});
+    const [productDirty, setProductDirty] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [loadError, setLoadError] = useState("");
     const [mapError, setMapError] = useState("");
     const [feedback, setFeedback] = useState("");
 
+    const hasDrafts = Object.keys(drafts).length > 0;
     useEffect(() => {
-        onUnsavedChange?.((drawing && points.length > 0) || busy);
+        onUnsavedChange?.((drawing && points.length > 0) || hasDrafts || productDirty || busy);
         return () => onUnsavedChange?.(false);
-    }, [drawing, points.length, busy, onUnsavedChange]);
+    }, [drawing, points.length, hasDrafts, productDirty, busy, onUnsavedChange]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -73,6 +80,14 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 const current: Status = await response.json();
                 if (controller.signal.aborted) return;
                 setStatus(current);
+                setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key, draft]) => {
+                    if (draft.submittedRevision === undefined || draft.submittedRevision > revision) return true;
+                    if (key === "rollout") return current.mode !== draft.values.mode
+                        || current.max_ride_mins !== Number(draft.values.rideMins);
+                    const tier = current.tiers.find(item => String(item.tier) === key);
+                    return !tier || String(tier.enabled) !== draft.values.enabled
+                        || tier.fee !== Number(draft.values.fee) || tier.minimum !== Number(draft.values.minimum);
+                })));
                 setLoadedRevision(revision);
                 setFeedback(previous => current.state === "READY" && /queued/i.test(previous) ? "" : previous);
                 setLoadError("");
@@ -137,9 +152,16 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         return () => controller.abort();
     }, [authorization, branchId, enabled]);
 
-    async function save(path: string, method: string, message: string, body?: object) {
-        if (busy || (drawing && !path.endsWith("/override"))) return;
+    function editDraft(key: string, baseline: string, values: Record<string, string>) {
+        setDrafts(previous => ({...previous, [key]: {baseline: previous[key]?.baseline ?? baseline, values}}));
+    }
+    function discardDraft(key: string) {
+        setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== key)));
+    }
+    async function save(path: string, method: string, message: string, body?: object, draftKey?: string) {
+        if (savingRef.current || (drawing && !path.endsWith("/override"))) return;
         if ((path.endsWith("/status") || path.endsWith("/rollout")) && (loadedRevision !== revision || loadError)) return;
+        savingRef.current = true;
         setBusy(true);
         setError("");
         setFeedback("");
@@ -157,10 +179,14 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             setDrawingVersion(undefined);
             setPoints([]);
             setFeedback(message);
+            if (draftKey) setDrafts(previous => previous[draftKey]
+                ? {...previous, [draftKey]: {...previous[draftKey], submittedRevision: revision + 1}} : previous);
+            if (path.endsWith("/transit")) setProductDirty(false);
             setRevision(current => current + 1);
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : "Could not save.");
         } finally {
+            savingRef.current = false;
             setBusy(false);
         }
     }
@@ -172,7 +198,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const center = branch?.geometry.type === "Point"
         ? {longitude: branch.geometry.coordinates[0], latitude: branch.geometry.coordinates[1]} : undefined;
     const active = mapFeatures.filter(item => item.properties?.kind === "tier"
-        && item.properties.branchId === branchId && item.properties.published);
+        && item.properties.branchId === branchId && item.properties.published && item.properties.version === status.published_id);
     const draft = mapFeatures.filter(item => item.properties?.kind === "tier"
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
     const pairs = mapFeatures.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
@@ -215,7 +241,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{error}</p>}
         {feedback && <p role="status" className="rounded-lg bg-emerald-50 p-3">{feedback}</p>}
         <div className="flex flex-wrap items-center gap-2">
-            <button className={primary} disabled={busy || drawing} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
+            <button className={primary} disabled={busy || drawing || hasDrafts} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
             <button className={control} disabled={busy} onClick={() => setRevision(current => current + 1)}>Refresh</button>
             <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
@@ -235,7 +261,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 <p>Draft road geometry: {status.draft_has_verified_geometry ? "Verified geometry available" : "No verified geometry"}</p>
                 <p>{status.routing_configured === false ? "Configure the private Valhalla service in the DEV backend. PostGIS alone cannot calculate road travel times." : status.draft_has_verified_geometry === false ? "Valhalla has not produced current usable road geometry. Check the service, dataset and branch pin, then regenerate." : "Verify measured two-wheeler routes before enabling the live pilot."} Unverified estimates cannot enable delivery.</p>
                 <ul className="list-disc pl-5 break-all"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul></div>}
-            <button type="button" className={primary} disabled={busy || drawing || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
+            <button type="button" className={primary} disabled={busy || drawing || hasDrafts || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
         </div>
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
             readOnly={!drawing || busy} onPick={pick} onMovePoint={busy ? undefined : (index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
@@ -266,9 +292,9 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             </li>)}
         </ul>}
         {status.draft_id && center && <div className="flex flex-wrap gap-2">
-            {!drawing && <button className={control} disabled={busy || !!review || !currentDraftVisible} onClick={() => {setDrawingVersion(status.draft_id);setDrawing(true);}}>Draw a manual border</button>}
-            {canReset && <button className={control} disabled={busy || drawing} onClick={() => setReview("reset")}>Reset manual borders</button>}
-            {status.previous_id && <button className={control} disabled={busy || drawing} onClick={() => {setReviewedVersion(status.published_id);setReview("rollback");}}>Review rollback</button>}
+            {!drawing && <button className={control} disabled={busy || hasDrafts || !!review || !currentDraftVisible} onClick={() => {setDrawingVersion(status.draft_id);setDrawing(true);}}>Draw a manual border</button>}
+            {canReset && <button className={control} disabled={busy || drawing || hasDrafts} onClick={() => setReview("reset")}>Reset manual borders</button>}
+            {status.previous_id && <button className={control} disabled={busy || drawing || hasDrafts} onClick={() => {setReviewedVersion(status.published_id);setReview("rollback");}}>Review rollback</button>}
         </div>}
         {drawing && <div className="space-y-3 rounded-xl bg-stone-50 p-4">
             <label className="block">Tier <select className={control} disabled={busy} value={tier} onChange={event => setTier(Number(event.target.value))}>
@@ -283,53 +309,71 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                         coordinates: [[...points, points[0]].map(point => [point.longitude, point.latitude])]}})}>Save draft border</button>
             </div>
         </div>}
+        {hasDrafts && <button type="button" className={control} disabled={busy || loadedRevision !== revision} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
         {active.length > 0 && <div className="space-y-2">
             <h3 className="text-lg font-semibold">Published tier settings</h3>
             {status.tiers.map(item => {
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
                 if (!zone) return null;
-                return <form key={`${loadedRevision}:${item.tier}:${item.enabled}:${item.fee}:${item.minimum}`} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
-                    onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
+                const key = String(item.tier);
+                const baseline = tierBaseline(item, status.published_id);
+                const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
+                const values = drafts[key]?.values ?? initial;
+                const conflict = !!drafts[key] && drafts[key].baseline !== baseline;
+                const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
+                return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
+                    onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
                         void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
-                            enabled: form.get("enabled") === "on", fee: Number(form.get("fee")), minimum: Number(form.get("minimum")),
-                        });}}>
+                            enabled: values.enabled === "true", fee: Number(values.fee), minimum: Number(values.minimum),
+                        }, key);}}>
                     <strong className="w-full">{tiers[item.tier - 1]}</strong>
-                    <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" defaultChecked={item.enabled} /> Open</label>
-                    <label className="text-sm">Fee floor ₹<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" defaultValue={item.fee} required /></label>
-                    <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" defaultValue={item.minimum} required /></label>
-                    <button className={control} disabled={busy || drawing || loadedRevision !== revision || !!loadError}>Save tier</button>
+                    <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" disabled={disabled} checked={values.enabled === "true"} onChange={e => editDraft(key, baseline, {...values, enabled: String(e.target.checked)})} /> Open</label>
+                    <label className="text-sm">Fee floor ₹<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" disabled={disabled} value={values.fee} onChange={e => editDraft(key, baseline, {...values, fee: e.target.value})} required /></label>
+                    <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" disabled={disabled} value={values.minimum} onChange={e => editDraft(key, baseline, {...values, minimum: e.target.value})} required /></label>
+                    {conflict && <p role="alert" className="w-full text-sm text-rose-900">Published settings changed. Discard this draft and review the latest values before saving.</p>}
+                    {drafts[key] && <button type="button" className={control} disabled={disabled} onClick={() => discardDraft(key)}>Discard tier changes</button>}
+                    <button className={control} disabled={disabled || conflict}>Save tier</button>
                 </form>;
             })}
         </div>}
-        {status.published_id && <form key={`${loadedRevision}:${status.mode}:${status.max_ride_mins}`} className="flex flex-wrap items-end gap-3"
-            onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget);
-                void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
-                    pilot: form.get("mode") === "PILOT", rideMins: Number(form.get("rideMins")),
-                });}}>
-            <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} defaultValue={status.mode}>
-                <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
-            <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
-                type="number" min="1" max="30" defaultValue={status.max_ride_mins} required /></label>
-            <button className={control} disabled={busy || drawing || loadedRevision !== revision || !!loadError}>Save checkout mode</button>
-        </form>}
+        {status.published_id && (() => {
+            const baseline = rolloutBaseline(status);
+            const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
+            const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
+            const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
+            return <form className="flex flex-wrap items-end gap-3"
+                onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
+                    void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
+                        pilot: values.mode === "PILOT", rideMins: Number(values.rideMins),
+                    }, "rollout");}}>
+                <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={disabled} value={values.mode} onChange={e => editDraft("rollout", baseline, {...values, mode: e.target.value})}>
+                    <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
+                <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
+                    type="number" min="1" max="30" disabled={disabled} value={values.rideMins} onChange={e => editDraft("rollout", baseline, {...values, rideMins: e.target.value})} required /></label>
+                {conflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
+                {drafts.rollout && <button type="button" className={control} disabled={disabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
+                <button className={control} disabled={disabled || conflict}>Save checkout mode</button>
+            </form>;
+        })()}
         {products.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Product travel limits</summary>
-            <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={event => {
+            <form className="mt-3 flex flex-wrap items-end gap-2" onChange={() => setProductDirty(true)} onSubmit={event => {
                 event.preventDefault(); const form = new FormData(event.currentTarget);
                 void save(`${base}/products/${Number(form.get("product"))}/transit`, "PUT", "Product travel limit saved.", {minutes: Number(form.get("minutes"))});
             }}>
-                <label className="min-w-0 text-sm">Product<select name="product" className={`block max-w-full ${control}`}>
+                <label className="min-w-0 text-sm">Product<select name="product" disabled={busy} className={`block max-w-full ${control}`}>
                     {products.map(item => <option key={item.productId} value={item.productId}>{item.productName}</option>)}</select></label>
                 <label className="text-sm">Ride limit (minutes)<input name="minutes" className={`block w-24 ${control}`}
-                    type="number" min="1" max="30" defaultValue="15" required /></label>
+                    type="number" min="1" max="30" disabled={busy} defaultValue="15" required /></label>
                 <button className={control} disabled={busy || drawing}>Save limit</button>
+                {productDirty && <button type="reset" className={control} disabled={busy} onClick={() => setProductDirty(false)}>Discard travel limit changes</button>}
             </form>
         </details>}
         {review && <div role="group" aria-label="Confirm coverage change" className="space-y-2 rounded-xl bg-amber-50 p-4">
             <p>{review === "publish" ? "Publish these reviewed borders? New pilot quotes will use this version." : review === "rollback" ? "Restore the previous published borders?" : "Generate a new draft without manual borders? Published coverage stays in place until you review and publish."}</p>
             <div className="flex flex-wrap gap-2">
                 <button className={control} onClick={() => setReview("")}>Cancel</button>
-                <button className={primary} disabled={busy || drawing || (review === "publish" && (!canPublish || reviewedVersion !== status.draft_id)) || (review === "rollback" && reviewedVersion !== status.published_id)} onClick={() => review === "reset"
+                <button className={primary} disabled={busy || drawing || hasDrafts || (review === "publish" && (!canPublish || reviewedVersion !== status.draft_id)) || (review === "rollback" && reviewedVersion !== status.published_id)} onClick={() => review === "reset"
                     ? void save(`${base}/regenerate?forceReset=true`, "POST", "Reset queued for the next draft.")
                     : void save(`${base}/publish`, "POST", "Coverage version updated.", {
                         expectedDraft: reviewedVersion, rollback: review === "rollback",

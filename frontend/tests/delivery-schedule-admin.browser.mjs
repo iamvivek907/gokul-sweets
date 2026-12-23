@@ -19,6 +19,11 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
+    let manualSaved = null;
+    let windowReads = 0;
+    let releaseStale, staleStarted;
+    const stale = new Promise(resolve => {releaseStale = resolve;});
+    const staleRequest = new Promise(resolve => {staleStarted = resolve;});
     let releaseSave;
     let requestStarted;
     const saveResponse = new Promise(resolve => { releaseSave = resolve; });
@@ -42,6 +47,19 @@ try {
         if (path === branch + "/delivery-zones") return json(zones);
         if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
         if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);
+        if (path === branch + "/delivery-zones/11/windows") {
+            if (request.method() === "PUT") {
+                manualSaved = {id:123, zoneId:11, reservedCount:0, ...request.postDataJSON()};
+                return json(manualSaved);
+            }
+            windowReads++;
+            if (windowReads === 2) {
+                staleStarted();
+                await stale;
+                return json([]).catch(()=>{});
+            }
+            return json(manualSaved ? [manualSaved] : []);
+        }
         if (path === branch + "/delivery-zones/11/recurring-windows") {
             if (request.method() === "PUT") {
                 saves++;
@@ -90,6 +108,16 @@ try {
     releaseSave();
     await region.getByText("Recurring schedule saved.",{exact:false}).waitFor();
     assert.equal(saves,1);
+    await staleRequest;
+    await page.getByText("Individual delivery windows",{exact:true}).click();
+    await page.getByLabel("Service date",{exact:true}).fill("2026-12-23");
+    await page.getByRole("button",{name:"Save delivery window"}).click();
+    await page.getByText("Delivery window saved.",{exact:false}).waitFor();
+    const savedWindow = page.getByRole("button",{name:/2026-12-23 · 10:00–11:00/});
+    await savedWindow.waitFor();
+    releaseStale();
+    await page.waitForTimeout(200);
+    assert.equal(await savedWindow.count(),1,"late list response cannot erase a successful manual save");
     await page.getByRole("button",{name:"Close schedule"}).click();
     await region.waitFor({state:"hidden"});
     assert.equal(confirmations,4);
