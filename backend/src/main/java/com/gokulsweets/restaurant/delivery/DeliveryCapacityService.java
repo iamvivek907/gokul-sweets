@@ -506,9 +506,8 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
             long readyAndRideSeconds =
                     road == null ? 0 : road.preparationMins() * 60L + road.travelSeconds();
             var scheduledWindows =
-                    jdbc
-                            .query(
-                                    """
+                    jdbc.query(
+                            """
 SELECT w.id, w.zone_id, w.service_date, w.starts_at, w.ends_at,
        w.rider_capacity, w.reserved_count, w.paused
 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
@@ -521,20 +520,20 @@ WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
            <= w.service_date + w.ends_at
 ORDER BY w.starts_at
 """,
-                                    (rs, row) ->
-                                            new Window(
-                                                    rs.getLong("id"),
-                                                    rs.getLong("zone_id"),
-                                                    rs.getDate("service_date").toLocalDate(),
-                                                    rs.getTime("starts_at").toLocalTime(),
-                                                    rs.getTime("ends_at").toLocalTime(),
-                                                    rs.getInt("rider_capacity"),
-                                                    rs.getInt("reserved_count"),
-                                                    rs.getBoolean("paused")),
-                                    zoneId,
-                                    Date.valueOf(request.serviceDate()),
-                                    businessNow,
-                                    readyAndRideSeconds);
+                            (rs, row) ->
+                                    new Window(
+                                            rs.getLong("id"),
+                                            rs.getLong("zone_id"),
+                                            rs.getDate("service_date").toLocalDate(),
+                                            rs.getTime("starts_at").toLocalTime(),
+                                            rs.getTime("ends_at").toLocalTime(),
+                                            rs.getInt("rider_capacity"),
+                                            rs.getInt("reserved_count"),
+                                            rs.getBoolean("paused")),
+                            zoneId,
+                            Date.valueOf(request.serviceDate()),
+                            businessNow,
+                            readyAndRideSeconds);
             var payableWindows =
                     scheduledWindows.stream()
                             .filter(
