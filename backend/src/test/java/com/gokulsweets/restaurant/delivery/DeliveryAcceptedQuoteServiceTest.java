@@ -244,7 +244,11 @@ class DeliveryAcceptedQuoteServiceTest {
                         new DeliveryOrderPreparationService.Prepared(
                                 null,
                                 new OrderCalculationResult(
-                                        List.of(), amount, BigDecimal.ZERO, BigDecimal.ZERO, amount),
+                                        List.of(),
+                                        amount,
+                                        BigDecimal.ZERO,
+                                        BigDecimal.ZERO,
+                                        amount),
                                 window,
                                 legacy(),
                                 route));
