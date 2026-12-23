@@ -27,7 +27,7 @@ const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up 
 const control = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:bg-stone-100 disabled:text-stone-700";
 const primary = "min-h-11 rounded-lg bg-[#165548] px-4 font-semibold text-white disabled:bg-stone-200 disabled:text-stone-700";
 
-export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId: number; authorization: string; canReset: boolean}) {
+export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedChange}: {branchId: number; authorization: string; canReset: boolean; onUnsavedChange?: (dirty: boolean) => void}) {
     const base = `/api/admin/branches/${branchId}/zones`;
     const [status, setStatus] = useState<Status>();
     const [features, setFeatures] = useState<FeatureCollection>();
@@ -46,6 +46,11 @@ export function RoadTopologyPanel({branchId, authorization, canReset}: {branchId
     const [loadError, setLoadError] = useState("");
     const [mapError, setMapError] = useState("");
     const [feedback, setFeedback] = useState("");
+
+    useEffect(() => {
+        onUnsavedChange?.((drawing && points.length > 0) || busy);
+        return () => onUnsavedChange?.(false);
+    }, [drawing, points.length, busy, onUnsavedChange]);
 
     useEffect(() => {
         const controller = new AbortController();

@@ -382,28 +382,6 @@ RETURNING id, reserved_count
             // of the locality may identify a zone within the same branch and postal code.
             // Never infer a radius or reuse pickup slots.
             String localityKey = DeliveryZoneService.canonical(request.locality());
-            boolean pinned =
-                    flags.isDeliveryAddressBoundaries()
-                            && request.latitude() != null
-                            && request.longitude() != null;
-            var zoneIds =
-                    jdbc.queryForList(
-                            """
-SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
-WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
-  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
-  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
-      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
-      WHERE d.branch_id=b.id AND d.paused)
-ORDER BY (z.locality_key = ?) DESC, z.id
-""",
-                            Long.class,
-                            request.branchId(),
-                            request.postalCode(),
-                            localityKey,
-                            pinned,
-                            localityKey);
             ZoneLookupService.Result spatial = prechecked ? roadCheck : checkRoad(request);
             if (spatial != null && spatial.candidates().isEmpty()) {
                 return new Quote(
@@ -426,30 +404,34 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                         null);
             }
             ZoneLookupService.Offer road = spatial == null ? null : spatial.candidates().getFirst();
+            boolean requiresBoundary = flags.isDeliveryAddressBoundaries() || road != null;
+            boolean pinned =
+                    requiresBoundary && request.latitude() != null && request.longitude() != null;
+            var zoneIds =
+                    jdbc.queryForList(
+                            """
+SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
+WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
+  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
+      WHERE d.branch_id=b.id AND d.paused)
+ORDER BY (z.locality_key = ?) DESC, z.id
+""",
+                            Long.class,
+                            request.branchId(),
+                            request.postalCode(),
+                            localityKey,
+                            pinned,
+                            localityKey);
             if (pinned) {
-                // The road offer confirms branch coverage, not which legacy capacity/price
-                // policy applies. Preserve exact matches for the routed path; all other
-                // candidates require their own explicitly reviewed geographic boundary.
+                // Route coverage does not identify a legacy capacity/price policy.
+                // Only the reviewed geographic boundary can select that policy.
                 var matching = new ArrayList<Long>();
                 for (Long id : zoneIds) {
-                    boolean exact =
-                            Boolean.TRUE.equals(
-                                    jdbc.queryForObject(
-                                            "SELECT locality_key=? FROM delivery_zones WHERE id=?",
-                                            Boolean.class,
-                                            localityKey,
-                                            id));
-                    boolean covered = road != null && exact;
-                    if (!covered)
-                        covered = boundaries.contains(id, request.latitude(), request.longitude());
-                    if (covered) {
-                        if (exact) {
-                            matching.clear();
-                            matching.add(id);
-                            break;
-                        }
+                    if (boundaries.contains(id, request.latitude(), request.longitude()))
                         matching.add(id);
-                    }
                 }
                 if (matching.size() > 1)
                     return unavailable("Multiple areas match this pin. Contact the branch.");
@@ -467,14 +449,8 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                         null);
             }
             Long zoneId = zoneIds.getFirst();
-            if (road == null
-                    && flags.isDeliveryAddressBoundaries()
-                    && !boundaries.contains(zoneId, request.latitude(), request.longitude()))
-                return unavailable(
-                        request.latitude() == null || request.longitude() == null
-                                ? "Choose your delivery location on the map."
-                                : "Delivery is unavailable at this location from this branch. Try"
-                                        + " a different address or choose pickup.");
+            if (requiresBoundary && !pinned)
+                return unavailable("Choose your delivery location on the map.");
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM branches WHERE id=?"
@@ -508,8 +484,9 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         spatial == null ? null : spatial.pickup(),
                         null);
             }
-            var dailyStock =
-                    stock.check(request.branchId(), request.serviceDate(), request.items());
+            var stockQuote =
+                    stock.forQuote(request.branchId(), request.serviceDate(), request.items());
+            var dailyStock = stockQuote.daily();
             if (!dailyStock.available())
                 return new Quote(
                         List.of(),
@@ -573,22 +550,9 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                                             > window.reservedCount())
                             .filter(
                                     window ->
-                                            !stock.windowUnavailable(
-                                                    request.branchId(),
-                                                    window.serviceDate(),
-                                                    window.startsAt(),
-                                                    window.endsAt(),
-                                                    request.items(),
-                                                    future))
-                            .filter(
-                                    window ->
-                                            !future
-                                                    || stock.checkWindow(
-                                                                    request.branchId(),
-                                                                    request.serviceDate(),
-                                                                    window.startsAt(),
-                                                                    request.items())
-                                                            .available())
+                                            stockQuote
+                                                    .windowAvailable()
+                                                    .test(window.startsAt(), window.endsAt()))
                             .toList();
             return new Quote(
                     windows,

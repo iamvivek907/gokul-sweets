@@ -39,8 +39,10 @@ class DeliveryRiderHoldServiceIntegrationTest {
         var flags = flags();
         var zones = new DeliveryZoneService(flags, jdbc, branches);
         var stock = mock(DeliveryStockCheck.class);
-        when(stock.check(anyLong(), any(), anyList()))
-                .thenReturn(new DeliveryStockCheck.Check(true, null));
+        when(stock.forQuote(anyLong(), any(), anyList()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
         var boundaries = mock(DeliveryBoundaryService.class);
         var capacity =
                 new DeliveryCapacityService(

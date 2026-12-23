@@ -160,6 +160,16 @@ try {
     await addPoint.waitFor();
     for(let point=0;point<3;point++) await addPoint.click();
     assert.equal(await saveBorder.isEnabled(),true,"a current draft with three points is editable");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled tab navigation preserves the drawn border");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByLabel("Branch",{exact:true}).selectOption("1");
+    assert.equal(await page.getByLabel("Branch",{exact:true}).inputValue(),"2","cancelled branch change preserves selected branch");
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled branch change preserves the border");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("link",{name:"Back to Delivery dispatch"}).click();
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled link navigation preserves the drawn border");
     draftVersion="draft-4";
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
     await coverage.getByText("Coverage changed while you were drawing.",{exact:false}).waitFor();

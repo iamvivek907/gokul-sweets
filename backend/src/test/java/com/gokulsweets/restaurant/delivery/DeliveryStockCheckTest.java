@@ -193,6 +193,37 @@ class DeliveryStockCheckTest {
                 .isFalse();
         assertThat(check.checkWindow(2L, date, LocalTime.of(12, 0), requested).available())
                 .isTrue();
+        when(validation.validatePickupCartWithWindows(2L, requested))
+                .thenReturn(
+                        new ValidatedPickupCart(
+                                List.of(
+                                        new ValidatedOrderItem(
+                                                product, branchProduct, ProductSaleMode.UNIT, 1, null)),
+                                at ->
+                                        new MenuServiceWindows.Snapshot(
+                                                true,
+                                                Map.of(
+                                                        5L,
+                                                        new MenuServiceWindows.Status(
+                                                                at.isBefore(date.atTime(13, 0)),
+                                                                "SERVICE_WINDOW",
+                                                                null,
+                                                                date.atTime(13, 0)
+                                                                        .atZone(IST.getZone())
+                                                                        .toInstant())))));
+        clearInvocations(validation, policies, allocations);
+        var quote = check.forQuote(2L, date, requested);
+        assertThat(quote.daily().available()).isTrue();
+        for (int minute = 0; minute < 30; minute++) {
+            assertThat(quote.windowAvailable().test(LocalTime.of(11, minute), LocalTime.NOON))
+                    .isFalse();
+            assertThat(quote.windowAvailable().test(LocalTime.of(12, minute), LocalTime.of(13, 0)))
+                    .isTrue();
+        }
+        assertThat(quote.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 1))).isFalse();
+        verify(validation).validatePickupCartWithWindows(2L, requested);
+        verify(policies).findByBranchProductIdIn(List.of(8L));
+        verify(allocations).findByBranchProductIdInAndServiceDate(List.of(8L), date);
         allocation.setStatus(InventoryAllocationStatus.DRAFT);
         allocation.setForecastQuantity(BigDecimal.valueOf(100));
         assertThat(check.checkWindow(2L, date, LocalTime.of(12, 0), requested).available())
