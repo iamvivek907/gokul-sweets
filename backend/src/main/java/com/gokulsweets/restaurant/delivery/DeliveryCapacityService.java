@@ -265,44 +265,95 @@ RETURNING id, reserved_count
      * Read-only, bounded menu preview. Evaluate the route once per batch, then use the same
      * product, stock, service-hours and rider checks as checkout for each minimum portion.
      */
-    @Transactional(readOnly = true)
     public MenuPreview menuPreview(QuoteRequest request, LocalTime preferredArrival) {
         requireEnabled();
         var today = LocalDate.now(inventoryClock);
-        if (request.serviceDate().isBefore(today) || request.serviceDate().isAfter(today.plusDays(30)))
+        if (request.serviceDate().isBefore(today)
+                || request.serviceDate().isAfter(today.plusDays(30)))
             return new MenuPreview(List.of());
-        var eligible = jdbc.queryForList(
-                """
+        var eligible =
+                jdbc.queryForList(
+                        """
 SELECT DISTINCT zp.product_id FROM delivery_zone_products zp
 JOIN delivery_zones z ON z.id=zp.zone_id
 WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
-""", Long.class, request.branchId(), request.postalCode());
+""",
+                        Long.class,
+                        request.branchId(),
+                        request.postalCode());
         if (request.items().stream().noneMatch(item -> eligible.contains(item.productId())))
             return new MenuPreview(List.of());
-        var road = topology != null && topology.pilot(request.branchId())
-                ? topology.check(request.latitude(), request.longitude(), null, request.branchId(), List.of())
-                : null;
+        var road =
+                topology != null && topology.pilot(request.branchId())
+                        ? topology.check(
+                                request.latitude(),
+                                request.longitude(),
+                                null,
+                                request.branchId(),
+                                List.of())
+                        : null;
         if (road != null && road.candidates().isEmpty()) {
-            if ("ROUTING_UNAVAILABLE".equals(road.status()) || "UNVERIFIED_COVERAGE".equals(road.status()))
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Delivery coverage could not be verified.");
+            if ("ROUTING_UNAVAILABLE".equals(road.status())
+                    || "UNVERIFIED_COVERAGE".equals(road.status()))
+                throw new ResponseStatusException(
+                        HttpStatus.SERVICE_UNAVAILABLE, "Delivery coverage could not be verified.");
             return new MenuPreview(List.of());
         }
         var seen = new java.util.HashSet<Long>();
+        var candidates =
+                request.items().stream()
+                        .filter(
+                                item ->
+                                        eligible.contains(item.productId())
+                                                && seen.add(item.productId()))
+                        .map(
+                                item ->
+                                        new CreateOrderItemRequest(
+                                                item.productId(),
+                                                item.quantity(),
+                                                item.weightGrams()))
+                        .toList();
         var available = new ArrayList<Long>();
-        for (var item : request.items()) {
-            if (!eligible.contains(item.productId()) || !seen.add(item.productId())) continue;
-            var single = new QuoteRequest(request.branchId(), request.locality(), request.postalCode(),
-                    request.serviceDate(), List.of(new CreateOrderItemRequest(item.productId(), item.quantity(), item.weightGrams())), request.latitude(), request.longitude());
-            try {
-                var result = road == null ? quote(single, null, true) : reservationQuote(single, road);
-                if (result.provisionalWindows().stream().anyMatch(window -> preferredArrival == null
-                        || (!preferredArrival.isBefore(window.startsAt()) && preferredArrival.isBefore(window.endsAt()))))
-                    available.add(item.productId());
-            } catch (IllegalArgumentException invalidProduct) {
-                // A product may have been disabled or its selling unit edited since the menu loaded.
+        for (int i = 0; i < candidates.size(); i += 10) {
+            var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
+            if (previewHasWindow(request, road, group, preferredArrival)) {
+                group.forEach(item -> available.add(item.productId()));
+            } else if (group.size() > 1) {
+                for (var item : group) {
+                    if (previewHasWindow(request, road, List.of(item), preferredArrival))
+                        available.add(item.productId());
+                }
             }
         }
         return new MenuPreview(List.copyOf(available));
+    }
+
+    /** A shared valid interval proves eligibility for every constituent minimum portion. */
+    private boolean previewHasWindow(
+            QuoteRequest request,
+            ZoneLookupService.Result road,
+            List<CreateOrderItemRequest> items,
+            LocalTime preferredArrival) {
+        var batch =
+                new QuoteRequest(
+                        request.branchId(),
+                        request.locality(),
+                        request.postalCode(),
+                        request.serviceDate(),
+                        items,
+                        request.latitude(),
+                        request.longitude());
+        try {
+            var result = road == null ? quote(batch, null, true) : reservationQuote(batch, road);
+            return result.provisionalWindows().stream()
+                    .anyMatch(
+                            window ->
+                                    preferredArrival == null
+                                            || (!preferredArrival.isBefore(window.startsAt())
+                                                    && preferredArrival.isBefore(window.endsAt())));
+        } catch (IllegalArgumentException invalidProduct) {
+            return false;
+        }
     }
 
     public record MenuPreview(List<Long> availableProductIds) {}
@@ -537,7 +588,7 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                             request.branchId(),
                             request.serviceDate(),
                             request.items(),
-                            road == null ? 0 : road.travelSeconds());
+                            road == null ? 0 : road.travelSeconds() + road.handlingMins() * 60L);
             var dailyStock = stockQuote.daily();
             if (!dailyStock.available())
                 return new Quote(

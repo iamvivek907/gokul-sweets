@@ -1,28 +1,39 @@
 "use client";
 
-import {useEffect, useMemo, useState, useSyncExternalStore} from "react";
+import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
-import {arrivalPreferenceIsFuture} from "@/lib/deliveryArrival";
+import {arrivalPreferenceIsFuture, chooseDeliveryWindow, type ArrivalWindow} from "@/lib/deliveryArrival";
 import {datedMenuAvailable, menuServiceDeadline} from "@/lib/datedMenuAvailability";
 import {businessDateOffset} from "@/lib/businessTime";
 import {apiClient} from "@/services/apiClient";
 import type {MenuProduct} from "@/types/menu";
 
-/** No location or eligible response means browsing only. Never reuse a different address's result. */
+export type DeliveryPreviewItem = {productId: number; quantity: number | null; weightGrams: number | null};
+
+/** Advisory checks are scoped to the confirmed location; checkout still reserves authoritatively. */
 export function useDeliveryMenuPreview(enabled: boolean, branchId: number | undefined, products: MenuProduct[]) {
     const location = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
     const [revision, setRevision] = useState(0);
+    const [clock, setClock] = useState(0);
     const preference = location?.arrivalPreference;
     const date = preference?.date ?? businessDateOffset(0);
     const expired = !!preference && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branchId);
-    const items = useMemo(() => products.filter(product => preference ? datedMenuAvailable(product) : product.available)
+    const itemKey = useMemo(() => JSON.stringify(products.filter(product => preference ? datedMenuAvailable(product) : product.available)
         .map(product => ({productId: product.id, quantity: product.saleMode === "WEIGHT" ? null : 1,
-            weightGrams: product.saleMode === "WEIGHT" ? product.minimumWeightGrams : null})), [products, preference]);
-    const [result, setResult] = useState<{location: typeof location; branchId: number; items: typeof items; date: string;
-        revision: number; ids: Set<number> | null}>();
+            weightGrams: product.saleMode === "WEIGHT" ? product.minimumWeightGrams : null}))), [products, preference]);
+    const items = useMemo(() => JSON.parse(itemKey) as DeliveryPreviewItem[], [itemKey]);
+    type Scope = {location: typeof location; branchId: number; itemKey: string; date: string};
+    const [result, setResult] = useState<Scope & {ids: Set<number>; checkedAt: number}>();
+    const [failure, setFailure] = useState<Scope>();
+    const lastRefresh = useRef(0);
     useEffect(() => {
         if (!enabled) return;
-        const refresh = () => setRevision(value => value + 1);
+        const refresh = () => {
+            if (document.visibilityState === "hidden" || Date.now() - lastRefresh.current < 30_000) return;
+            lastRefresh.current = Date.now();
+            setClock(lastRefresh.current);
+            setRevision(value => value + 1);
+        };
         const timer = window.setInterval(refresh, 60_000);
         window.addEventListener("focus", refresh);
         return () => {window.clearInterval(timer); window.removeEventListener("focus", refresh);};
@@ -30,6 +41,8 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
     useEffect(() => {
         if (!enabled || !location || !branchId || expired) return;
         const controller = new AbortController();
+        const scope = {location, branchId, itemKey, date};
+        lastRefresh.current = Date.now();
         const check = async () => {
             const ids = new Set<number>();
             try {
@@ -43,25 +56,45 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                     });
                     response.availableProductIds.forEach(id => ids.add(id));
                 }
-                if (!controller.signal.aborted) setResult({location, branchId, date, items, revision, ids});
+                if (!controller.signal.aborted) {
+                    const checkedAt = Date.now();
+                    setClock(checkedAt);setResult({...scope, ids, checkedAt});setFailure(undefined);
+                }
             } catch {
-                if (!controller.signal.aborted) setResult({location, branchId, date, items, revision, ids: null});
+                if (!controller.signal.aborted) {setClock(Date.now());setFailure(scope);}
             }
         };
         void check();
         return () => controller.abort();
-    }, [enabled, location, branchId, expired, items, date, preference, revision]);
-    const current = enabled && !expired && result && result.location === location && result.branchId === branchId
-        && result.date === date && result.items === items && result.revision === revision ? result : undefined;
+    }, [enabled, location, branchId, expired, items, itemKey, date, preference, revision]);
+    const matches = (value: Scope | undefined) => enabled && !expired && !!value && value.location === location
+        && value.branchId === branchId && value.date === date && value.itemKey === itemKey;
+    // Keep the last same-scope, short-lived result while refreshing. Never keep it across an
+    // address, date, branch or product-membership change.
+    const current = result && matches(result) && clock - result.checkedAt < 120_000 ? result : undefined;
+    const error = matches(failure);
     return {ids: current?.ids ?? null,
         allows: (productId: number) => {
-            if (!current?.ids?.has(productId) || getDeliveryLocationDraft() !== location) return false;
+            if (!current?.ids.has(productId) || Date.now() - current.checkedAt >= 120_000 || getDeliveryLocationDraft() !== location) return false;
             if (preference) return arrivalPreferenceIsFuture(preference);
             const product = products.find(item => item.id === productId);
             return !!product?.available && performance.now() < (menuServiceDeadline(product) ?? Infinity)
                 && date === businessDateOffset(0);
         },
-        pending: enabled && !!location && !expired && !current,
-        error: !!current && current.ids === null, expired, hasLocation: !!location,
-        retry: () => setRevision(value => value + 1)};
+        /** Recheck the prospective entire cart (actual weights and quantities, common arrival). */
+        verifyCart: async (requested: DeliveryPreviewItem[], signal: AbortSignal) => {
+            if (!enabled || !location || !branchId || expired || getDeliveryLocationDraft() !== location) return false;
+            if (!requested.length || requested.length > 50) return false;
+            const response = await apiClient<{provisionalWindows: ArrivalWindow[]}>("/api/storefront/delivery/quote", {
+                method: "POST", credentials: "omit", body: JSON.stringify({branchId, locality: location.locality,
+                    postalCode: location.postalCode, serviceDate: date, ...location.point, items: requested}),
+                signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
+            });
+            return !signal.aborted && getDeliveryLocationDraft() === location
+                && (preference ? arrivalPreferenceIsFuture(preference) : date === businessDateOffset(0))
+                && !!chooseDeliveryWindow(response.provisionalWindows, preference);
+        },
+        pending: enabled && !!location && !expired && !current && !error,
+        error, expired, hasLocation: !!location,
+        retry: () => {setFailure(undefined);setRevision(value => value + 1);}};
 }

@@ -861,6 +861,8 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
         ? "Dish sizes could not load. Try again to group them." : null);
     const deliveryProducts = useMemo(() => rawCategories.flatMap(category=>category.products), [rawCategories]);
     const deliveryPreview = useDeliveryMenuPreview(deliveryMode && settledLoad === loadKey, branchId, deliveryProducts);
+    const deliveryChange = useRef<AbortController | null>(null);
+    useEffect(() => () => {deliveryChange.current?.abort();deliveryChange.current=null;}, [branchId,deliveryMode]);
     const pickupCheck = useDateAvailability(allProducts, !deliveryMode);
     // Delivery has its own authoritative dated cart/stock quote. Pickup previews must not block it.
     const dateAware = !deliveryMode && !!pickupCheck.features?.smartAvailability;
@@ -1042,12 +1044,45 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
         return snapshot;
     }
 
-    const guardedIncrease = (id:number) => {
+    async function verifyDeliveryChange(product: MenuProduct, weightGrams?: number, increment = false) {
+        if (!deliveryMode) return true;
+        if (!branch || !deliveryPreview.allows(product.id) || deliveryChange.current) return false;
+        const snapshot = getCartSnapshot();
+        const live = parseCart(snapshot);
+        if (live.meals?.length) {showCartMessage("Meals support pickup only.");return false;}
+        const currentLines = live.branchId === branch.id ? live.items : [];
+        const old = currentLines.find(line=>line.product.id===product.id);
+        const requested = currentLines.filter(line=>line.product.id!==product.id).map(line=>({
+            productId:line.product.id,quantity:line.product.saleMode==="WEIGHT"?null:line.quantity,
+            weightGrams:line.product.saleMode==="WEIGHT"?(line.weightGrams??line.product.minimumWeightGrams):null
+        }));
+        requested.push({productId:product.id,quantity:product.saleMode==="WEIGHT"?null:(old?.quantity??0)+1,
+            weightGrams:product.saleMode==="WEIGHT"?(increment ? (old?.weightGrams??product.minimumWeightGrams??250)+(product.weightStepGrams??50) : weightGrams??product.minimumWeightGrams):null});
+        const controller = new AbortController();
+        deliveryChange.current = controller;
+        try {
+            const valid = await deliveryPreview.verifyCart(requested,controller.signal);
+            if (controller.signal.aborted || getCartSnapshot()!==snapshot || validateMenuBranch(branch.id)===null) return false;
+            if (!valid) {showCartMessage("This quantity or combination cannot be delivered together. Review your cart or choose another time.");return false;}
+            return true;
+        } catch {
+            if(!controller.signal.aborted)showCartMessage("Couldn’t check delivery availability. Try again.");
+            return false;
+        } finally {
+            if(deliveryChange.current===controller)deliveryChange.current=null;
+        }
+    }
+
+    const guardedIncrease = async (id:number) => {
         try {
             const product = catalogForResults.find(item => item.id === id);
             if(!branch||!product?.available||(!deliveryMode && performance.now() >= (menuServiceDeadline(product) ?? Infinity))
                 ||validateMenuBranch(branch.id)===null||!pickupAllows(id))return;
             if(!fitsKnownPickupStock(id)){showCartMessage("No more available for this pickup.");return;}
+            if (deliveryMode) {
+                const snapshot = getCartSnapshot();
+                if (!await verifyDeliveryChange(product,undefined,true) || getCartSnapshot()!==snapshot || !deliveryPreview.allows(id)) return;
+            }
             increaseQuantity(id,branch.id);
         }
         catch {showCartMessage("Couldn’t update your cart. Try again.");}
@@ -1096,8 +1131,14 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     }
 
 
-    function commitAddToCart(product:MenuProduct,weightGrams?:number) {
-        try {writeMenuCart(product,weightGrams);}
+    async function commitAddToCart(product:MenuProduct,weightGrams?:number) {
+        try {
+            if (deliveryMode) {
+                const snapshot = getCartSnapshot();
+                if (!await verifyDeliveryChange(product,weightGrams) || getCartSnapshot()!==snapshot || !deliveryPreview.allows(product.id)) return;
+            }
+            writeMenuCart(product,weightGrams);
+        }
         catch {showCartMessage("Couldn’t update your cart. Try again.");}
     }
 

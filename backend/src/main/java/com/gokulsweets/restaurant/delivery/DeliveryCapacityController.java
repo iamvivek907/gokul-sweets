@@ -103,15 +103,28 @@ public class DeliveryCapacityController {
         }
     }
 
+    // Protect the public advisory endpoint from exhausting backend worker/DB capacity.
+    private final java.util.concurrent.Semaphore menuPreviewPermits =
+            new java.util.concurrent.Semaphore(4);
+
     /** Checks minimum portions without holding inventory or rider capacity. */
     @PostMapping("/api/storefront/delivery/menu-preview")
     public ResponseEntity<DeliveryCapacityService.MenuPreview> menuPreview(
             @Valid @RequestBody DeliveryCapacityService.QuoteRequest request,
-            @org.springframework.web.bind.annotation.RequestParam(name = "preferredArrival", required = false)
-            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
-            java.time.LocalTime preferredArrival) {
+            @org.springframework.web.bind.annotation.RequestParam(
+                            name = "preferredArrival",
+                            required = false)
+                    @org.springframework.format.annotation.DateTimeFormat(
+                            iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
+                    java.time.LocalTime preferredArrival) {
         if (!capacity.enabled()) return ResponseEntity.notFound().build();
-        return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+        if (!menuPreviewPermits.tryAcquire())
+            return ResponseEntity.status(429).header("Retry-After", "5").build();
+        try {
+            return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+        } finally {
+            menuPreviewPermits.release();
+        }
     }
 
     /** Finds a better eligible branch without reserving stock, capacity or payment. */

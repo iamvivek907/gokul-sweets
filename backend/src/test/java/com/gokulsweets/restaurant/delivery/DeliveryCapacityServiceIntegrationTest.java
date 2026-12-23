@@ -114,7 +114,8 @@ class DeliveryCapacityServiceIntegrationTest {
                 .isEqualTo(window.id());
         assertThat(service.quote(quote).orderable()).isFalse();
         assertThat(service.menuPreview(quote, null).availableProductIds()).containsExactly(product);
-        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds()).containsExactly(product);
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
+                .containsExactly(product);
         assertThat(service.menuPreview(quote, LocalTime.of(11, 0)).availableProductIds()).isEmpty();
         flags.setDeliveryDispatchPilot(true);
         var withoutRider = service.quote(quote);

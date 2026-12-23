@@ -999,6 +999,8 @@ try {
     assert.equal(newAddressPosts, addressPostsBefore + 1);
     // Modern storefront: a previously confirmed saved pin needs no second GPS/map confirmation.
     modernDelivery = true;
+    // The following modern flow selects the fresh saved pin, unlike the preceding GPS fallback.
+    expectedQuoteLatitude = 26.85;
     await mkdir("/tmp/gokul-layouts", {recursive:true});
     retainedPin = {latitude: 26.85, longitude: 80.94};
     await page.goto(`${base}/delivery/check?location=1`);
@@ -1024,11 +1026,21 @@ try {
     await page.getByRole("button",{name:"Show menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    const modernQuote = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    const modernRequest = (await modernQuote).postDataJSON();
+    assert.equal(modernRequest.latitude,26.85);
+    assert.equal(modernRequest.longitude,80.94);
     await page.getByText("Estimated arrival",{exact:true}).waitFor();
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
+    await fulfilment.getByRole("link",{name:"Change time"}).click();
+    await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    await page.waitForURL("**/menu");
+    await fulfilment.getByText("Main Road",{exact:true}).waitFor();
+    await fulfilment.getByText("As soon as possible",{exact:true}).waitFor();
+    assert.equal(await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).count(),0);
     await page.reload();
     await fulfilment.getByText("Choose delivery address",{exact:true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);

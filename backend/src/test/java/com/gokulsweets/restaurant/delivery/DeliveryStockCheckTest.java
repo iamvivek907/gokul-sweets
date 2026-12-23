@@ -233,6 +233,11 @@ class DeliveryStockCheckTest {
                 .isFalse();
         assertThat(routed.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(11, 50)))
                 .isTrue();
+        var withHandling = check.forQuote(2L, date, requested, 35 * 60L);
+        assertThat(withHandling.windowAvailable().test(LocalTime.of(11, 30), LocalTime.NOON))
+                .isFalse();
+        assertThat(withHandling.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(12, 5)))
+                .isTrue();
         allocation.setExpectedReadyAt(null);
         var missingPlan = check.forQuote(2L, date, requested, 0L);
         assertThat(missingPlan.daily().available()).isFalse();
