@@ -39,8 +39,10 @@ class DeliveryRiderHoldServiceIntegrationTest {
         var flags = flags();
         var zones = new DeliveryZoneService(flags, jdbc, branches);
         var stock = mock(DeliveryStockCheck.class);
-        when(stock.check(anyLong(), any(), anyList()))
-                .thenReturn(new DeliveryStockCheck.Check(true, null));
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
         var boundaries = mock(DeliveryBoundaryService.class);
         var capacity =
                 new DeliveryCapacityService(
@@ -56,7 +58,8 @@ class DeliveryRiderHoldServiceIntegrationTest {
         String random = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches (code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "DWH-" + random,
                         "Delivery " + random);
@@ -99,7 +102,7 @@ class DeliveryRiderHoldServiceIntegrationTest {
                                 LocalTime.of(11, 0),
                                 1,
                                 false));
-        when(boundaries.contains(zone.id(), 26.85, 80.94)).thenReturn(true);
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         var request =
                 new DeliveryCapacityService.QuoteRequest(
                         branch,

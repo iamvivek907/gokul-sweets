@@ -143,11 +143,12 @@ public class DeliveryOrderCreationService {
                         prepared.road());
             }
             String holdKey = "delivery-" + digest(idempotencyKey);
-            // Preserve the selected promise. A new payment cannot start after its window opens,
-            // and the checkout deadline always fits within the rider hold's 15-minute lifetime.
+            // Preserve the selected promise, including time for preparation and the routed ride.
+            // The checkout deadline also fits within the rider hold's 15-minute lifetime.
             LocalDateTime expiresAt = LocalDateTime.now(inventoryClock).plusMinutes(14);
-            var startsAt = prepared.window().serviceDate().atTime(prepared.window().startsAt());
-            if (startsAt.isBefore(expiresAt)) expiresAt = startsAt;
+            var latestPayment =
+                    DeliveryCapacityService.latestPaymentAt(prepared.window(), prepared.road());
+            if (latestPayment.isBefore(expiresAt)) expiresAt = latestPayment;
             boolean held =
                     checkTopology
                             ? riders.hold(

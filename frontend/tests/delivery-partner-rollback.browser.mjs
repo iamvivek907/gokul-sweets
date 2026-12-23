@@ -17,9 +17,15 @@ const headers = {
 const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 900}});
+    // Deterministic map imagery: the editor can select points without calling a remote tile provider.
+    await page.route("https://tile.openstreetmap.org/**", route => route.fulfill({
+        contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=","base64"),
+    }));
     let returned = false;
     let reprepare = false;
     let branchRace = false;
+    let routingReady = false;
+    let draftVersion = "draft-2";
     let releaseOld;
     let oldRequested;
     const oldResponse = new Promise(resolve => {releaseOld = resolve;});
@@ -37,6 +43,17 @@ try {
                 roleName: "MANAGER", branchIds: [1, 2],
                 permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
+        }
+        if (path === "/api/storefront/features") {
+            return route.fulfill({headers,json:{deliveryLocalityCheck:true}});
+        }
+        if (path === "/api/admin/branches/2/zones/generation") {
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,mode:"SHADOW",max_ride_mins:30,tiers:[],coverage_status:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+        }
+        if (path === "/api/admin/topology/map") {
+            const features=[{type:"Feature",geometry:{type:"Point",coordinates:[84,26]},properties:{kind:"branch",branchId:2}}];
+            if(routingReady)features.push({type:"Feature",geometry:{type:"Polygon",coordinates:[[[84,26],[84.01,26],[84.01,26.01],[84,26]]]},properties:{kind:"tier",branchId:2,version:draftVersion,source:"VALHALLA",tier:1,zoneId:1,published:false}});
+            return route.fulfill({headers,json:{type:"FeatureCollection",features}});
         }
         if (branchRace && path === dispatch) {
             oldRequested();
@@ -116,6 +133,50 @@ try {
     assert.equal(await page.getByText("NEW-BRANCH-202",{exact:true}).count(),1);
     await page.getByRole("link",{name:"Set up riders and delivery zones"}).click();
     await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    const readiness=page.getByLabel("Coverage readiness");
+    await readiness.getByText("Coverage is not ready",{exact:true}).waitFor();
+    const reviewAction=readiness.getByRole("button",{name:"Review & publish coverage"});
+    assert.equal(await reviewAction.isDisabled(),true);
+    assert.equal(await reviewAction.evaluate(node=>getComputedStyle(node).opacity),"1","blocked approval remains readable");
+    await readiness.getByRole("button",{name:"Check routing configuration"}).click();
+    await readiness.getByText("Routing service: Missing",{exact:true}).waitFor();
+    await readiness.getByText("PostGIS spatial schema: Ready",{exact:true}).waitFor();
+    await page.getByText("Draft generated · road routes unavailable",{exact:true}).waitFor();
+    const coverage=page.getByRole("region",{name:"Automated coverage"});
+    routingReady=true;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
+    await readiness.getByRole("button",{name:"Review & publish coverage"}).click();
+    const publish=coverage.getByRole("button",{name:"Publish coverage",exact:true});
+    assert.equal(await publish.isEnabled(),true);
+    draftVersion="draft-3";
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
+    assert.equal(await publish.isDisabled(),true,"a newer draft invalidates the old review");
+    await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
+    await coverage.getByRole("button",{name:"Draw a manual border"}).click();
+    const saveBorder=coverage.getByRole("button",{name:"Save draft border"});
+    const addPoint=coverage.getByRole("button",{name:"Add point at map centre"});
+    await addPoint.waitFor();
+    for(let point=0;point<3;point++) await addPoint.click();
+    assert.equal(await saveBorder.isEnabled(),true,"a current draft with three points is editable");
+    assert.equal(await coverage.getByRole("button",{name:"Generate road zones"}).isDisabled(),true,"generation cannot discard an unsaved border");
+    assert.equal(await reviewAction.isDisabled(),true,"publication cannot discard an unsaved border");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled tab navigation preserves the drawn border");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByLabel("Branch",{exact:true}).selectOption("1");
+    assert.equal(await page.getByLabel("Branch",{exact:true}).inputValue(),"2","cancelled branch change preserves selected branch");
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled branch change preserves the border");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("link",{name:"Back to Delivery dispatch"}).click();
+    assert.equal(await saveBorder.isEnabled(),true,"cancelled link navigation preserves the drawn border");
+    draftVersion="draft-4";
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await coverage.getByText("Coverage changed while you were drawing.",{exact:false}).waitFor();
+    assert.equal(await coverage.getByRole("button",{name:"Save draft border"}).isDisabled(),true);
+    await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByRole("button",{name:"New zone"}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
     page.once("dialog",dialog=>dialog.dismiss());
@@ -125,6 +186,14 @@ try {
     await page.getByRole("button",{name:"Riders",exact:true}).click();
     await page.getByLabel("Locality",{exact:true}).waitFor({state:"hidden"});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-setup-390.png",fullPage:true});
+    await page.goto(base+"/admin");
+    for(const label of ["Open order desk","Live dispatch"]){
+        const action=page.getByRole("link",{name:label,exact:true});
+        await action.waitFor();
+        const colors=await action.evaluate(node=>({foreground:getComputedStyle(node).color,background:getComputedStyle(node).backgroundColor}));
+        assert.equal(colors.foreground,"rgb(255, 255, 255)","primary link must use white text");
+        assert.equal(colors.background,"rgb(20, 57, 54)","primary link must use dark teal");
+    }
 
 } finally {
     await browser.close();

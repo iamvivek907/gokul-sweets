@@ -414,6 +414,9 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                                 Integer.class,
                                 generation.status(branch).get("draft_id")))
                 .isEqualTo(3);
+        assertThat(generation.status(branch).get("draft_has_verified_geometry")).isEqualTo(false);
+        assertThat(generation.status(branch).get("routing_configured")).isEqualTo(true);
+        assertThat(generation.status(branch).get("routing_verified")).isEqualTo(true);
         assertThatThrownBy(
                         () ->
                                 generation.publish(
@@ -424,6 +427,27 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                                         "test"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("unverified");
+    }
+
+    @Test
+    void rejectsPublishingCurrentGeometryWhenRoutingProfileIsUnverified() {
+        long branch = branch("Unverified profile", 26, 84);
+        generation.finish(claim(branch), contours(26, 84), List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        assertThat(generation.status(branch).get("draft_has_verified_geometry")).isEqualTo(true);
+        var unverified = spy(settings);
+        doReturn(false).when(unverified).verified();
+        var guarded = new ZoneGenerationService(jdbc, unverified);
+        assertThat(guarded.status(branch).get("routing_verified")).isEqualTo(false);
+        assertThatThrownBy(
+                        () ->
+                                guarded.publish(
+                                        branch,
+                                        new ZoneGenerationService.Publication(draft, false),
+                                        "test"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Verify the road routing profile");
+        assertThat(generation.status(branch).get("published_id")).isNull();
     }
 
     @Test

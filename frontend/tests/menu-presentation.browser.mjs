@@ -12,7 +12,7 @@ const slot={id:1,branchId:1,slotDate:date,startTime:'18:00:00',endTime:'19:00:00
 const isPickerRequest=request=>request.method()!=='OPTIONS'&&(new URL(request.url()).pathname.endsWith('/pickup-discovery')||(new URL(request.url()).pathname.endsWith('/availability')&&!request.url().includes('menuPreview=true')));
 const browser=await chromium.launch({headless:true});
 const classicBrowser=await chromium.launch({headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
-try{for(const [width,enabled,expired,reduced,classic] of [[320,true,true,true,false],[390,true,true,true,false],[640,true,true,true,false],[390,true,false,true,false],[1280,true,false,true,false],[1440,true,false,true,false],[390,false,false,true,false]]){
+try{for(const [width,enabled,expired,reduced,classic] of [[320,true,true,true,false],[390,true,true,true,false],[640,true,true,true,false],[390,true,false,true,false],[390,true,false,false,false],[1280,true,false,true,false],[1440,true,false,true,false],[390,false,false,true,false]]){
  const context=await (classic?classicBrowser:browser).newContext({viewport:{width,height:900},serviceWorkers:'block',reducedMotion:reduced?'reduce':'no-preference'}),page=await context.newPage();page.setDefaultTimeout(15000);let discoveryFails=false,previewFails=false,pickerGate=null;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'content-type'};
  await context.route('**/api/**',async route=>{
@@ -89,6 +89,14 @@ try{for(const [width,enabled,expired,reduced,classic] of [[320,true,true,true,fa
   }
   await details.getByRole('term').filter({hasText:/^Selling price$/}).waitFor();assert.equal(await details.locator('.menu-comparison-price').innerText(),'₹30');
   await page.keyboard.press('Escape');await details.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);
+  if(!reduced){
+   for(let cycle=0;cycle<50;cycle++){
+    await trigger.click();await details.waitFor();
+    await details.getByRole('button',{name:/^Close(?: ×)?$/,exact:true}).click();
+    await details.waitFor({state:'hidden'});
+    assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);
+   }
+  }
   await page.getByRole('button',{name:'View details · Sweet 3',exact:true}).click();const fallback=page.getByRole('dialog',{name:'Sweet 3',exact:true});await fallback.locator('.menu-food-placeholder').waitFor();await fallback.getByRole('button',{name:/^Close(?: ×)?$/}).click();
   assert.equal(await page.evaluate(()=>localStorage.getItem('gokul-cart')),original,'opening details never changes a cart');
   await page.evaluate(()=>document.documentElement.style.fontSize='200%');

@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -104,22 +105,32 @@ public class DeliveryCapacityService {
                     jdbc
                             .query(
                                     """
-SELECT opens_at, closes_at FROM delivery_zones WHERE id = ? AND branch_id = ? FOR UPDATE
+SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN greatest(z.opens_at,b.opening_time) END,
+       CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN least(z.closes_at,b.closing_time) END
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.branch_id=? FOR UPDATE OF z
 """,
                                     (rs, row) ->
                                             new LocalTime[] {
-                                                rs.getTime(1).toLocalTime(),
-                                                rs.getTime(2).toLocalTime()
+                                                rs.getObject(1, LocalTime.class),
+                                                rs.getObject(2, LocalTime.class)
                                             },
                                     zoneId,
                                     branchId)
                             .stream()
                             .findFirst()
                             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if (!input.paused() && (zone[0] == null || zone[1] == null))
+                throw new IllegalArgumentException(
+                        "Set branch business hours before opening delivery windows.");
             if (!input.endsAt().isAfter(input.startsAt())
-                    || input.startsAt().isBefore(zone[0])
-                    || input.endsAt().isAfter(zone[1]))
-                throw new IllegalArgumentException("Window must fit inside zone operating hours.");
+                    || (!input.paused()
+                            && (input.startsAt().isBefore(zone[0])
+                                    || input.endsAt().isAfter(zone[1]))))
+                throw new IllegalArgumentException(
+                        "Window must fit inside branch and zone operating hours.");
             var result =
                     jdbc.query(
                             """
@@ -367,23 +378,10 @@ RETURNING id, reserved_count
                             .toList();
             if (productIds.size() != request.items().size())
                 return unavailable("Choose each item only once.");
-            // Only exact zone, branch and active catalog matches qualify. No inferred radius or
-            // pickup slot reuse.
-            var zoneIds =
-                    jdbc.queryForList(
-                            """
-                            SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
-                            WHERE z.branch_id = ? AND z.postal_code = ? AND z.locality_key = ?
-                              AND z.active AND NOT z.rider_paused AND b.active AND b.operational
-                              AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
-                                  WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
-                              AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
-                                  WHERE d.branch_id=b.id AND d.paused)
-                            """,
-                            Long.class,
-                            request.branchId(),
-                            request.postalCode(),
-                            DeliveryZoneService.canonical(request.locality()));
+            // When reviewed boundaries are enabled, the confirmed pin rather than the spelling
+            // of the locality may identify a zone within the same branch and postal code.
+            // Never infer a radius or reuse pickup slots.
+            String localityKey = DeliveryZoneService.canonical(request.locality());
             ZoneLookupService.Result spatial = prechecked ? roadCheck : checkRoad(request);
             if (spatial != null && spatial.candidates().isEmpty()) {
                 return new Quote(
@@ -405,26 +403,62 @@ RETURNING id, reserved_count
                         spatial.pickup(),
                         null);
             }
+            ZoneLookupService.Offer road = spatial == null ? null : spatial.candidates().getFirst();
+            boolean requiresBoundary = flags.isDeliveryAddressBoundaries() || road != null;
+            boolean pinned =
+                    requiresBoundary && request.latitude() != null && request.longitude() != null;
+            var zoneIds =
+                    jdbc.queryForList(
+                            """
+SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
+WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
+  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
+      WHERE d.branch_id=b.id AND d.paused)
+ORDER BY (z.locality_key = ?) DESC, z.id
+""",
+                            Long.class,
+                            request.branchId(),
+                            request.postalCode(),
+                            localityKey,
+                            pinned,
+                            localityKey);
+            if (pinned) {
+                // Route coverage does not identify a legacy capacity/price policy.
+                // Only the reviewed geographic boundary can select that policy.
+                var matching = new ArrayList<Long>();
+                for (Long id : zoneIds) {
+                    if (boundaries.containsReviewed(id, request.latitude(), request.longitude()))
+                        matching.add(id);
+                }
+                if (matching.size() > 1)
+                    return unavailable("Multiple areas match this pin. Contact the branch.");
+                zoneIds = matching;
+            }
             if (zoneIds.isEmpty()) {
                 return new Quote(
                         List.of(),
                         false,
-                        "Delivery windows are unavailable here. Try pickup.",
+                        "We could not match this address to an active delivery area. Check your"
+                                + " map pin or choose pickup.",
                         List.of(),
                         spatial == null ? null : "CAPACITY_UNAVAILABLE",
                         spatial == null ? null : spatial.pickup(),
                         null);
             }
             Long zoneId = zoneIds.getFirst();
-            ZoneLookupService.Offer road = spatial == null ? null : spatial.candidates().getFirst();
-            if (road == null
-                    && flags.isDeliveryAddressBoundaries()
-                    && !boundaries.contains(zoneId, request.latitude(), request.longitude()))
+            if (requiresBoundary && !pinned)
+                return unavailable("Choose your delivery location on the map.");
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM branches WHERE id=?"
+                                    + " AND opening_time IS NOT NULL AND closing_time IS NOT NULL)",
+                            Boolean.class,
+                            request.branchId())))
                 return unavailable(
-                        request.latitude() == null || request.longitude() == null
-                                ? "Choose your delivery location on the map."
-                                : "Delivery is unavailable at this location from this branch. Try"
-                                        + " a different address or choose pickup.");
+                        "Delivery is not set up for this branch yet. Choose pickup or try later.");
             var eligibleProducts =
                     jdbc.queryForList(
                             """
@@ -450,8 +484,13 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         spatial == null ? null : spatial.pickup(),
                         null);
             }
-            var dailyStock =
-                    stock.check(request.branchId(), request.serviceDate(), request.items());
+            var stockQuote =
+                    stock.forQuote(
+                            request.branchId(),
+                            request.serviceDate(),
+                            request.items(),
+                            road == null ? 0 : road.travelSeconds());
+            var dailyStock = stockQuote.daily();
             if (!dailyStock.available())
                 return new Quote(
                         List.of(),
@@ -475,9 +514,9 @@ JOIN branches b ON b.id = z.branch_id
 WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
   AND w.reserved_count < w.rider_capacity
   AND w.starts_at >= z.opens_at AND w.ends_at <= z.closes_at
-  AND (NOT ? OR (w.starts_at >= b.opening_time AND w.ends_at <= b.closing_time
-       AND greatest(w.service_date + b.opening_time, ?::timestamp) + ? * interval '1 second'
-           <= w.service_date + w.ends_at))
+  AND w.starts_at >= b.opening_time AND w.ends_at <= b.closing_time
+  AND greatest(w.service_date + b.opening_time, ?::timestamp) + ? * interval '1 second'
+           <= w.service_date + w.ends_at
 ORDER BY w.starts_at
 """,
                                     (rs, row) ->
@@ -492,14 +531,12 @@ ORDER BY w.starts_at
                                                     rs.getBoolean("paused")),
                                     zoneId,
                                     Date.valueOf(request.serviceDate()),
-                                    road != null,
                                     businessNow,
                                     readyAndRideSeconds)
                             .stream()
                             .filter(
                                     window ->
-                                            !window.serviceDate()
-                                                    .atTime(window.startsAt())
+                                            !latestPaymentAt(window, road)
                                                     .isBefore(firstPayableStart))
                             .filter(
                                     window ->
@@ -516,13 +553,9 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                                                             > window.reservedCount())
                             .filter(
                                     window ->
-                                            !future
-                                                    || stock.checkWindow(
-                                                                    request.branchId(),
-                                                                    request.serviceDate(),
-                                                                    window.startsAt(),
-                                                                    request.items())
-                                                            .available())
+                                            stockQuote
+                                                    .windowAvailable()
+                                                    .test(window.startsAt(), window.endsAt()))
                             .toList();
             return new Quote(
                     windows,
@@ -623,6 +656,28 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             @NotNull LocalTime endsAt,
             @Min(1) @Max(1000) int riderCapacity,
             boolean paused) {}
+
+    /** Latest payment time that preserves both the window start and the routed arrival promise. */
+    static LocalDateTime latestPaymentAt(Window window, ZoneLookupService.Offer road) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "latestPaymentAt(Window,ZoneLookupService.Offer)");
+        try {
+            var startsAt = window.serviceDate().atTime(window.startsAt());
+            if (road == null) return startsAt;
+            var latest =
+                    window.serviceDate()
+                            .atTime(window.endsAt())
+                            .minusSeconds(road.preparationMins() * 60L + road.travelSeconds());
+            return latest.isBefore(startsAt) ? latest : startsAt;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "latestPaymentAt(Window,ZoneLookupService.Offer)");
+        }
+    }
 
     /**
      * Immutable window data contract.

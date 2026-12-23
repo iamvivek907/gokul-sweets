@@ -232,3 +232,12 @@ html:lang(hi) button{height:auto}
 html:lang(hi) :is(h1,h2,h3){line-height:1.4;font-weight:700}html:lang(hi) .language-trigger{line-height:1.2}
 
 .offline-branch-help{max-width:40rem;margin:0 auto 2rem;padding:0 24px;text-align:center;color:#665c56;font-size:15px;line-height:1.6}.offline-branch-help a{display:inline-flex;align-items:center;min-height:44px;color:#8f1838;font-weight:700;text-decoration:underline}
+
+/* Explicit foreground on admin action links: global unlayered anchor reset must not
+   override utility-layer text-white. Scope to the admin shell and paired action skin. */
+.gokul-admin-shell a.text-white { color:#fff; }
+.gokul-admin-shell .gokul-admin-primary { background:#143936; color:#fff; }
+.gokul-admin-shell .gokul-admin-primary:hover { background:#20504b; color:#fff; }
+.gokul-admin-shell .gokul-admin-primary:active { background:#102e2b; color:#fff; }
+.gokul-admin-shell .gokul-admin-primary:focus-visible { outline:3px solid #980c31; outline-offset:3px; }
+.menu-product-details .dish-details-add { width:100%; min-height:48px; border-radius:10px; background:#980c31; color:#fff; font-weight:700; }

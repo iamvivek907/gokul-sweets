@@ -11,7 +11,9 @@ import static org.mockito.Mockito.when;
 
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
+import com.gokulsweets.restaurant.payment.enums.PaymentProviderType;
 import com.gokulsweets.restaurant.payment.provider.phonepe.PhonePeProperties;
 import com.gokulsweets.restaurant.payment.routing.PaymentRoutingService;
 
@@ -21,6 +23,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -43,8 +46,10 @@ class DeliveryCapacityServiceIntegrationTest {
         var flags = flags();
         var zones = new DeliveryZoneService(flags, jdbc, branches);
         var stock = mock(DeliveryStockCheck.class);
-        when(stock.check(anyLong(), any(), anyList()))
-                .thenReturn(new DeliveryStockCheck.Check(true, null));
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
         var boundaries = mock(DeliveryBoundaryService.class);
         var service =
                 new DeliveryCapacityService(
@@ -59,7 +64,8 @@ class DeliveryCapacityServiceIntegrationTest {
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches (code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "DWC-" + key,
                         "Delivery " + key);
@@ -109,17 +115,164 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.quote(quote).orderable()).isFalse();
         flags.setDeliveryAddressBoundaries(true);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
-        when(boundaries.contains(zone.id(), 26.85, 80.94)).thenReturn(true);
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         var pinned =
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "HAZRATGANJ", "226001", TODAY, items, 26.85, 80.94);
         assertThat(service.quote(pinned).provisionalWindows()).hasSize(1);
+        var nearby =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Nearby hamlet", "226001", TODAY, items, 26.85, 80.94);
+        var wrongPostal =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Nearby hamlet", "226002", TODAY, items, 26.85, 80.94);
+        assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
+        assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
+        var road =
+                new ZoneLookupService.Offer(
+                        branch,
+                        "Delivery branch",
+                        UUID.randomUUID(),
+                        1,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        30,
+                        60,
+                        0,
+                        false);
+        assertThat(service.quote(pinned, road).provisionalWindows()).hasSize(1);
+        var longRoute =
+                new ZoneLookupService.Offer(
+                        branch,
+                        "Delivery branch",
+                        UUID.randomUUID(),
+                        1,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        30,
+                        20 * 60L,
+                        45,
+                        false);
+        var routing = mock(PaymentRoutingService.class);
+        when(routing.activeProvider()).thenReturn(PaymentProviderType.PHONEPE);
+        var phonePe = new PhonePeProperties();
+        var cutoff = TODAY.atTime(9, 55).atZone(IST.getZone()).toInstant();
+        var payable = cutoff.minusSeconds(phonePe.minimumCheckoutSeconds() + 60);
+        var atCutoff =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(payable, IST.getZone()),
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe);
+        assertThat(atCutoff.quote(pinned, longRoute).provisionalWindows()).hasSize(1);
+        var tooLate =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(payable.plusMillis(1), IST.getZone()),
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe);
+        assertThat(tooLate.quote(pinned, longRoute).provisionalWindows()).isEmpty();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+        assertThat(service.quote(pinned, road).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);
-        when(stock.check(anyLong(), any(), anyList()))
-                .thenReturn(new DeliveryStockCheck.Check(false, "Insufficient stock."));
+        assertThat(service.quote(pinned, road).provisionalWindows()).isEmpty();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(service.quote(pinned, road).provisionalWindows()).hasSize(1);
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+        flags.setDeliveryAddressBoundaries(true);
+        var otherZone =
+                zones.configure(
+                        branch,
+                        new DeliveryZoneService.Configuration(
+                                "Other locality",
+                                "226001",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                false,
+                                List.of(product)));
+        var otherWindow =
+                service.configure(
+                        branch,
+                        otherZone.id(),
+                        new DeliveryCapacityService.WindowConfiguration(
+                                TODAY, LocalTime.of(10, 0), LocalTime.of(11, 0), 2, false));
+        when(boundaries.containsReviewed(otherZone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(service.quote(pinned, road).provisionalWindows())
+                .extracting(DeliveryCapacityService.Window::id)
+                .containsExactly(otherWindow.id());
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(service.quote(pinned, road).provisionalWindows()).isEmpty();
+        flags.setDeliveryAddressBoundaries(false);
+        jdbc.update("UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
-        when(stock.check(anyLong(), any(), anyList()))
-                .thenReturn(new DeliveryStockCheck.Check(true, null));
+        assertThatThrownBy(
+                        () ->
+                                service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(10, 0),
+                                                LocalTime.of(11, 0),
+                                                2,
+                                                false)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("branch business hours");
+        assertThat(
+                        service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(10, 0),
+                                                LocalTime.of(11, 0),
+                                                2,
+                                                true))
+                                .paused())
+                .isTrue();
+        jdbc.update(
+                "UPDATE branches SET opening_time='09:00', closing_time='21:00' WHERE id=?",
+                branch);
+        jdbc.update("UPDATE delivery_capacity_windows SET paused=false WHERE id=?", window.id());
+        jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        assertThatThrownBy(
+                        () ->
+                                service.configure(
+                                        branch,
+                                        zone.id(),
+                                        new DeliveryCapacityService.WindowConfiguration(
+                                                TODAY,
+                                                LocalTime.of(11, 0),
+                                                LocalTime.NOON,
+                                                1,
+                                                false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        jdbc.update("UPDATE branches SET closing_time='21:00' WHERE id=?", branch);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> false));
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(false, "Insufficient stock."),
+                                (start, end) -> false));
+        assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
         assertThat(
                         service.quote(
                                         new DeliveryCapacityService.QuoteRequest(
@@ -214,7 +367,8 @@ class DeliveryCapacityServiceIntegrationTest {
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches(code, name) VALUES (?, ?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "PDC-" + key,
                         "Delivery " + key);
@@ -267,11 +421,11 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
         verifyNoInteractions(stock);
         flags.setPlannedDeliveryProduction(true);
-        when(stock.check(branch, date, items)).thenReturn(new DeliveryStockCheck.Check(true, null));
-        when(stock.checkWindow(branch, date, early.startsAt(), items))
-                .thenReturn(new DeliveryStockCheck.Check(false, "Not ready"));
-        when(stock.checkWindow(branch, date, late.startsAt(), items))
-                .thenReturn(new DeliveryStockCheck.Check(true, null));
+        when(stock.forQuote(branch, date, items, 0L))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> start.equals(late.startsAt())));
         assertThat(service.quote(quote).provisionalWindows())
                 .extracting(DeliveryCapacityService.Window::id)
                 .containsExactly(late.id());

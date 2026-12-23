@@ -41,13 +41,15 @@ class RecurringDeliveryWindowsIntegrationTest {
         String key = UUID.randomUUID().toString().substring(0, 8);
         long branch =
                 jdbc.queryForObject(
-                        "INSERT INTO branches(code,name) VALUES (?,?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "R-" + key,
                         "Recurring delivery");
         long other =
                 jdbc.queryForObject(
-                        "INSERT INTO branches(code,name) VALUES (?,?) RETURNING id",
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,?,'09:00','21:00') RETURNING id",
                         Long.class,
                         "O-" + key,
                         "Other branch");
@@ -120,6 +122,23 @@ WHERE w.zone_id=? AND a.rider_id=? AND a.available
                                 true,
                                 List.of(rider)));
         recurring.materialize(overlap.id());
+        assertThat(count(zone)).isEqualTo(7);
+        var latePlan =
+                new RecurringDeliveryWindows.Configuration(
+                        LocalTime.of(12, 0), LocalTime.of(13, 0), 127, 1, true, List.of(rider));
+        var late = recurring.save(branch, zone, latePlan);
+        jdbc.update("UPDATE branches SET opening_time=NULL, closing_time=NULL WHERE id=?", branch);
+        assertThatThrownBy(() -> recurring.save(branch, zone, latePlan))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("branch business hours");
+        recurring.materialize(late.id());
+        assertThat(count(zone)).isEqualTo(7);
+        jdbc.update(
+                "UPDATE branches SET opening_time='09:00', closing_time='11:30' WHERE id=?",
+                branch);
+        assertThatThrownBy(() -> recurring.save(branch, zone, latePlan))
+                .isInstanceOf(IllegalArgumentException.class);
+        recurring.materialize(late.id());
         assertThat(count(zone)).isEqualTo(7);
         flags.setDeliveryDispatchPilot(false);
         assertThat(recurring.activeTemplateIds()).isEmpty();

@@ -82,12 +82,19 @@ public class RecurringDeliveryWindows {
         try {
             return jdbc
                     .query(
-                            "SELECT opens_at, closes_at FROM delivery_zones WHERE id=? AND"
-                                    + " branch_id=?"
-                                    + (lock ? " FOR UPDATE" : ""),
+                            """
+SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN greatest(z.opens_at,b.opening_time) END,
+       CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+            THEN least(z.closes_at,b.closing_time) END
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.branch_id=?
+"""
+                                    + (lock ? " FOR UPDATE OF z" : ""),
                             (rs, row) ->
                                     new LocalTime[] {
-                                        rs.getTime(1).toLocalTime(), rs.getTime(2).toLocalTime()
+                                        rs.getObject(1, LocalTime.class),
+                                        rs.getObject(2, LocalTime.class)
                                     },
                             zoneId,
                             branchId)
@@ -136,13 +143,17 @@ public class RecurringDeliveryWindows {
         try {
             requireEnabled();
             var hours = zoneHours(branchId, zoneId, true);
+            if (input.active() && (hours[0] == null || hours[1] == null))
+                throw new IllegalArgumentException(
+                        "Set branch business hours before enabling recurring delivery.");
             if (!input.endsAt().isAfter(input.startsAt())
                     || (input.active()
                             && (input.startsAt().isBefore(hours[0])
                                     || input.endsAt().isAfter(hours[1])))
                     || input.weekdayMask() < 1
                     || input.weekdayMask() > 127)
-                throw new IllegalArgumentException("Recurring hours must fit inside zone hours.");
+                throw new IllegalArgumentException(
+                        "Recurring hours must fit inside branch and zone hours.");
             var riders = input.riderIds().stream().distinct().sorted().toList();
             if (riders.size() != input.riderIds().size()
                     || riders.size() > 100
@@ -325,7 +336,10 @@ RETURNING id
 INSERT INTO delivery_capacity_windows
     (zone_id, service_date, starts_at, ends_at, rider_capacity, paused)
 SELECT z.id, ?, ?, ?, ?, false FROM delivery_zones z
-WHERE z.id=? AND z.active AND NOT z.rider_paused AND z.opens_at<=? AND z.closes_at>=?
+JOIN branches b ON b.id=z.branch_id
+WHERE z.id=? AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+  AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+  AND greatest(z.opens_at,b.opening_time)<=? AND least(z.closes_at,b.closing_time)>=?
 ON CONFLICT (zone_id, service_date, starts_at, ends_at) DO NOTHING
 RETURNING id
 """,

@@ -12,6 +12,9 @@ OS/browser version, result, and screenshot or screen recording for each scenario
   fixed controls or obscured keyboard inputs. At large text sizes, all actions
   remain reachable. Check keyboard/screen-reader focus and pressed, selected,
   loading, disabled, error and success contrast.
+- Open and close dish details at least 50 times with normal motion, alternating
+  dishes, Back, close and dismissal gestures. Record uncaught browser errors and
+  confirm cart, scrolling and tap targets remain functional.
 - Switch Pickup/Delivery on Home, Menu and cart; preserve cart, display only
   the relevant destination and mode, and recheck a change of branch.
 - Allow precise GPS outdoors, try approximate GPS indoors, deny permission,
@@ -35,6 +38,9 @@ OS/browser version, result, and screenshot or screen recording for each scenario
 
 ## Operations and rider
 
+- Set explicit branch business hours before opening delivery. Missing hours must
+  block new promises and recurring generation, but must not block pausing an
+  existing window or recovering existing orders.
 - Configure coverage once, publish verified coverage intentionally, configure
   recurring operating days/hours and active approved riders. Let the scheduler
   run across business midnight (IST); verify future windows are created without
