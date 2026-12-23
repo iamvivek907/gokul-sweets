@@ -198,7 +198,11 @@ class DeliveryStockCheckTest {
                         new ValidatedPickupCart(
                                 List.of(
                                         new ValidatedOrderItem(
-                                                product, branchProduct, ProductSaleMode.UNIT, 1, null)),
+                                                product,
+                                                branchProduct,
+                                                ProductSaleMode.UNIT,
+                                                1,
+                                                null)),
                                 at ->
                                         new MenuServiceWindows.Snapshot(
                                                 true,

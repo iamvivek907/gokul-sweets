@@ -164,7 +164,8 @@ public class DeliveryStockCheck {
                 return new Check(false, "Daily stock verification is not enabled.");
             var snapshot = snapshot(date, validation.validatePickupCart(branchId, requested));
             if (!snapshot.daily().available() || startsAt == null) return snapshot.daily();
-            return snapshot.futurePlanMissing() || date.atTime(startsAt).isBefore(snapshot.earliest())
+            return snapshot.futurePlanMissing()
+                            || date.atTime(startsAt).isBefore(snapshot.earliest())
                     ? new Check(
                             false,
                             "Production is not approved and ready before this delivery window.")
@@ -324,7 +325,9 @@ public class DeliveryStockCheck {
             return new StockSnapshot(new Check(true, null), earliest, futurePlanMissing);
         } finally {
             MethodTiming.finish(
-                    started, DeliveryStockCheck.class, "snapshot(LocalDate,List<ValidatedOrderItem>)");
+                    started,
+                    DeliveryStockCheck.class,
+                    "snapshot(LocalDate,List<ValidatedOrderItem>)");
         }
     }
 
