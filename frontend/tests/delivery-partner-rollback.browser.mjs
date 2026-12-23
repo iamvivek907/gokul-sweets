@@ -160,6 +160,8 @@ try {
     await addPoint.waitFor();
     for(let point=0;point<3;point++) await addPoint.click();
     assert.equal(await saveBorder.isEnabled(),true,"a current draft with three points is editable");
+    assert.equal(await coverage.getByRole("button",{name:"Generate road zones"}).isDisabled(),true,"generation cannot discard an unsaved border");
+    assert.equal(await reviewAction.isDisabled(),true,"publication cannot discard an unsaved border");
     page.once("dialog",dialog=>dialog.dismiss());
     await page.getByRole("button",{name:"Riders",exact:true}).click();
     assert.equal(await saveBorder.isEnabled(),true,"cancelled tab navigation preserves the drawn border");

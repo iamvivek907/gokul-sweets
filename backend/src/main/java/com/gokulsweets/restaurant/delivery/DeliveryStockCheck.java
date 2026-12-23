@@ -181,11 +181,14 @@ public class DeliveryStockCheck {
     /** Loads stock and product service rules once per quote, never across requests. */
     @Transactional(readOnly = true)
     public QuoteStock forQuote(
-            long branchId, LocalDate date, List<CreateOrderItemRequest> requested) {
+            long branchId,
+            LocalDate date,
+            List<CreateOrderItemRequest> requested,
+            long travelSeconds) {
         long started =
                 MethodTiming.start(
                         DeliveryStockCheck.class,
-                        "forQuote(long,LocalDate,List<CreateOrderItemRequest>)");
+                        "forQuote(long,LocalDate,List<CreateOrderItemRequest>,long)");
         try {
             if (requested == null || requested.isEmpty() || requested.size() > 50)
                 return new QuoteStock(
@@ -198,6 +201,7 @@ public class DeliveryStockCheck {
             var cart = validation.validatePickupCartWithWindows(branchId, requested);
             var snapshot = snapshot(date, cart.items());
             var requestItems = List.copyOf(requested);
+            var earliestArrival = snapshot.earliest().plusSeconds(Math.max(0, travelSeconds));
             return new QuoteStock(
                     snapshot.daily(),
                     (start, end) ->
@@ -207,12 +211,13 @@ public class DeliveryStockCheck {
                                     && end != null
                                     && end.isAfter(start)
                                     && !date.atTime(start).isBefore(snapshot.earliest())
+                                    && !date.atTime(end).isBefore(earliestArrival)
                                     && fitsServiceWindow(cart, date, start, end, requestItems));
         } finally {
             MethodTiming.finish(
                     started,
                     DeliveryStockCheck.class,
-                    "forQuote(long,LocalDate,List<CreateOrderItemRequest>)");
+                    "forQuote(long,LocalDate,List<CreateOrderItemRequest>,long)");
         }
     }
 
@@ -331,6 +336,7 @@ public class DeliveryStockCheck {
         }
     }
 
+    /** Daily stock decision, latest production-ready time and future-plan completeness. */
     private record StockSnapshot(Check daily, LocalDateTime earliest, boolean futurePlanMissing) {}
 
     /** Immutable request-local stock decision and interval evaluator. */

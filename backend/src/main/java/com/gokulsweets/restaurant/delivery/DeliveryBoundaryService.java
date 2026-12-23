@@ -179,8 +179,26 @@ JOIN delivery_zones z ON z.id = b.zone_id WHERE z.id = ? AND z.branch_id = ?
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryBoundaryService.class, "contains(long,Double,Double)");
         try {
-            if (!enabled() || latitude == null || longitude == null || !valid(latitude, longitude))
-                return false;
+            return enabled() && containsReviewed(zoneId, latitude, longitude);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryBoundaryService.class,
+                    "contains(long,Double,Double)");
+        }
+    }
+
+    /**
+     * Checks stored reviewed coverage for routed checkout, independently of the legacy address
+     * feature toggle. The caller must enforce its own delivery and routing prerequisites.
+     */
+    @Transactional(readOnly = true)
+    boolean containsReviewed(long zoneId, Double latitude, Double longitude) {
+        long started =
+                MethodTiming.start(
+                        DeliveryBoundaryService.class, "containsReviewed(long,Double,Double)");
+        try {
+            if (latitude == null || longitude == null || !valid(latitude, longitude)) return false;
             var rows =
                     jdbc.query(
                             """
@@ -194,9 +212,7 @@ SELECT vertices::text FROM delivery_zone_boundaries WHERE zone_id = ? AND review
                             new Point(latitude, longitude));
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
-                    DeliveryBoundaryService.class,
-                    "contains(long,Double,Double)");
+                    started, DeliveryBoundaryService.class, "containsReviewed(long,Double,Double)");
         }
     }
 

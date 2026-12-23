@@ -430,7 +430,7 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                 // Only the reviewed geographic boundary can select that policy.
                 var matching = new ArrayList<Long>();
                 for (Long id : zoneIds) {
-                    if (boundaries.contains(id, request.latitude(), request.longitude()))
+                    if (boundaries.containsReviewed(id, request.latitude(), request.longitude()))
                         matching.add(id);
                 }
                 if (matching.size() > 1)
@@ -485,7 +485,11 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         null);
             }
             var stockQuote =
-                    stock.forQuote(request.branchId(), request.serviceDate(), request.items());
+                    stock.forQuote(
+                            request.branchId(),
+                            request.serviceDate(),
+                            request.items(),
+                            road == null ? 0 : road.travelSeconds());
             var dailyStock = stockQuote.daily();
             if (!dailyStock.available())
                 return new Quote(

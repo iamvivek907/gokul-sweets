@@ -216,7 +216,7 @@ class DeliveryStockCheckTest {
                                                                         .atZone(IST.getZone())
                                                                         .toInstant())))));
         clearInvocations(validation, policies, allocations);
-        var quote = check.forQuote(2L, date, requested);
+        var quote = check.forQuote(2L, date, requested, 0L);
         assertThat(quote.daily().available()).isTrue();
         for (int minute = 0; minute < 30; minute++) {
             assertThat(quote.windowAvailable().test(LocalTime.of(11, minute), LocalTime.NOON))
@@ -228,6 +228,11 @@ class DeliveryStockCheckTest {
         verify(validation).validatePickupCartWithWindows(2L, requested);
         verify(policies).findByBranchProductIdIn(List.of(8L));
         verify(allocations).findByBranchProductIdInAndServiceDate(List.of(8L), date);
+        var routed = check.forQuote(2L, date, requested, 20 * 60L);
+        assertThat(routed.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(11, 45)))
+                .isFalse();
+        assertThat(routed.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(11, 50)))
+                .isTrue();
         allocation.setStatus(InventoryAllocationStatus.DRAFT);
         allocation.setForecastQuantity(BigDecimal.valueOf(100));
         assertThat(check.checkWindow(2L, date, LocalTime.of(12, 0), requested).available())

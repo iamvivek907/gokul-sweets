@@ -62,6 +62,7 @@ class DeliveryBoundaryIntegrationTest {
         boundaries.configure(
                 branch, zone.id(), new DeliveryBoundaryService.Boundary(vertices, false, "new"));
         assertThat(boundaries.contains(zone.id(), 26.85, 80.94)).isFalse();
+        assertThat(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).isFalse();
         var savedDraft = boundaries.get(branch, zone.id());
         boundaries.configure(
                 branch,
@@ -89,5 +90,7 @@ class DeliveryBoundaryIntegrationTest {
         assertThat(boundaries.get(branch, zone.id()).vertices()).hasSize(4);
         flags.setDeliveryAddressBoundaries(false);
         assertThat(boundaries.contains(zone.id(), 26.85, 80.94)).isFalse();
+        assertThat(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).isTrue();
+        assertThat(boundaries.containsReviewed(zone.id(), 26.85, 80.951)).isFalse();
     }
 }

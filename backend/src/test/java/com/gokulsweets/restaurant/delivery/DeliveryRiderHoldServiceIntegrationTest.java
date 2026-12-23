@@ -39,7 +39,7 @@ class DeliveryRiderHoldServiceIntegrationTest {
         var flags = flags();
         var zones = new DeliveryZoneService(flags, jdbc, branches);
         var stock = mock(DeliveryStockCheck.class);
-        when(stock.forQuote(anyLong(), any(), anyList()))
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
                 .thenReturn(
                         new DeliveryStockCheck.QuoteStock(
                                 new DeliveryStockCheck.Check(true, null), (start, end) -> true));
@@ -102,7 +102,7 @@ class DeliveryRiderHoldServiceIntegrationTest {
                                 LocalTime.of(11, 0),
                                 1,
                                 false));
-        when(boundaries.contains(zone.id(), 26.85, 80.94)).thenReturn(true);
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         var request =
                 new DeliveryCapacityService.QuoteRequest(
                         branch,
