@@ -113,6 +113,54 @@ class DeliveryCapacityServiceIntegrationTest {
                 .extracting(DeliveryCapacityService.Window::id)
                 .isEqualTo(window.id());
         assertThat(service.quote(quote).orderable()).isFalse();
+        assertThat(service.menuPreview(quote, null).availableProductIds()).containsExactly(product);
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
+                .containsExactly(product);
+        assertThat(service.menuPreview(quote, LocalTime.of(11, 0)).availableProductIds()).isEmpty();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(10, 42)));
+        assertThat(service.quote(quote).provisionalWindows())
+                .singleElement()
+                .extracting(DeliveryCapacityService.Window::earliestArrivalAt)
+                .isEqualTo(TODAY.atTime(10, 42));
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
+                .isEmpty();
+        assertThat(service.menuPreview(quote, LocalTime.of(10, 45)).availableProductIds())
+                .containsExactly(product);
+        var early =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "Hazratganj",
+                        "226001",
+                        TODAY,
+                        items,
+                        null,
+                        null,
+                        LocalTime.of(10, 30));
+        assertThat(service.quote(early).provisionalWindows()).isEmpty();
+        flags.setDeliveryDispatchPilot(true);
+        var withoutRider = service.quote(quote);
+        assertThat(withoutRider.provisionalWindows()).isEmpty();
+        assertThat(withoutRider.notice()).contains("No rider is available");
+        assertThat(service.menuPreview(quote, null).availableProductIds()).isEmpty();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,?)"
+                                + " RETURNING id",
+                        Long.class,
+                        branch,
+                        "Capacity rider");
+        jdbc.update(
+                "INSERT INTO delivery_rider_availability(rider_id,window_id,available)"
+                        + " VALUES (?,?,true)",
+                rider,
+                window.id());
+        assertThat(service.quote(quote).provisionalWindows()).hasSize(1);
+        flags.setDeliveryDispatchPilot(false);
         flags.setDeliveryAddressBoundaries(true);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
@@ -141,6 +189,66 @@ class DeliveryCapacityServiceIntegrationTest {
                         0,
                         false);
         assertThat(service.quote(pinned, road).provisionalWindows()).hasSize(1);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> false,
+                                TODAY.atTime(10, 25),
+                                5 * 60,
+                                (from, until) ->
+                                        List.of(
+                                                new DeliveryTiming.Interval(
+                                                        TODAY.atTime(10, 15),
+                                                        TODAY.atTime(10, 55)))));
+        var midWindow =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                TODAY.atTime(10, 20).atZone(IST.getZone()).toInstant(),
+                                IST.getZone()),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        var planned = midWindow.quote(pinned, road).provisionalWindows().getFirst();
+        assertThat(planned.id()).isEqualTo(window.id());
+        assertThat(planned.earliestArrivalAt()).isAfterOrEqualTo(TODAY.atTime(10, 26));
+        assertThat(planned.endsAt()).isEqualTo(LocalTime.of(10, 55));
+        assertThat(DeliveryCapacityService.latestPaymentAt(planned, road))
+                .isEqualTo(TODAY.atTime(10, 49));
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> false,
+                                TODAY.atTime(10, 35),
+                                5 * 60,
+                                (from, until) ->
+                                        List.of(
+                                                new DeliveryTiming.Interval(
+                                                        TODAY.atTime(10, 30),
+                                                        TODAY.atTime(10, 55)))));
+        assertThat(midWindow.quote(pinned, road).provisionalWindows()).isEmpty();
+        var later =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "HAZRATGANJ",
+                        "226001",
+                        TODAY,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(10, 45));
+        assertThat(midWindow.quote(later, road).provisionalWindows()).hasSize(1);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(10, 42)));
         var longRoute =
                 new ZoneLookupService.Offer(
                         branch,
@@ -180,6 +288,7 @@ class DeliveryCapacityServiceIntegrationTest {
                         routing,
                         phonePe);
         assertThat(tooLate.quote(pinned, longRoute).provisionalWindows()).isEmpty();
+        assertThat(tooLate.quote(pinned, longRoute).notice()).contains("too late to pay");
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
         assertThat(service.quote(pinned, road).provisionalWindows()).isEmpty();
         flags.setDeliveryAddressBoundaries(false);
@@ -245,6 +354,7 @@ class DeliveryCapacityServiceIntegrationTest {
         jdbc.update("UPDATE delivery_capacity_windows SET paused=false WHERE id=?", window.id());
         jdbc.update("UPDATE branches SET closing_time='10:30' WHERE id=?", branch);
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        assertThat(service.quote(quote).notice()).contains("No open delivery times");
         assertThatThrownBy(
                         () ->
                                 service.configure(
@@ -263,6 +373,7 @@ class DeliveryCapacityServiceIntegrationTest {
                         new DeliveryStockCheck.QuoteStock(
                                 new DeliveryStockCheck.Check(true, null), (start, end) -> false));
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
+        assertThat(service.quote(quote).notice()).contains("Your items cannot be prepared");
         when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
                 .thenReturn(
                         new DeliveryStockCheck.QuoteStock(

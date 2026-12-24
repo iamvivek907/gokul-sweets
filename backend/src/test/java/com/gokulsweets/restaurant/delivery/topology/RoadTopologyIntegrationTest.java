@@ -521,6 +521,45 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         assertThat(lookup.check(26.3, 84.0, 30, null, List.of(dry, hot)).pickup()).isNull();
     }
 
+    @Test
+    void cartPreparationUsesMaximumDishLeadPlusBranchAllowanceOnQuoteAndRevalidation() {
+        long branch = branch("Preparation", 26, 84);
+        publish(branch, 26, 84);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories(code,name) VALUES (?,?) RETURNING id",
+                        Long.class,
+                        "G48-" + UUID.randomUUID(),
+                        "Preparation");
+        long first = product(category, "First");
+        long second = product(category, "Second");
+        for (long sku : List.of(first, second)) {
+            long branchProduct =
+                    jdbc.queryForObject(
+                            "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?)"
+                                    + " RETURNING id",
+                            Long.class,
+                            branch,
+                            sku);
+            jdbc.update(
+                    """
+INSERT INTO branch_inventory_policies(branch_product_id,control_mode,inventory_unit,production_lead_minutes,created_at,updated_at)
+VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
+""",
+                    branchProduct,
+                    sku == first ? 12 : 25);
+        }
+        var lookup = lookup(450);
+        var base = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
+        var offer =
+                lookup.check(26., 84., null, branch, List.of(first, second))
+                        .candidates()
+                        .getFirst();
+        assertThat(offer.preparationMins()).isEqualTo(base.preparationMins() + 25);
+        assertThat(offer.handlingMins()).isEqualTo(base.handlingMins());
+        assertThat(lookup.revalidate(base, 26, 84, List.of(first, second))).isEqualTo(offer);
+    }
+
     private long product(long category, String name) {
         return jdbc.queryForObject(
                 "INSERT INTO products(code, category_id, name, base_price) VALUES (?,?,?,100)"

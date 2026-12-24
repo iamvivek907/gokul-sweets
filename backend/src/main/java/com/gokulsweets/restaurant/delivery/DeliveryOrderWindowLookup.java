@@ -52,8 +52,12 @@ public class DeliveryOrderWindowLookup {
                             (rs, row) ->
                                     new Window(
                                             rs.getDate(1).toLocalDate(),
-                                            rs.getTime(2).toLocalTime(),
-                                            rs.getTime(3).toLocalTime()),
+                                            order.getDeliveryPromiseStart() == null
+                                                    ? rs.getTime(2).toLocalTime()
+                                                    : order.getDeliveryPromiseStart(),
+                                            order.getDeliveryPromiseEnd() == null
+                                                    ? rs.getTime(3).toLocalTime()
+                                                    : order.getDeliveryPromiseEnd()),
                             order.getDeliveryWindowId(),
                             order.getBranch().getId())
                     .stream()

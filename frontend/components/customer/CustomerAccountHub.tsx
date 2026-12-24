@@ -128,6 +128,7 @@ export default function CustomerAccountHub({session, onSessionChange, initialSec
     const displayName = session.name?.trim() || (compact?"Your Gokul account":"Gokul guest");
     const initials = displayName.split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join("");
     const maskedPhone = session.phone ? `+91 •••••• ${session.phone.replace(/\D/g, "").slice(-4)}` : "Phone verified";
+    const profileCompletion = modern&&!initialSection ? <ProfileCompletion named={!!session.name?.trim()} addresses={account.addresses.length} onName={()=>{setNameDraft(session.name??"");setEditingDetails(true);showSection("details");}} onAddresses={()=>compact?router.push("/profile/addresses"):showSection("addresses")}/> : null;
     return <div className={`account-hub mt-6 ${initialSection?"account-focused":"account-overview"}`}>
         {initialSection&&<MobilePageBack href="/profile" label="Back to profile" className="account-focused-back"/>}
         <LogoutConfirmation open={logoutOpen} onClose={() => setLogoutOpen(false)} onConfirm={signOut} />
@@ -152,11 +153,13 @@ export default function CustomerAccountHub({session, onSessionChange, initialSec
         {features?.gokulRewards?<CustomerRewards overview/>:<>
         <section className="mobile-profile-rewards" aria-label="Rewards"><div><T text="Rewards" /><strong><T text="Coming soon" /></strong></div><p><T text="Earned points are not available yet. A balance will appear here when the rewards programme is launched." /></p></section>
         </>}
-        {modern&&!initialSection?<ProfileCompletion named={!!session.name?.trim()} addresses={account.addresses.length} onName={()=>{setNameDraft(session.name??"");setEditingDetails(true);showSection("details");}} onAddresses={()=>compact?router.push("/profile/addresses"):showSection("addresses")}/>:!modern&&!session.name?.trim()&&<aside className="account-name-invitation"><div><strong><T text="What should we call you?"/></strong><p><T text="Add your name for a warmer welcome. It is optional."/></p></div><button type="button" onClick={()=>{setEditingDetails(true);showSection("details");}}><T text="Add your name"/></button></aside>}
+        {!compact&&profileCompletion}
+        {!modern&&!session.name?.trim()&&<aside className="account-name-invitation"><div><strong><T text="What should we call you?"/></strong><p><T text="Add your name for a warmer welcome. It is optional."/></p></div><button type="button" onClick={()=>{setEditingDetails(true);showSection("details");}}><T text="Add your name"/></button></aside>}
+
         <div className="account-layout mt-6">
             <nav className="account-navigation" aria-label="Profile sections">
-                {([['badges', 'Badges'], ['orders', 'Order history'], ['favourites', 'Favourites'],
-                    ['addresses', 'My addresses'], ['preferences', 'Preferences'], ['details', 'Profile details']] as const)
+                {(compact ? ([['orders', 'Order history'], ['addresses', 'My addresses'], ['favourites', 'Favourites'], ['details', 'Profile details'], ['preferences', 'Preferences'], ['badges', 'Badges']] as const) : ([['badges', 'Badges'], ['orders', 'Order history'], ['favourites', 'Favourites'],
+                    ['addresses', 'My addresses'], ['preferences', 'Preferences'], ['details', 'Profile details']] as const))
                     .map(([section, label]) => <button key={section} type="button" aria-pressed={activeSection === section}
                         onClick={() => compact?router.push(`/profile/${section}`):showSection(section)}><span>{label}</span><svg className="account-nav-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.8"/></svg></button>)}
                 {features?.notificationInbox && <CustomerNotificationLink><T text="Notification inbox" /></CustomerNotificationLink>}
@@ -165,7 +168,7 @@ export default function CustomerAccountHub({session, onSessionChange, initialSec
             <div id="account-content" className="account-panels min-w-0 scroll-mt-28 space-y-6" aria-live="polite">
                 {activeSection === "badges" && <BadgeCards state={badgeState}/>}
         {activeSection === "orders" && <section id="account-orders">
-            {features?.occasionEnquiries&&<nav className="mobile-profile-order-types" aria-label="Order history types"><button type="button" aria-pressed={orderType==="pickup"} onClick={()=>setOrderType("pickup")}><T text="Pickup orders"/></button><button type="button" aria-pressed={orderType==="bulk"} onClick={()=>setOrderType("bulk")}><T text="Bulk order requests"/></button></nav>}
+            {features?.occasionEnquiries&&<nav className="mobile-profile-order-types" aria-label="Order history types"><button type="button" aria-pressed={orderType==="pickup"} onClick={()=>setOrderType("pickup")}><T text="Food orders"/></button><button type="button" aria-pressed={orderType==="bulk"} onClick={()=>setOrderType("bulk")}><T text="Bulk order requests"/></button></nav>}
             {orderType==="bulk"&&features?.occasionEnquiries?<Suspense fallback={<BrandLoading compact label="Loading your requests…"/>}><OccasionRequests key={session.phone} embeddedSession={session}/></Suspense>:<CustomerOrderHistory phone={session.phone}/>}
         </section>}
         {modern&&(activeSection==="details"||activeSection==="addresses")&&<ProfileDetailsStudio key={activeSection} mode={activeSection} name={session.name??""} phone={maskedPhone} nameDraft={nameDraft} onNameDraft={setNameDraft} editing={editingDetails} onEditing={setEditingDetails} onSaveName={saveDetails} nameBusy={busy} addresses={account.addresses} onRefresh={reload} onPreferences={()=>showSection("preferences")} onSignOut={()=>setLogoutOpen(true)}/>}
@@ -232,6 +235,7 @@ export default function CustomerAccountHub({session, onSessionChange, initialSec
         {message && <p role="status" aria-live="polite" className="rounded-xl border border-[#eadfd6] bg-white p-4 text-sm">{message}</p>}
             </div>
         </div>
+        {compact&&profileCompletion}
         {!initialSection&&activeSection!=="orders"&&<button type="button" disabled={busy} onClick={() => setLogoutOpen(true)} className="mobile-account-logout"><T text="Log out" /></button>}
     </div>;
 }

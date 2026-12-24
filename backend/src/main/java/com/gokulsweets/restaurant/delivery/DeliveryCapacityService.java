@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +34,7 @@ import java.util.List;
 /** Coordinates delivery capacity operations. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DeliveryCapacityService {
 
     /** Time allowed to reach the payment page after reserving a PhonePe delivery window. */
@@ -259,6 +261,125 @@ RETURNING id, reserved_count
         }
     }
 
+    /**
+     * Read-only, bounded menu preview. Evaluate the route once per batch, then use the same
+     * product, stock, service-hours and rider checks as checkout for each minimum portion.
+     */
+    public MenuPreview menuPreview(QuoteRequest request, LocalTime preferredArrival) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+        try {
+            requireEnabled();
+            var today = LocalDate.now(inventoryClock);
+            if (request.serviceDate().isBefore(today)
+                    || request.serviceDate().isAfter(today.plusDays(30)))
+                return new MenuPreview(List.of());
+            var eligible =
+                    jdbc.queryForList(
+                            """
+SELECT DISTINCT zp.product_id FROM delivery_zone_products zp
+JOIN delivery_zones z ON z.id=zp.zone_id
+WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
+""",
+                            Long.class,
+                            request.branchId(),
+                            request.postalCode());
+            if (request.items().stream().noneMatch(item -> eligible.contains(item.productId())))
+                return new MenuPreview(List.of());
+            var road =
+                    topology != null && topology.pilot(request.branchId())
+                            ? topology.check(
+                                    request.latitude(),
+                                    request.longitude(),
+                                    null,
+                                    request.branchId(),
+                                    List.of())
+                            : null;
+            if (road != null && road.candidates().isEmpty()) {
+                if ("ROUTING_UNAVAILABLE".equals(road.status())
+                        || "UNVERIFIED_COVERAGE".equals(road.status()))
+                    throw new ResponseStatusException(
+                            HttpStatus.SERVICE_UNAVAILABLE,
+                            "Delivery coverage could not be verified.");
+                return new MenuPreview(List.of());
+            }
+            var seen = new java.util.HashSet<Long>();
+            var candidates =
+                    request.items().stream()
+                            .filter(
+                                    item ->
+                                            eligible.contains(item.productId())
+                                                    && seen.add(item.productId()))
+                            .map(
+                                    item ->
+                                            new CreateOrderItemRequest(
+                                                    item.productId(),
+                                                    item.quantity(),
+                                                    item.weightGrams()))
+                            .toList();
+            var available = new ArrayList<Long>();
+            for (int i = 0; i < candidates.size(); i += 10) {
+                var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
+                if (previewHasWindow(request, road, group, preferredArrival)) {
+                    group.forEach(item -> available.add(item.productId()));
+                } else if (group.size() > 1) {
+                    for (var item : group) {
+                        if (previewHasWindow(request, road, List.of(item), preferredArrival))
+                            available.add(item.productId());
+                    }
+                }
+            }
+            return new MenuPreview(List.copyOf(available));
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+        }
+    }
+
+    /** A shared valid interval proves eligibility for every constituent minimum portion. */
+    private boolean previewHasWindow(
+            QuoteRequest request,
+            ZoneLookupService.Result road,
+            List<CreateOrderItemRequest> items,
+            LocalTime preferredArrival) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "previewHasWindow(QuoteRequest,ZoneLookupService.Result,List<CreateOrderItemRequest>,LocalTime)");
+        try {
+            var batch =
+                    new QuoteRequest(
+                            request.branchId(),
+                            request.locality(),
+                            request.postalCode(),
+                            request.serviceDate(),
+                            items,
+                            request.latitude(),
+                            request.longitude(),
+                            preferredArrival);
+            try {
+                var result =
+                        road == null ? quote(batch, null, true) : reservationQuote(batch, road);
+                return result.provisionalWindows().stream()
+                        .anyMatch(
+                                window ->
+                                        preferredArrival == null
+                                                || window.supportsArrival(preferredArrival));
+            } catch (IllegalArgumentException invalidProduct) {
+                return false;
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "previewHasWindow(QuoteRequest,ZoneLookupService.Result,List<CreateOrderItemRequest>,LocalTime)");
+        }
+    }
+
+    /** Product identifiers with an eligible, unreserved delivery interval. */
+    public record MenuPreview(List<Long> availableProductIds) {}
+
     /** Resolves the provider route before checkout takes the branch or window locks. */
     ZoneLookupService.Result checkRoad(QuoteRequest request) {
         long started = MethodTiming.start(DeliveryCapacityService.class, "checkRoad(QuoteRequest)");
@@ -451,14 +572,16 @@ ORDER BY (z.locality_key = ?) DESC, z.id
             Long zoneId = zoneIds.getFirst();
             if (requiresBoundary && !pinned)
                 return unavailable("Choose your delivery location on the map.");
-            if (!Boolean.TRUE.equals(
-                    jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM branches WHERE id=?"
-                                    + " AND opening_time IS NOT NULL AND closing_time IS NOT NULL)",
-                            Boolean.class,
-                            request.branchId())))
+            var openingTimes =
+                    jdbc.query(
+                            "SELECT opening_time FROM branches WHERE id=?"
+                                    + " AND opening_time IS NOT NULL AND closing_time IS NOT NULL",
+                            (rs, row) -> rs.getTime(1).toLocalTime(),
+                            request.branchId());
+            if (openingTimes.isEmpty())
                 return unavailable(
                         "Delivery is not set up for this branch yet. Choose pickup or try later.");
+            var opensAt = request.serviceDate().atTime(openingTimes.getFirst());
             var eligibleProducts =
                     jdbc.queryForList(
                             """
@@ -489,7 +612,7 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                             request.branchId(),
                             request.serviceDate(),
                             request.items(),
-                            road == null ? 0 : road.travelSeconds());
+                            road == null ? 0 : road.travelSeconds() + road.handlingMins() * 60L);
             var dailyStock = stockQuote.daily();
             if (!dailyStock.available())
                 return new Quote(
@@ -500,15 +623,40 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         spatial == null ? null : "STOCK_UNAVAILABLE",
                         spatial == null ? null : spatial.pickup(),
                         null);
+            // ASAP is a current-menu request, not an implicit preorder for a dish whose
+            // service hours have not begun. Explicit scheduled arrivals use their own interval.
+            if (road != null
+                    && stockQuote.serviceIntervals() != null
+                    && !future
+                    && request.preferredArrival() == null
+                    && (businessNow.isBefore(opensAt)
+                            || stockQuote
+                                    .serviceIntervals()
+                                    .apply(businessNow, businessNow.plusNanos(1))
+                                    .stream()
+                                    .noneMatch(
+                                            period ->
+                                                    !businessNow.isBefore(period.start())
+                                                            && businessNow.isBefore(period.end()))))
+                return new Quote(
+                        List.of(),
+                        false,
+                        "Some items are not available for delivery right now. Schedule for later"
+                                + " or review your cart.",
+                        List.of(),
+                        spatial == null ? null : "PRODUCT_UNAVAILABLE",
+                        spatial == null ? null : spatial.pickup(),
+                        null);
             // A delivery window represents arrival. Preparation may begin before it opens.
             long readyAndRideSeconds =
                     road == null ? 0 : road.preparationMins() * 60L + road.travelSeconds();
-            var windows =
-                    jdbc
-                            .query(
-                                    """
+            var scheduledWindows =
+                    jdbc.query(
+                            """
 SELECT w.id, w.zone_id, w.service_date, w.starts_at, w.ends_at,
-       w.rider_capacity, w.reserved_count, w.paused
+       w.rider_capacity, w.reserved_count, w.paused,
+       greatest(w.service_date + w.starts_at,
+                greatest(w.service_date + b.opening_time, ?::timestamp) + ? * interval '1 second') AS earliest_arrival
 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id = w.zone_id
 JOIN branches b ON b.id = z.branch_id
 WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
@@ -519,56 +667,112 @@ WHERE w.zone_id = ? AND w.service_date = ? AND NOT w.paused
            <= w.service_date + w.ends_at
 ORDER BY w.starts_at
 """,
-                                    (rs, row) ->
-                                            new Window(
-                                                    rs.getLong("id"),
-                                                    rs.getLong("zone_id"),
-                                                    rs.getDate("service_date").toLocalDate(),
-                                                    rs.getTime("starts_at").toLocalTime(),
-                                                    rs.getTime("ends_at").toLocalTime(),
-                                                    rs.getInt("rider_capacity"),
-                                                    rs.getInt("reserved_count"),
-                                                    rs.getBoolean("paused")),
-                                    zoneId,
-                                    Date.valueOf(request.serviceDate()),
-                                    businessNow,
-                                    readyAndRideSeconds)
-                            .stream()
+                            (rs, row) ->
+                                    new Window(
+                                            rs.getLong("id"),
+                                            rs.getLong("zone_id"),
+                                            rs.getDate("service_date").toLocalDate(),
+                                            rs.getTime("starts_at").toLocalTime(),
+                                            rs.getTime("ends_at").toLocalTime(),
+                                            rs.getInt("rider_capacity"),
+                                            rs.getInt("reserved_count"),
+                                            rs.getBoolean("paused"),
+                                            rs.getTimestamp("earliest_arrival").toLocalDateTime()),
+                            firstPayableStart,
+                            readyAndRideSeconds,
+                            zoneId,
+                            Date.valueOf(request.serviceDate()),
+                            businessNow,
+                            readyAndRideSeconds);
+            var payableWindows =
+                    scheduledWindows.stream()
                             .filter(
                                     window ->
-                                            !latestPaymentAt(window, road)
+                                            !(road != null && stockQuote.serviceIntervals() != null
+                                                            ? window.serviceDate()
+                                                                    .atTime(window.endsAt())
+                                                                    .minusSeconds(
+                                                                            readyAndRideSeconds)
+                                                            : latestPaymentAt(window, road))
                                                     .isBefore(firstPayableStart))
+                            .toList();
+            // One capacity lookup for the candidate date, rather than one query per window.
+            var riderEligibleIds =
+                    flags.isDeliveryDispatchPilot() && !payableWindows.isEmpty()
+                            ? new java.util.HashSet<>(
+                                    jdbc.queryForList(
+                                            """
+SELECT w.id FROM delivery_capacity_windows w
+JOIN delivery_rider_availability a ON a.window_id = w.id AND a.available
+JOIN delivery_pilot_riders r ON r.id = a.rider_id AND r.active AND r.branch_id = ?
+WHERE w.zone_id = ? AND w.service_date = ?
+GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
+""",
+                                            Long.class,
+                                            request.branchId(),
+                                            zoneId,
+                                            Date.valueOf(request.serviceDate())))
+                            : java.util.Set.<Long>of();
+            var riderWindows =
+                    payableWindows.stream()
                             .filter(
                                     window ->
                                             !flags.isDeliveryDispatchPilot()
-                                                    || jdbc.queryForObject(
-                                                                    """
-SELECT count(*) FROM delivery_rider_availability a
-JOIN delivery_pilot_riders r ON r.id = a.rider_id
-WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
-""",
-                                                                    Integer.class,
-                                                                    window.id(),
-                                                                    request.branchId())
-                                                            > window.reservedCount())
-                            .filter(
-                                    window ->
-                                            stockQuote
-                                                    .windowAvailable()
-                                                    .test(window.startsAt(), window.endsAt()))
+                                                    || riderEligibleIds.contains(window.id()))
                             .toList();
+            var windows =
+                    riderWindows.stream()
+                            .map(
+                                    window ->
+                                            planWindow(
+                                                    window,
+                                                    stockQuote,
+                                                    road,
+                                                    firstPayableStart,
+                                                    request.preferredArrival(),
+                                                    opensAt))
+                            .filter(java.util.Objects::nonNull)
+                            .toList();
+            String notice;
+            if (!windows.isEmpty()) {
+                notice =
+                        "Delivery windows are available. Stock and rider capacity are"
+                                + " rechecked when you confirm your order.";
+            } else {
+                // Do not log pins, contact details, or basket contents. These counts identify
+                // the exact zone and filter that rejected a quote, without exposing customer data.
+                log.info(
+                        "delivery_capacity_unavailable branchId={} zoneId={} date={} "
+                                + "scheduled={} payable={} riderEligible={} stockEligible={}",
+                        request.branchId(),
+                        zoneId,
+                        request.serviceDate(),
+                        scheduledWindows.size(),
+                        payableWindows.size(),
+                        riderWindows.size(),
+                        windows.size());
+                if (scheduledWindows.isEmpty()) {
+                    notice =
+                            "No open delivery times fit this area's hours and preparation time."
+                                    + " Choose another date or pickup.";
+                } else if (payableWindows.isEmpty()) {
+                    notice =
+                            "It is too late to pay for the remaining delivery times."
+                                    + " Choose another date or pickup.";
+                } else if (riderWindows.isEmpty()) {
+                    notice =
+                            "No rider is available for the remaining delivery times."
+                                    + " Choose another date or pickup.";
+                } else {
+                    notice =
+                            "Your items cannot be prepared in the remaining delivery times."
+                                    + " Choose another date, review your cart or choose pickup.";
+                }
+            }
             return new Quote(
                     windows,
                     false,
-                    windows.isEmpty()
-                            ? future
-                                    ? "No rider window can support the approved production and"
-                                          + " delivery capacity for this cart. Choose another date"
-                                          + " or pickup."
-                                    : "No delivery windows are available for checkout. Choose a"
-                                            + " later date or pickup."
-                            : "Delivery windows are available. Stock and rider capacity are"
-                                    + " rechecked when you confirm your order.",
+                    notice,
                     List.of(),
                     spatial == null
                             ? null
@@ -657,6 +861,75 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             @Min(1) @Max(1000) int riderCapacity,
             boolean paused) {}
 
+    /** Resolves a feasible subinterval for routed delivery; retains legacy unrouted rules. */
+    private Window planWindow(
+            Window window,
+            DeliveryStockCheck.QuoteStock stock,
+            ZoneLookupService.Offer road,
+            LocalDateTime firstPayableStart,
+            LocalTime preference,
+            LocalDateTime opensAt) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "planWindow(Window,DeliveryStockCheck.QuoteStock,ZoneLookupService.Offer,LocalDateTime,LocalTime,LocalDateTime)");
+        try {
+            if (road == null || stock.serviceIntervals() == null) {
+                if (!stock.windowAvailable().test(window.startsAt(), window.endsAt())
+                        || latestPaymentAt(window, road).isBefore(firstPayableStart)) return null;
+                var legacy = window.withStockArrival(stock.earliestArrival());
+                return legacy.earliestArrivalAt()
+                                        .isAfter(window.serviceDate().atTime(window.endsAt()))
+                                || preference != null && !legacy.supportsArrival(preference)
+                        ? null
+                        : legacy;
+            }
+            long preparation =
+                    Math.max(
+                            stock.productionLeadSeconds(),
+                            (road.preparationMins() - road.handlingMins()) * 60L);
+            long travel = ((road.travelSeconds() + 59L) / 60L) * 60L;
+            long transit = travel + road.handlingMins() * 60L;
+            long duration = preparation + transit;
+            var start = window.serviceDate().atTime(window.startsAt());
+            var end = window.serviceDate().atTime(window.endsAt());
+            var from = start.minusSeconds(duration);
+            if (from.toLocalDate().isBefore(window.serviceDate()))
+                from = window.serviceDate().atStartOfDay();
+            if (from.isBefore(opensAt)) from = opensAt;
+            var payableFrom = opensAt.isAfter(firstPayableStart) ? opensAt : firstPayableStart;
+            var plan =
+                    DeliveryTiming.select(
+                            new DeliveryTiming.Interval(start, end),
+                            stock.serviceIntervals().apply(from, end),
+                            payableFrom,
+                            stock.earliestArrival() == null
+                                    ? null
+                                    : stock.earliestArrival()
+                                            .plusSeconds(travel - road.travelSeconds()),
+                            preparation,
+                            transit,
+                            preference == null ? null : window.serviceDate().atTime(preference));
+            if (plan == null) return null;
+            return new Window(
+                    window.id(),
+                    window.zoneId(),
+                    window.serviceDate(),
+                    plan.start().toLocalTime(),
+                    plan.end().toLocalTime(),
+                    window.riderCapacity(),
+                    window.reservedCount(),
+                    window.paused(),
+                    plan.earliest(),
+                    plan);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "planWindow(Window,DeliveryStockCheck.QuoteStock,ZoneLookupService.Offer,LocalDateTime,LocalTime,LocalDateTime)");
+        }
+    }
+
     /** Latest payment time that preserves both the window start and the routed arrival promise. */
     static LocalDateTime latestPaymentAt(Window window, ZoneLookupService.Offer road) {
         long started =
@@ -664,6 +937,12 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
                         DeliveryCapacityService.class,
                         "latestPaymentAt(Window,ZoneLookupService.Offer)");
         try {
+            if (window.plan() != null)
+                return window.plan()
+                        .end()
+                        .minusSeconds(
+                                window.plan().preparationSeconds()
+                                        + window.plan().transitSeconds());
             var startsAt = window.serviceDate().atTime(window.startsAt());
             if (road == null) return startsAt;
             var latest =
@@ -699,7 +978,99 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             LocalTime endsAt,
             int riderCapacity,
             int reservedCount,
-            boolean paused) {}
+            boolean paused,
+            LocalDateTime earliestArrivalAt,
+            @com.fasterxml.jackson.annotation.JsonIgnore DeliveryTiming.Plan plan) {
+        public Window(
+                long id,
+                long zoneId,
+                LocalDate serviceDate,
+                LocalTime startsAt,
+                LocalTime endsAt,
+                int riderCapacity,
+                int reservedCount,
+                boolean paused,
+                LocalDateTime earliestArrivalAt) {
+            this(
+                    id,
+                    zoneId,
+                    serviceDate,
+                    startsAt,
+                    endsAt,
+                    riderCapacity,
+                    reservedCount,
+                    paused,
+                    earliestArrivalAt,
+                    null);
+        }
+
+        public Window(
+                long id,
+                long zoneId,
+                LocalDate serviceDate,
+                LocalTime startsAt,
+                LocalTime endsAt,
+                int riderCapacity,
+                int reservedCount,
+                boolean paused) {
+            this(
+                    id,
+                    zoneId,
+                    serviceDate,
+                    startsAt,
+                    endsAt,
+                    riderCapacity,
+                    reservedCount,
+                    paused,
+                    null);
+        }
+
+        /** Applies the later of routed payment readiness and approved stock readiness. */
+        Window withStockArrival(LocalDateTime stockArrival) {
+            long started =
+                    MethodTiming.start(
+                            DeliveryCapacityService.Window.class,
+                            "withStockArrival(LocalDateTime)");
+            try {
+                if (stockArrival == null
+                        || (earliestArrivalAt != null && !stockArrival.isAfter(earliestArrivalAt)))
+                    return this;
+                return new Window(
+                        id,
+                        zoneId,
+                        serviceDate,
+                        startsAt,
+                        endsAt,
+                        riderCapacity,
+                        reservedCount,
+                        paused,
+                        stockArrival);
+            } finally {
+                MethodTiming.finish(
+                        started,
+                        DeliveryCapacityService.Window.class,
+                        "withStockArrival(LocalDateTime)");
+            }
+        }
+
+        /** Checks whether the requested arrival can fit this capacity and readiness interval. */
+        boolean supportsArrival(LocalTime arrival) {
+            long started =
+                    MethodTiming.start(
+                            DeliveryCapacityService.Window.class, "supportsArrival(LocalTime)");
+            try {
+                return !arrival.isBefore(startsAt)
+                        && arrival.isBefore(endsAt)
+                        && (earliestArrivalAt == null
+                                || !serviceDate.atTime(arrival).isBefore(earliestArrivalAt));
+            } finally {
+                MethodTiming.finish(
+                        started,
+                        DeliveryCapacityService.Window.class,
+                        "supportsArrival(LocalTime)");
+            }
+        }
+    }
 
     /**
      * Immutable quote request data contract.
@@ -719,7 +1090,18 @@ WHERE a.window_id = ? AND a.available AND r.active AND r.branch_id = ?
             @NotNull LocalDate serviceDate,
             @NotEmpty @Size(max = 50) List<@NotNull @Valid CreateOrderItemRequest> items,
             Double latitude,
-            Double longitude) {
+            Double longitude,
+            LocalTime preferredArrival) {
+        public QuoteRequest(
+                long branchId,
+                String locality,
+                String postalCode,
+                LocalDate serviceDate,
+                List<CreateOrderItemRequest> items,
+                Double latitude,
+                Double longitude) {
+            this(branchId, locality, postalCode, serviceDate, items, latitude, longitude, null);
+        }
 
         /**
          * Creates a quote request instance.

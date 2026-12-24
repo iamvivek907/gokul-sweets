@@ -31,7 +31,9 @@ public class PaymentReconciliationPolicy {
                 MethodTiming.start(
                         PaymentReconciliationPolicy.class, "isLate(Payment,LocalDateTime)");
         try {
-            if (!features.isPaymentReconciliationV2()) return false;
+            if (!features.isPaymentReconciliationV2()
+                    && (payment.getOrder() == null
+                            || payment.getOrder().getDeliveryPromiseEnd() == null)) return false;
             LocalDateTime paymentDeadline = payment.getExpiresAt();
             LocalDateTime reservationDeadline = payment.getOrder().getReservationExpiresAt();
             return paymentDeadline == null

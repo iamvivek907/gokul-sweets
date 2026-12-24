@@ -27,7 +27,7 @@ try {
    order.branchAddress="Test address\nTamkuhi Road";order.subtotal=500;order.totalAmount=492;
   }
   if(width===640){order.branchAddress=Array.from({length:45},(_,i)=>'Unit '+(i+1)).join('\n');order.items=Array.from({length:40},(_,i)=>({...order.items[0],id:i+1,productId:i+1,productName:`पेडा / பால்கோவா / Milk sweet ${i+1}`}));order.subtotal=4000;order.totalAmount=3992;}
-  if(fulfillment==='DELIVERY'){Object.assign(order,{fulfillmentType:'DELIVERY',pickupDate:null,pickupStartTime:null,pickupEndTime:null,pickupType:null,deliveryDate:date,deliveryStartTime:'18:00:00',deliveryEndTime:'19:00:00',deliveryAddressLine:'12 Main Road',deliveryLocality:'Test locality',deliveryPostalCode:'226001',deliveryFee:30,totalAmount:122});}
+  if(fulfillment==='DELIVERY'){Object.assign(order,{fulfillmentType:'DELIVERY',pickupDate:null,pickupStartTime:null,pickupEndTime:null,pickupType:null,deliveryDate:date,deliveryStartTime:'18:00:00',deliveryEndTime:'19:00:00',deliveryPreferredArrival:'18:30:00',deliveryAddressLine:'12 Main Road',deliveryLocality:'Test locality',deliveryPostalCode:'226001',deliveryFee:30,totalAmount:122});}
   const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'content-type,idempotency-key'};
   let rating=4;
   let mutations=0,cancels=0,cancelError=true,cancelPaid=false,failRefresh=false,refreshes=0,stallCancellation=stalled,stallRefresh=false;
@@ -68,6 +68,7 @@ try {
   assert.equal(await page.locator('.gokul-mobile-launch').isVisible(),false,'order detail never shows splash');
   assert.equal(await page.locator('.mobile-order-detail').count(),compact?1:0);
   if(compact){
+   if(fulfillment==='DELIVERY')await page.locator('.mobile-order-window').getByText('Preferred arrival',{exact:false}).waitFor();
    const reference=page.locator('.mobile-order-detail header [data-copyable]');
    assert.equal(await reference.textContent(),order.customerOrderNumber ? `#${order.customerOrderNumber}` : order.orderNumber);
    assert.equal(await reference.evaluate(e=>getComputedStyle(e).userSelect),'text','order reference remains selectable in the compact themed view');

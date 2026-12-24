@@ -51,7 +51,7 @@ function StartFreshDialog({branchName, itemCount, onKeep, onConfirm}: {
 }
 
 
-export default function BranchSelector({compact = false, locationControl = false, cardBranch, destination = "menu", actionLabel}: {compact?: boolean; locationControl?: boolean; cardBranch?: Branch; destination?: "menu" | "branchHome" | "occasions" | "stay"; actionLabel?: string}) {
+export default function BranchSelector({compact = false, locationControl = false, cardBranch, destination = "menu", actionLabel, locationLabel = "PICKUP BRANCH"}: {locationLabel?: string; compact?: boolean; locationControl?: boolean; cardBranch?: Branch; destination?: "menu" | "branchHome" | "occasions" | "stay"; actionLabel?: string}) {
     const translate = useTranslation();
     const router = useRouter();
     const uniqueId = useId();
@@ -293,7 +293,7 @@ export default function BranchSelector({compact = false, locationControl = false
 
                 {locationControl ? <>
                     <span className="gokul-location-pin" aria-hidden="true"><CustomerIcon kind="pin"/></span>
-                    <span className="gokul-location-name"><small><T text="PICKUP BRANCH" /></small><strong>{branch?.name ?? "Choose branch"}</strong></span>
+                    <span className="gokul-location-name"><small><T text={locationLabel} /></small><strong>{branch?.name ?? "Choose branch"}</strong></span>
                     <span className="gokul-location-chevron" aria-hidden="true">⌄</span>
                 </> : compact ? translate("Change branch") : <>
 

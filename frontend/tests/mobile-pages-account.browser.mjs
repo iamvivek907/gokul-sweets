@@ -21,7 +21,7 @@ try{
    else if(path==='/api/customer/identity/exchange'){authenticated=true;json={authenticated,name:customerName,phone:'+919876543210'};}
    else if(path==='/api/customer/identity/logout'){logoutCalls++;if(logoutError)return route.fulfill({status:503,json:{message:'Unavailable'}});authenticated=false;return route.fulfill({status:204});}
    else if(path==='/api/customer/identity/notifications')json={messages:[],unreadCount:1,nextBefore:null,readThrough:0};
-   else if(path==='/api/customer/identity/orders/page')json={nextBefore:null,orders:[{orderNumber:'GKS-LONG-OPAQUE-REFERENCE',customerOrderNumber:100,orderStatus:'CONFIRMED',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:today,totalAmount:250,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},{orderNumber:'GKS-UNNUMBERED-REFERENCE-VERY-LONG',orderStatus:'CANCELLED',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:today,totalAmount:150,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}]};
+   else if(path==='/api/customer/identity/orders/page')json={nextBefore:null,orders:[{orderNumber:'GKS-LONG-OPAQUE-REFERENCE',customerOrderNumber:100,orderStatus:'CONFIRMED',branchId:1,branchName:branch.name,fulfillmentType:'PICKUP',pickupDate:today,totalAmount:250,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},{orderNumber:'GKS-UNNUMBERED-REFERENCE-VERY-LONG',orderStatus:'CANCELLED',branchId:1,branchName:branch.name,fulfillmentType:'DELIVERY',pickupDate:today,totalAmount:150,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}]};
    else if(path==='/api/occasion-enquiries'&&bulkFailure)return route.fulfill({status:503,json:{message:'Unavailable'}});
    else if(path==='/api/occasion-enquiries')json=[{id:'11111111-1111-4111-8111-111111111111',branchId:1,occasionType:'Family celebration',serviceDate:today,guestCount:20,status:'REQUESTED',quotedAmount:null,depositAmount:null,paidAmount:0,nextStep:'Our branch is reviewing your request.',fulfilment:'PICKUP',items:[{productId:1,productName:'Gulab Jamun',quantity:20,unit:'PIECE'}],pricedLines:[],orderNumber:null,balancePaymentOpen:false}];
    else if(path==='/api/customer/identity/account')json={completedOrders:1,paidOrders:1,favouriteProductIds:[],addresses:[],preferences:{dietaryNotes:null,preferredBranchId:null}};
@@ -88,11 +88,15 @@ try{
   if(compact){
    assert.equal(await page.locator('.mobile-account-links a[href="/menu"],.mobile-account-links a[href="/cart"],.mobile-account-links a[href="/occasions"]').count(),0);
    assert.equal(await page.locator('.mobile-profile-rewards').isVisible(),true);
+   const shortcuts=page.getByRole('navigation',{name:'Profile sections'});
+   assert.equal(await shortcuts.getByRole('button').first().innerText(),'Order history');
+   assert.ok((await shortcuts.boundingBox()).y<(await page.getByLabel('Your profile at a glance').boundingBox()).y,'account actions precede optional profile completion');
    await page.getByRole('button',{name:'Order history',exact:true}).click();
    await page.locator('.profile-order-card').first().waitFor();
    assert.equal(await page.locator('.mobile-account-logout').count(),0,'history has no logout');
    assert.equal(await page.locator('.profile-order-card').first().getByText('Order #100',{exact:true}).isVisible(),true);
    assert.equal(await page.locator('.profile-order-card').nth(1).getByText('Reference …Y-LONG',{exact:true}).isVisible(),true,'opaque references do not dominate cards');
+   assert.equal(await page.locator('.profile-order-card').nth(1).getByText(/· Delivery/).isVisible(),true,'food history includes delivery orders');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'history fits phone');
    if(process.env.SCREENSHOT_DIR&&width===390)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/order-history.png`,fullPage:true});
    if(width===390)bulkFailure=true;
@@ -105,7 +109,7 @@ try{
    await page.getByText('Gulab Jamun · 20 pieces',{exact:false}).waitFor();
    assert.equal(await page.locator('.profile-bulk-history details').first().getAttribute('open'),'','request details open inline');
    if(process.env.SCREENSHOT_DIR&&width===390)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/bulk-history.png`,fullPage:true});
-   await page.locator('.mobile-profile-order-types').getByRole('button',{name:'Pickup orders',exact:true}).click();
+   await page.locator('.mobile-profile-order-types').getByRole('button',{name:'Food orders',exact:true}).click();
    await page.locator('.profile-order-card').first().waitFor();
    await page.getByRole('link',{name:'Back to profile',exact:true}).click();await page.waitForURL('**/profile');await page.getByRole('button',{name:'Badges',exact:true}).click();await page.waitForURL('**/profile/badges');await page.getByRole('link',{name:'Back to profile',exact:true}).click();await page.waitForURL('**/profile');
    await page.locator('.account-hub').waitFor();await page.locator('a[href="/profile/privacy"]:visible').waitFor();assert.equal(await page.locator('a[href="/profile/privacy"]:visible').count(),1,'one privacy link');

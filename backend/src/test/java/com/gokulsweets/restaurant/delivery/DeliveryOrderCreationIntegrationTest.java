@@ -137,7 +137,14 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         var items = List.of(new CreateOrderItemRequest(productId, 1, null));
         var quote =
                 new DeliveryCapacityService.QuoteRequest(
-                        branchId, "Hazratganj", "226001", date, items, 26.85, 80.94);
+                        branchId,
+                        "Hazratganj",
+                        "226001",
+                        date,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(11, 45));
         var window =
                 new DeliveryCapacityService.Window(
                         windowId,
@@ -307,6 +314,15 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
         assertThat(saved.getDeliveryReleaseKeyHash())
                 .isEqualTo(DeliveryOrderCreationService.digest(releaseKey.toString()))
                 .isNotEqualTo(releaseKey.toString());
+        assertThat(saved.getDeliveryPreferredArrival()).isEqualTo(LocalTime.of(11, 45));
+        assertThat(
+                        jdbc.queryForObject(
+                                        "SELECT delivery_preferred_arrival FROM orders WHERE id ="
+                                                + " ?",
+                                        java.sql.Time.class,
+                                        saved.getId())
+                                .toLocalTime())
+                .isEqualTo(LocalTime.of(11, 45));
         assertThat(saved.getPickupSlot()).isNull();
         assertThat(saved.getItems()).hasSize(1);
         var kitchenWindow = deliveryWindows.require(saved);
@@ -407,6 +423,31 @@ VALUES (?, ?, '11:00', '12:00', 1, false) RETURNING id
                 .contains("\"fulfillmentType\":\"DELIVERY\"")
                 .contains("\"deliveryDate\":\"" + date + "\"")
                 .doesNotContain("\"pickupDate\":\"" + date + "\"");
+
+        // The same occupied rider window may contain a narrower, order-specific arrival promise.
+        saved.setDeliveryPromiseStart(LocalTime.of(11, 35));
+        saved.setDeliveryPromiseEnd(LocalTime.of(11, 55));
+        saved.setDeliveryPrepareAt(date.atTime(11, 10));
+        saved.setDeliveryPlannedReadyAt(date.atTime(11, 25));
+        saved.setDeliveryReadyDeadline(date.atTime(11, 45));
+        orders.saveAndFlush(saved);
+        var promised = deliveryWindows.require(saved);
+        assertThat(promised.start()).isEqualTo(LocalTime.of(11, 35));
+        assertThat(promised.end()).isEqualTo(LocalTime.of(11, 55));
+        assertThat(preparationEligibility.evaluate(saved, date.atTime(11, 9)).status())
+                .isEqualTo(PreparationEligibilityStatus.SCHEDULED);
+        assertThat(preparationEligibility.evaluate(saved, date.atTime(11, 10)).status())
+                .isEqualTo(PreparationEligibilityStatus.ELIGIBLE);
+        assertThat(deliveryQueue.eligibleCount(branchId, date.atTime(11, 9))).isZero();
+        assertThat(deliveryQueue.eligibleCount(branchId, date.atTime(11, 10))).isEqualTo(1);
+        assertThat(deliveryQueue.overdueCount(branchId, date.atTime(11, 24))).isZero();
+        assertThat(deliveryQueue.overdueCount(branchId, date.atTime(11, 25))).isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT reserved_count FROM delivery_capacity_windows WHERE id=?",
+                                Integer.class,
+                                windowId))
+                .isEqualTo(1);
 
         when(payments.existsByOrderId(saved.getId())).thenReturn(false);
         expiry.abandonDeliveryReservation(first.orderNumber(), releaseKey);

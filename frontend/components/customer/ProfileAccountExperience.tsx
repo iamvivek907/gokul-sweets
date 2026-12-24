@@ -30,10 +30,10 @@ export default function ProfileAccountExperience({initialSection}:{initialSectio
     return <div className={`customer-profile mx-auto max-w-6xl px-4 pb-28 pt-5 sm:px-6 sm:pt-8 ${initialSection?"profile-focused-route":""}`}>
         <MobileAccountBack />
         {session?.authenticated ? <CustomerAccountHub key={`${initialSection??"overview"}:${session.phone}`} initialSection={initialSection} session={session} onSessionChange={setSession} /> :
-            <header className="account-profile-heading rounded-3xl border border-[#eadfd6] bg-white p-7 sm:p-10">
-                <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#c88a20]"><T text="Your Gokul profile" /></p>
-                <h1 className="mt-3 text-3xl font-bold text-[#241715] sm:text-4xl"><T text="All your Gokul moments, together." /></h1>
-                <p className="mt-3 max-w-xl text-sm text-[#756763]"><T text="Sign in to see your earned badges, orders and saved choices." /></p>
+            <header className="account-profile-heading rounded-3xl border border-[#eadfd6] bg-white p-5 sm:p-7">
+                <p className="text-xs font-bold uppercase tracking-[0.08em] text-[#7a1625]"><T text="Your Gokul profile" /></p>
+                <h1 className="mt-3 text-3xl font-bold text-[#241715] sm:text-4xl"><T text="Sign in to Gokul" /></h1>
+                <p className="mt-3 max-w-xl text-sm text-[#756763]"><T text="View your orders, saved addresses and account settings." /></p>
             </header>}
         <section className={session?.authenticated ? "hidden" : "account-details-section mt-7 max-w-3xl scroll-mt-24"}>
             <CustomerIdentityPanel key={session?.authenticated ? "signed-in" : "guest"} onSessionChange={setSession} />

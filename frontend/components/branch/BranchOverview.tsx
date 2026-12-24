@@ -10,8 +10,8 @@ import BranchSelector from "./BranchSelector";
 import BranchDetails from "./BranchDetails";
 import BranchDiscovery from "./BranchDiscovery";
 
-export default function BranchOverview({branch, selected, occasionEnquiries}: {
-    branch: Branch; selected: boolean; occasionEnquiries: boolean;
+export default function BranchOverview({branch, selected, occasionEnquiries, deliveryEnabled = false}: {
+    branch: Branch; selected: boolean; occasionEnquiries: boolean; deliveryEnabled?: boolean;
 }) {
     const [details, setDetails] = useState(false);
     const [failedPhoto, setFailedPhoto] = useState(false);
@@ -32,7 +32,7 @@ export default function BranchOverview({branch, selected, occasionEnquiries}: {
                 <h1>{branch.name}</h1>
                 <p>{branch.description || <T text="Fresh sweets, snacks and meals from your neighbourhood Gokul branch." />}</p>
                 <div className="branch-overview-badges">
-                    <span data-pickup={branch.pickupAvailable === true}><CustomerIcon kind="menu" /><T text={branch.pickupAvailable ? "Order online · Collect here" : "Explore the branch · Contact us to visit"} /></span>
+                    <span data-pickup={branch.pickupAvailable === true}><CustomerIcon kind="menu" /><T text={deliveryEnabled ? "Order online · Check delivery availability" : branch.pickupAvailable ? "Order online · Collect here" : "Explore the branch · Contact us to visit"} /></span>
                 </div>
                 <div className="branch-home-actions">
                     {selected ? <Link data-ordering-target="menu" href="/menu"><T text="Browse menu" /><span aria-hidden="true">→</span></Link>
@@ -65,12 +65,12 @@ export default function BranchOverview({branch, selected, occasionEnquiries}: {
         </nav>
 
         {details ? <BranchDetails branch={branch} /> : <>
-            {branch.pickupAvailable && <section className="branch-pickup-guide" aria-labelledby="branch-pickup-title">
-                <div><p className="gokul-overline"><T text="A little planning. An easy pickup." /></p><h2 id="branch-pickup-title"><T text="Your order, ready to collect" /></h2><p><T text="Online orders are for pickup at this branch. Choose an available time at checkout." /></p></div>
+            {(branch.pickupAvailable || deliveryEnabled) && <section className="branch-pickup-guide" aria-labelledby="branch-pickup-title">
+                <div><p className="gokul-overline"><T text={deliveryEnabled ? "Your order, your way" : "A little planning. An easy pickup."} /></p><h2 id="branch-pickup-title"><T text={deliveryEnabled ? "Pickup or delivery" : "Your order, ready to collect"} /></h2><p><T text={deliveryEnabled ? "Choose an ordering method and available time before payment." : "Online orders are for pickup at this branch. Choose an available time at checkout."} /></p></div>
                 <ol>{[
                     ["Choose your favourites", "Browse the menu and add what you love."],
-                    ["Choose pickup & pay", "Select an available slot and pay online."],
-                    ["Collect at this branch", "Follow your order status and show your pickup code."],
+                    [deliveryEnabled ? "Choose a time & pay" : "Choose pickup & pay", "Select an available slot and pay online."],
+                    deliveryEnabled ? ["Follow your order", "Track preparation, pickup or delivery in Orders."] : ["Collect at this branch", "Follow your order status and show your pickup code."],
                 ].map(([title, description], index) => <li key={title}><span aria-hidden="true">{index + 1}</span><div><h3><T text={title} /></h3><p><T text={description} /></p></div></li>)}</ol>
             </section>}
             <BranchDiscovery branch={branch} selected={selected} />

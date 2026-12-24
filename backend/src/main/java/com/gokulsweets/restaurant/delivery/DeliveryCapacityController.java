@@ -79,6 +79,9 @@ public class DeliveryCapacityController {
         }
     }
 
+    private final java.util.concurrent.Semaphore quotePermits =
+            new java.util.concurrent.Semaphore(4);
+
     /**
      * Handles {@code POST /api/storefront/delivery/quote} for delivery capacity.
      *
@@ -94,12 +97,53 @@ public class DeliveryCapacityController {
                         "quote(DeliveryCapacityService.QuoteRequest)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
-            return ResponseEntity.ok(capacity.quote(request));
+            if (!quotePermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "3").build();
+            try {
+                return ResponseEntity.ok(capacity.quote(request));
+            } finally {
+                quotePermits.release();
+            }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryCapacityController.class,
                     "quote(DeliveryCapacityService.QuoteRequest)");
+        }
+    }
+
+    // Protect the public advisory endpoint from exhausting backend worker/DB capacity.
+    private final java.util.concurrent.Semaphore menuPreviewPermits =
+            new java.util.concurrent.Semaphore(2);
+
+    /** Checks minimum portions without holding inventory or rider capacity. */
+    @PostMapping("/api/storefront/delivery/menu-preview")
+    public ResponseEntity<DeliveryCapacityService.MenuPreview> menuPreview(
+            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request,
+            @org.springframework.web.bind.annotation.RequestParam(
+                            name = "preferredArrival",
+                            required = false)
+                    @org.springframework.format.annotation.DateTimeFormat(
+                            iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
+                    java.time.LocalTime preferredArrival) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityController.class,
+                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
+        try {
+            if (!capacity.enabled()) return ResponseEntity.notFound().build();
+            if (!menuPreviewPermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "5").build();
+            try {
+                return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+            } finally {
+                menuPreviewPermits.release();
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityController.class,
+                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
         }
     }
 

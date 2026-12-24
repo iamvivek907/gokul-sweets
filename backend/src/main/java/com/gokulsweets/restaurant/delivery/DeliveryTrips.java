@@ -97,7 +97,8 @@ public class DeliveryTrips {
             String address,
             String customerPhone,
             Double latitude,
-            Double longitude) {
+            Double longitude,
+            LocalTime preferredArrival) {
         /** Creates a stop summary with no rider contact information. */
         public StopView(
                 long orderId,
@@ -106,7 +107,7 @@ public class DeliveryTrips {
                 int sequence,
                 long eta,
                 String address) {
-            this(orderId, orderNumber, state, sequence, eta, address, null, null, null);
+            this(orderId, orderNumber, state, sequence, eta, address, null, null, null, null);
         }
     }
 
@@ -384,9 +385,9 @@ WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DE
 AND (a.order_id IS NULL OR a.state='ACCEPTED')
 AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
 AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments x WHERE x.order_id=o.id AND x.state IN ('ASSIGNED','DISPATCHED','DELIVERED'))
-AND (p.order_id IS NULL OR (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata' <=clock_timestamp()
+AND (p.order_id IS NULL OR (w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata' <=clock_timestamp()
  OR (o.order_status='READY_FOR_DELIVERY' AND (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()+interval '2 minutes'))
-ORDER BY w.service_date,w.ends_at,o.id LIMIT 100
+ORDER BY w.service_date,COALESCE(o.delivery_promise_end,w.ends_at),o.id LIMIT 100
 """,
                             Long.class,
                             branch,
@@ -396,11 +397,11 @@ ORDER BY w.service_date,w.ends_at,o.id LIMIT 100
                             """
 SELECT o.id,w.id,z.id,o.order_status,p.latitude,p.longitude,
   extract(epoch FROM (CASE WHEN o.order_status='READY_FOR_DELIVERY' THEN COALESCE(o.delivery_ready_at,o.updated_at)
-    ELSE GREATEST(COALESCE(o.estimated_ready_at,w.service_date+w.starts_at),
+    ELSE GREATEST(COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at,w.service_date+w.starts_at),
       (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '3 minutes') END AT TIME ZONE 'Asia/Kolkata'))::bigint,
-  extract(epoch FROM ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'))::bigint,
+  extract(epoch FROM ((w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata'))::bigint,
   COALESCE((SELECT sum(GREATEST(i.quantity,COALESCE(ceil(i.weight_grams/500.0)::int,0))) FROM order_items i WHERE i.order_id=o.id),1)::int,
-  extract(epoch FROM ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'))::bigint
+  extract(epoch FROM ((w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'))::bigint
 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 JOIN delivery_zones z ON z.id=w.zone_id JOIN delivery_order_points p ON p.order_id=o.id
 LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
@@ -408,12 +409,12 @@ WHERE o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DE
   AND (a.order_id IS NULL OR a.state='ACCEPTED')
   AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
   AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
-  AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes'
-  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()+interval '2 minutes'
+  AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes'
+  AND (w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata'>clock_timestamp()+interval '2 minutes'
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=clock_timestamp()+interval '2 minutes')
   AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active AND s.trip_id IS DISTINCT FROM ?::uuid)
   AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a2 WHERE a2.order_id=o.id AND a2.state IN ('ASSIGNED','DISPATCHED','DELIVERED') AND (?::uuid IS NULL OR a2.trip_id IS DISTINCT FROM ?::uuid))
-ORDER BY EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.trip_id=?::uuid) DESC,w.service_date,w.ends_at,o.id LIMIT 60 OFFSET ?
+ORDER BY EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.trip_id=?::uuid) DESC,w.service_date,COALESCE(o.delivery_promise_end,w.ends_at),o.id LIMIT 60 OFFSET ?
 """,
                             (rs, row) ->
                                     new Candidate(
@@ -654,7 +655,7 @@ AND EXISTS(SELECT 1 FROM orders o JOIN delivery_order_points p ON p.order_id=o.i
   WHERE o.branch_id=t.branch_id AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
   AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active)
   AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state IN ('ASSIGNED','DISPATCHED','DELIVERED'))
-  AND (w.service_date+w.starts_at) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes')
+  AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) <= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')+interval '60 minutes')
 ORDER BY t.depart_at LIMIT 5
 """,
                             UUID.class,
@@ -854,9 +855,9 @@ SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.
  WHERE o.id=? AND o.branch_id=? AND z.branch_id=o.branch_id AND z.active AND NOT z.rider_paused AND NOT w.paused
  AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY') AND (a.order_id IS NULL OR a.state='ACCEPTED')
  AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
- AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=to_timestamp(?) AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?)
- AND (o.estimated_ready_at IS NULL OR o.order_status='READY_FOR_DELIVERY'
-      OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?))
+ AND (w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata'>=to_timestamp(?) AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?)
+ AND (COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) IS NULL OR o.order_status='READY_FOR_DELIVERY'
+      OR COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?))
  AND (o.order_status<>'READY_FOR_DELIVERY' OR (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=to_timestamp(?))
  AND NOT EXISTS(SELECT 1 FROM delivery_trip_stops s WHERE s.order_id=o.id AND s.active AND s.trip_id IS DISTINCT FROM ?::uuid)
  AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id AND a.state<>'EXCEPTION' AND (?::uuid IS NULL OR a.trip_id IS DISTINCT FROM ?::uuid)))
@@ -1114,7 +1115,7 @@ SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
 CASE WHEN next_stop.allowed THEN o.customer_phone END,
 CASE WHEN next_stop.allowed THEN p.latitude END,
-CASE WHEN next_stop.allowed THEN p.longitude END
+CASE WHEN next_stop.allowed THEN p.longitude END, o.delivery_preferred_arrival
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
 LEFT JOIN delivery_order_points p ON p.order_id=o.id
 CROSS JOIN LATERAL (
@@ -1135,7 +1136,8 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getString(6),
                                                             stop.getString(7),
                                                             stop.getObject(8, Double.class),
-                                                            stop.getObject(9, Double.class)),
+                                                            stop.getObject(9, Double.class),
+                                                            stop.getObject(10, LocalTime.class)),
                                             rider,
                                             rider,
                                             rs.getObject(1, UUID.class),
@@ -1244,10 +1246,10 @@ WHERE r.id=? AND r.branch_id=? AND r.active AND b.active AND NOT d.revoked AND d
 SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=s.trip_id
  JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
  WHERE t.id=? AND (s.active OR t.pending_revision) AND (
- s.eta+make_interval(secs=>?)>((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')
+ s.eta+make_interval(secs=>?)>((w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata')
  OR (o.order_status='READY_FOR_DELIVERY' AND (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<t.depart_at+make_interval(secs=>?))
- OR (o.order_status<>'READY_FOR_DELIVERY' AND o.estimated_ready_at IS NOT NULL
- AND ((o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<t.depart_at+make_interval(secs=>?)))))
+ OR (o.order_status<>'READY_FOR_DELIVERY' AND COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) IS NOT NULL
+ AND ((COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<t.depart_at+make_interval(secs=>?)))))
 """,
                             Boolean.class,
                             trip,
@@ -1461,11 +1463,11 @@ JOIN delivery_trip_stops s ON s.order_id=o.id AND s.trip_id=? AND s.active
 JOIN delivery_trips t ON t.id=s.trip_id
 WHERE o.id=? AND o.branch_id=? AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
   AND z.active AND NOT z.rider_paused AND NOT w.paused
-  AND (w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata'>=s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)
-  AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=s.eta
+  AND (w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata'>=s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)
+  AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'<=s.eta
   AND (o.order_status<>'READY_FOR_DELIVERY' OR (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)>=GREATEST(t.depart_at,clock_timestamp()))
   AND (o.order_status='READY_FOR_DELIVERY' OR (clock_timestamp()<=t.depart_at+interval '3 minutes'
-       AND (o.estimated_ready_at IS NULL OR o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
+       AND (COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) IS NULL OR COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) AT TIME ZONE 'Asia/Kolkata'<=t.depart_at)))
   AND NOT EXISTS(SELECT 1 FROM delivery_trips prev WHERE prev.rider_id=t.rider_id AND prev.state='IN_PROGRESS' AND prev.return_at+make_interval(secs=>?)>t.depart_at)
   AND NOT EXISTS(SELECT 1 FROM paid_order_acceptance pa WHERE pa.order_id=o.id AND pa.state<>'ACCEPTED')
   AND NOT EXISTS(SELECT 1 FROM delivery_partner_fallback f WHERE f.order_id=o.id AND f.state IN ('UNCERTAIN','CONFIRMED','COLLECTED'))
@@ -1606,12 +1608,12 @@ SELECT EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN delivery_trips t ON t.id=
   JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
   WHERE t.id=? AND s.active AND ((o.order_status<>'READY_FOR_DELIVERY' AND
      (clock_timestamp()>t.depart_at+interval '3 minutes' OR
-       (o.estimated_ready_at IS NOT NULL AND o.estimated_ready_at AT TIME ZONE 'Asia/Kolkata'>t.depart_at)))
+       (COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) IS NOT NULL AND COALESCE(o.estimated_ready_at,o.delivery_planned_ready_at) AT TIME ZONE 'Asia/Kolkata'>t.depart_at)))
    OR (o.order_status='READY_FOR_DELIVERY' AND (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<
        GREATEST(clock_timestamp(),t.depart_at,COALESCE((SELECT max(p.return_at)+make_interval(secs=>?) FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),t.depart_at)))
    OR s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at,
        COALESCE((SELECT max(p.return_at)+make_interval(secs=>?)-t.depart_at FROM delivery_trips p WHERE p.rider_id=t.rider_id AND p.state='IN_PROGRESS'),interval '0 seconds'))>
-    ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')))
+    ((w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata')))
 """,
                                         Boolean.class,
                                         trip,
@@ -1819,10 +1821,11 @@ VALUES (?,?,?,'IN_PROGRESS',clock_timestamp(),clock_timestamp(),to_timestamp(?),
                 long eta = now + request.arrivalMinutes().get(seq) * 60L;
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
-                                "SELECT (w.service_date+w.starts_at) AT TIME ZONE"
-                                    + " 'Asia/Kolkata'<=to_timestamp(?) FROM orders o JOIN"
-                                    + " delivery_capacity_windows w ON w.id=o.delivery_window_id"
-                                    + " WHERE o.id=?",
+                                "SELECT"
+                                    + " (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at))"
+                                    + " AT TIME ZONE 'Asia/Kolkata'<=to_timestamp(?) FROM orders o"
+                                    + " JOIN delivery_capacity_windows w ON"
+                                    + " w.id=o.delivery_window_id WHERE o.id=?",
                                 Boolean.class,
                                 eta,
                                 id)))
@@ -2064,7 +2067,7 @@ AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND b.latitude IS NOT NUL
             return jdbc.query(
                     """
 SELECT s.order_id,p.latitude,p.longitude,
-extract(epoch FROM ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'))::bigint
+extract(epoch FROM ((w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'))::bigint
 FROM delivery_trip_stops s JOIN delivery_order_points p ON p.order_id=s.order_id
 JOIN orders o ON o.id=s.order_id JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 WHERE s.trip_id=? AND s.active AND o.branch_id=? AND o.order_status='OUT_FOR_DELIVERY'

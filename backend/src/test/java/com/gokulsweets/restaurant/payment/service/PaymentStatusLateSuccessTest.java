@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.payment.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -23,6 +24,7 @@ import com.gokulsweets.restaurant.rebate.RebateRedemptionService;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -232,6 +234,112 @@ class PaymentStatusLateSuccessTest {
 
         assertThat(order.getOrderStatus()).isEqualTo(OrderStatus.DELIVERED);
         verifyNoInteractions(pickup, riders, inventory);
+    }
+
+    @Test
+    void successfulPlannedDeliveryRecalculatesTimingAfterLockingAndOnlyOnce() {
+        var payments = mock(PaymentRepository.class);
+        var orders = mock(OrderRepository.class);
+        var pickup = mock(PickupSlotReservationService.class);
+        var inventory = mock(OrderInventoryCommitmentService.class);
+        var riders = mock(DeliveryRiderHoldService.class);
+        var service =
+                new PaymentStatusService(
+                        mock(com.gokulsweets.restaurant.loyalty.LoyaltyService.class),
+                        payments,
+                        orders,
+                        pickup,
+                        mock(RebateRedemptionService.class),
+                        inventory,
+                        mock(OrderInventoryReservationService.class),
+                        new PaymentReconciliationPolicy(new EnhancementProperties()),
+                        riders,
+                        mock(
+                                com.gokulsweets.restaurant.customer.notification
+                                        .CustomerNotificationInbox.class),
+                        mock(com.gokulsweets.restaurant.staff.notification.StaffOrderAlerts.class));
+        var now = LocalDateTime.now(ZoneId.of("Asia/Kolkata")).withNano(0);
+        // Keep a single service day even when this test executes close to IST midnight.
+        var date = now.toLocalDate().plusDays(1);
+        var order = new Order();
+        order.setId(12L);
+        order.setOrderNumber("GKS-PLANNED");
+        order.setFulfillmentType(FulfillmentType.DELIVERY);
+        order.setDeliveryWindowId(42L);
+        order.setDeliveryHoldKey("server-issued-hold");
+        order.setOrderStatus(OrderStatus.PENDING_PAYMENT);
+        order.setReservationExpiresAt(now.plusMinutes(5));
+        order.setDeliveryPromiseStart(LocalTime.of(11, 25));
+        order.setDeliveryPromiseEnd(LocalTime.of(12, 0));
+        order.setDeliveryPrepareAt(date.atTime(11, 0));
+        order.setDeliveryPlannedReadyAt(date.atTime(11, 15));
+        order.setDeliveryReadyDeadline(date.atTime(11, 50));
+        Payment pending = payment(order, PaymentStatus.PENDING);
+        pending.setExpiresAt(now.plusMinutes(5));
+        Payment paid = payment(order, PaymentStatus.PAID);
+        when(payments.findById(21L))
+                .thenReturn(Optional.of(pending), Optional.of(paid), Optional.of(paid));
+        when(payments.findRefundByIdForUpdate(21L)).thenReturn(Optional.of(pending));
+        when(riders.lockWindow(42L)).thenReturn(true);
+        when(riders.commit("server-issued-hold")).thenReturn(true);
+        when(payments.transitionStatus(21L, PaymentStatus.PENDING, PaymentStatus.PAID))
+                .thenReturn(1);
+
+        service.markPaid(21L, "provider-transaction");
+        service.markPaid(21L, "provider-transaction");
+        var sequence = inOrder(payments, riders, inventory);
+        sequence.verify(payments).findRefundByIdForUpdate(21L);
+        sequence.verify(riders).lockWindow(42L);
+        sequence.verify(payments).transitionStatus(21L, PaymentStatus.PENDING, PaymentStatus.PAID);
+        sequence.verify(riders).commit("server-issued-hold");
+        sequence.verify(inventory).confirmPendingOrderHolds("GKS-PLANNED");
+        verify(payments, times(1)).transitionStatus(21L, PaymentStatus.PENDING, PaymentStatus.PAID);
+        assertThat(order.getOrderStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(order.getDeliveryPrepareAt()).isEqualTo(date.atTime(11, 0));
+        assertThat(order.getDeliveryPromiseEnd()).isEqualTo(LocalTime.of(12, 0));
+        verifyNoInteractions(pickup);
+    }
+
+    @Test
+    void paymentDelayMovesKitchenAndArrivalEstimateWithoutExtendingPromise() {
+        var order = new Order();
+        var date = LocalDateTime.of(2026, 12, 23, 11, 0);
+        order.setDeliveryPromiseStart(LocalTime.of(11, 25));
+        order.setDeliveryPromiseEnd(LocalTime.of(12, 0));
+        order.setDeliveryPrepareAt(date);
+        order.setDeliveryPlannedReadyAt(date.plusMinutes(15));
+        order.setDeliveryReadyDeadline(date.plusMinutes(50));
+
+        PaymentStatusService.refreshDeliveryTiming(order, date.plusMinutes(10));
+        assertThat(order.getDeliveryPrepareAt()).isEqualTo(date.plusMinutes(10));
+        assertThat(order.getDeliveryPlannedReadyAt()).isEqualTo(date.plusMinutes(25));
+        assertThat(order.getDeliveryPromiseStart()).isEqualTo(LocalTime.of(11, 35));
+        assertThat(order.getDeliveryPromiseEnd()).isEqualTo(LocalTime.of(12, 0));
+        assertThat(order.getDeliveryReadyDeadline()).isEqualTo(date.plusMinutes(50));
+
+        assertThatThrownBy(
+                        () ->
+                                PaymentStatusService.refreshDeliveryTiming(
+                                        order, date.plusMinutes(35)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(order.getDeliveryPrepareAt()).isEqualTo(date.plusMinutes(10));
+    }
+
+    @Test
+    void earlyPaymentKeepsScheduledKitchenTargetAndArrivalRange() {
+        var date = LocalDateTime.of(2026, 12, 23, 11, 0);
+        var order = new Order();
+        order.setDeliveryPromiseStart(LocalTime.of(11, 25));
+        order.setDeliveryPromiseEnd(LocalTime.of(12, 0));
+        order.setDeliveryPrepareAt(date.plusMinutes(20));
+        order.setDeliveryPlannedReadyAt(date.plusMinutes(35));
+        order.setDeliveryReadyDeadline(date.plusMinutes(50));
+
+        PaymentStatusService.refreshDeliveryTiming(order, date);
+        assertThat(order.getDeliveryPrepareAt()).isEqualTo(date.plusMinutes(20));
+        assertThat(order.getDeliveryPlannedReadyAt()).isEqualTo(date.plusMinutes(35));
+        assertThat(order.getDeliveryPromiseStart()).isEqualTo(LocalTime.of(11, 25));
+        assertThat(order.getDeliveryPromiseEnd()).isEqualTo(LocalTime.of(12, 0));
     }
 
     private static Payment payment(Order order, PaymentStatus status) {

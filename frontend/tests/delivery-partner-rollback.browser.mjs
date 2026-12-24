@@ -10,7 +10,7 @@ const booking = {orderId: 17, key: "83c15ba5-f574-4dce-8d1c-c6daf6656b10",
 const headers = {
     "Access-Control-Allow-Origin": base,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET,PUT,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,PUT,PATCH,OPTIONS",
     "Access-Control-Allow-Headers": "content-type,x-staff-csrf",
     "Access-Control-Expose-Headers": "X-Staff-CSRF",
 };
@@ -25,6 +25,8 @@ try {
     let reprepare = false;
     let branchRace = false;
     let routingReady = false;
+    let published = false, tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
+    const tierReload = new Promise(resolve => {releaseTierReload = resolve;});
     let draftVersion = "draft-2";
     let releaseOld;
     let oldRequested;
@@ -32,7 +34,7 @@ try {
     const oldRequest = new Promise(resolve => {oldRequested = resolve;});
     const row = (id, name) => ({orderId:id, orderNumber:name, windowId:1, date:"2026-12-22",
         start:"14:00", end:"15:00", orderStatus:"READY_FOR_DELIVERY", riderId:null,
-        state:null, customerPhone:"9000000000", address:"Test address"});
+        state:null, preferredArrival:"14:30:00", customerPhone:"9000000000", address:"Test address"});
     await page.route("**/api/**", async route => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
@@ -48,11 +50,18 @@ try {
             return route.fulfill({headers,json:{deliveryLocalityCheck:true}});
         }
         if (path === "/api/admin/branches/2/zones/generation") {
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,mode:"SHADOW",max_ride_mins:30,tiers:[],coverage_status:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            if(holdTierReload) await tierReload;
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?draftVersion:undefined,mode:"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:true,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50}]:[],coverage_status:published?"ACTIVE":"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+        }
+        if(path==="/api/admin/zones/1/status" && request.method()==="PATCH"){
+            const body=request.postDataJSON();
+            tierFee=body.fee; tierMinimum=body.minimum; holdTierReload=true;
+            return route.fulfill({headers,status:204});
         }
         if (path === "/api/admin/topology/map") {
             const features=[{type:"Feature",geometry:{type:"Point",coordinates:[84,26]},properties:{kind:"branch",branchId:2}}];
-            if(routingReady)features.push({type:"Feature",geometry:{type:"Polygon",coordinates:[[[84,26],[84.01,26],[84.01,26.01],[84,26]]]},properties:{kind:"tier",branchId:2,version:draftVersion,source:"VALHALLA",tier:1,zoneId:1,published:false}});
+            if(routingReady)features.push({type:"Feature",geometry:{type:"Polygon",coordinates:[[[84,26],[84.01,26],[84.01,26.01],[84,26]]]},properties:{kind:"tier",branchId:2,version:draftVersion,source:"VALHALLA",tier:1,zoneId:1,published}});
+            if(published)features.push({type:"Feature",geometry:{type:"Polygon",coordinates:[[[84,26],[84.02,26],[84.02,26.02],[84,26]]]},properties:{kind:"tier",branchId:2,version:draftVersion,source:"VALHALLA",tier:2,zoneId:2,published}});
             return route.fulfill({headers,json:{type:"FeatureCollection",features}});
         }
         if (branchRace && path === dispatch) {
@@ -125,6 +134,7 @@ try {
     await oldRequest;
     await page.getByLabel("Branch",{exact:true}).selectOption("2");
     await page.getByText("NEW-BRANCH-202",{exact:true}).waitFor();
+    await page.getByText("Preferred arrival: 14:30 IST (not guaranteed)",{exact:true}).waitFor();
     await mkdir("/tmp/gokul-layouts", {recursive:true});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-dispatch-390.png",fullPage:true});
     releaseOld();
@@ -177,6 +187,39 @@ try {
     await coverage.getByText("Coverage changed while you were drawing.",{exact:false}).waitFor();
     assert.equal(await coverage.getByRole("button",{name:"Save draft border"}).isDisabled(),true);
     await coverage.getByRole("button",{name:"Cancel",exact:true}).click();
+    published=true;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    const firstTier=coverage.locator("form").filter({hasText:"Core · up to 10 min"});
+    const secondTier=coverage.locator("form").filter({hasText:"Extended · up to 20 min"});
+    const fee=firstTier.getByLabel("Fee floor ₹",{exact:true});
+    const minimum=firstTier.getByLabel("Minimum ₹",{exact:true});
+    const saveTier=firstTier.getByRole("button",{name:"Save tier",exact:true});
+    await fee.waitFor();
+    await secondTier.getByLabel("Fee floor ₹",{exact:true}).fill("44");
+    await coverage.getByLabel("Maximum ride (minutes)").fill("25");
+    await fee.fill("37.5");
+    await minimum.fill("100");
+    await saveTier.click();
+    await coverage.getByText("Tier settings saved.",{exact:true}).waitFor();
+    assert.equal(await fee.inputValue(),"37.5","saved value must not reset while confirmation is pending");
+    assert.equal(await saveTier.isDisabled(),true,"cannot overwrite with stale values");
+    releaseTierReload();
+    await page.waitForFunction(()=>!Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Save tier")?.disabled);
+    assert.equal(await fee.inputValue(),"37.5");
+    assert.equal(await minimum.inputValue(),"100");
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.waitForFunction(()=>!Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Save tier")?.disabled);
+    assert.equal(await fee.inputValue(),"37.5");
+    assert.equal(tierFee,37.5);
+    assert.equal(tierMinimum,100);
+    assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"44","saving another tier preserves this draft");
+    assert.equal(await coverage.getByLabel("Maximum ride (minutes)").inputValue(),"25","tier save preserves rollout draft");
+    page.once("dialog",dialog=>dialog.dismiss());
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"44");
+    await secondTier.getByRole("button",{name:"Discard tier changes"}).click();
+    assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"15");
+    await coverage.getByRole("button",{name:"Discard checkout changes"}).click();
     await page.getByRole("button",{name:"New zone"}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Unsaved locality");
     page.once("dialog",dialog=>dialog.dismiss());

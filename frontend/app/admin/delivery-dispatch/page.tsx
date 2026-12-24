@@ -15,7 +15,7 @@ import {preferredAdminBranchId, rememberAdminBranchId} from "@/lib/adminBranchSe
 
 type Row = {orderId: number; orderNumber: string; windowId: number; date: string;
     start: string; end: string; orderStatus: string; riderId: number | null; state: string | null;
-    customerPhone: string; address: string; tripId?: string | null; returnedNeedsPreparation?: boolean};
+    customerPhone: string; address: string; tripId?: string | null; returnedNeedsPreparation?: boolean; preferredArrival?: string | null};
 type Rider = {id: number; displayName: string; active: boolean};
 
 export default function DeliveryDispatchPage() {
@@ -130,7 +130,7 @@ function DispatchWorkspace({activeBranch, authorization}: {activeBranch: number;
         <div className="grid gap-4">{matchingOrders.slice(shownPage*pageSize,(shownPage+1)*pageSize).map(row => <section key={row.orderId} className="rounded-xl border bg-white p-4">
             <div className="flex flex-wrap justify-between gap-2"><strong>{row.orderNumber}</strong>
                 <span>{row.date} · {row.start.slice(0, 5)}–{row.end.slice(0, 5)} IST</span></div>
-            <p className="mt-2 text-sm font-semibold">{row.orderStatus.replaceAll("_", " ")} · {riders.find(r=>r.id===row.riderId)?.displayName ?? (row.riderId ? `Rider #${row.riderId}` : "Unassigned")}</p><p className="mt-1 break-words text-sm">{row.address}</p>
+            <p className="mt-2 text-sm font-semibold">{row.orderStatus.replaceAll("_", " ")} · {riders.find(r=>r.id===row.riderId)?.displayName ?? (row.riderId ? `Rider #${row.riderId}` : "Unassigned")}</p><p className="mt-1 break-words text-sm">{row.address}</p>{row.preferredArrival && <p className="mt-1 text-sm">Preferred arrival: {row.preferredArrival.slice(0, 5)} IST (not guaranteed)</p>}
             <p>Customer contact: <a href={`tel:${row.customerPhone}`}>{row.customerPhone}</a></p>
             <div className="mt-3 flex flex-wrap gap-2">
                 {row.orderStatus === "READY_FOR_DELIVERY" && hasPermission("BRANCH_MANAGE") &&

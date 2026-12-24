@@ -153,6 +153,8 @@ class DeliveryStockCheckTest {
         var validation = mock(OrderValidationService.class);
         var policies = mock(BranchInventoryPolicyRepository.class);
         var allocations = mock(InventoryDailyAllocationRepository.class);
+        // 23:55 IST on the previous day: exercise a genuinely future service date.
+        var futureClock = Clock.offset(IST, java.time.Duration.ofMinutes(-10));
         var check =
                 new DeliveryStockCheck(
                         inventory,
@@ -160,8 +162,9 @@ class DeliveryStockCheckTest {
                         policies,
                         allocations,
                         new InventoryAvailabilityService(),
-                        IST);
+                        futureClock);
         var date = LocalDate.of(2026, 9, 28);
+        assertThat(date).isAfter(LocalDate.now(futureClock));
         var requested = List.of(new CreateOrderItemRequest(5L, 1, null));
         var product = new Product();
         product.setId(5L);
@@ -225,6 +228,9 @@ class DeliveryStockCheckTest {
                     .isTrue();
         }
         assertThat(quote.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 1))).isFalse();
+        assertThat(quote.serviceIntervals().apply(date.atTime(12, 0), date.atTime(14, 0)))
+                .containsExactly(
+                        new DeliveryTiming.Interval(date.atTime(12, 0), date.atTime(13, 0)));
         verify(validation).validatePickupCartWithWindows(2L, requested);
         verify(policies).findByBranchProductIdIn(List.of(8L));
         verify(allocations).findByBranchProductIdInAndServiceDate(List.of(8L), date);
@@ -233,6 +239,23 @@ class DeliveryStockCheckTest {
                 .isFalse();
         assertThat(routed.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(11, 50)))
                 .isTrue();
+        var withHandling = check.forQuote(2L, date, requested, 35 * 60L);
+        assertThat(withHandling.windowAvailable().test(LocalTime.of(11, 30), LocalTime.NOON))
+                .isFalse();
+        assertThat(withHandling.windowAvailable().test(LocalTime.of(11, 30), LocalTime.of(12, 5)))
+                .isTrue();
+        allocation.setExpectedReadyAt(null);
+        var missingPlan = check.forQuote(2L, date, requested, 0L);
+        assertThat(missingPlan.daily().available()).isFalse();
+        assertThat(missingPlan.daily().reason()).contains("not scheduled for future delivery");
+        assertThat(missingPlan.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 0)))
+                .isFalse();
+        allocation.setExpectedReadyAt(LocalDateTime.of(2026, 9, 28, 11, 30));
+        policy.setControlMode(InventoryControlMode.READY_STOCK);
+        var readyStock = check.forQuote(2L, date, requested, 0L);
+        assertThat(readyStock.daily().available()).isFalse();
+        assertThat(readyStock.daily().reason()).contains("not scheduled for future delivery");
+        policy.setControlMode(InventoryControlMode.DAILY_PRODUCTION);
         allocation.setStatus(InventoryAllocationStatus.DRAFT);
         allocation.setForecastQuantity(BigDecimal.valueOf(100));
         assertThat(check.checkWindow(2L, date, LocalTime.of(12, 0), requested).available())

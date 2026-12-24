@@ -5941,6 +5941,7 @@ function OrderDetailDrawer({
                                             }
                                         />
 
+                                        {order.fulfillmentType === "DELIVERY" && order.deliveryPreferredArrival && <DetailValue label="Preferred arrival (not guaranteed)" value={order.deliveryPreferredArrival.slice(0, 5) + " IST"} />}
                                         {order.fulfillmentType === "DELIVERY" && <DetailValue
                                             label="Deliver to"
                                             value={`${order.deliveryAddressLine ?? ""}, ${order.deliveryLocality ?? ""} ${order.deliveryPostalCode ?? ""}`}

@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect, useState} from "react";
+import {getActiveBranches} from "@/services/branchApi";
 import {getAdminBranches} from "@/services/adminBranchesApi";
 import type {AdminProfile} from "@/types/admin";
 
@@ -12,25 +13,27 @@ export function useAdminBranchOptions(profile: AdminProfile | null, authorizatio
     const owner = profile?.roleName === "OWNER_ADMIN";
     const [revision, setRevision] = useState(0);
     const [directory, setDirectory] = useState<{
-        staffId: number; branches?: BranchOption[]; error?: string;
+        staffId: number; owner: boolean; branches?: BranchOption[]; error?: string;
     }>();
 
     useEffect(() => {
-        if (!owner || !staffId || !authorization) return;
+        if (!staffId || !authorization) return;
         const controller = new AbortController();
-        void getAdminBranches(authorization, controller.signal).then(branches => {
-            if (!controller.signal.aborted) setDirectory({staffId, branches});
+        const request = owner ? getAdminBranches(authorization, controller.signal) : getActiveBranches(controller.signal);
+        void request.then(branches => {
+            if (!controller.signal.aborted) setDirectory({staffId, owner, branches});
         }).catch(() => {
-            if (!controller.signal.aborted) setDirectory({staffId, error: "Could not load branches."});
+            if (!controller.signal.aborted) setDirectory({staffId, owner, error: "Could not load branches."});
         });
         return () => controller.abort();
     }, [owner, staffId, authorization, revision]);
 
     const assigned = (profile?.branchIds ?? []).map(id => ({id, name: `Branch ${id}`}));
-    const current = owner && directory?.staffId === staffId ? directory : undefined;
+    const current = directory?.staffId === staffId && directory?.owner === owner ? directory : undefined;
+    const namedAssigned = assigned.map(branch => ({...branch, name: current?.branches?.find(item => item.id === branch.id)?.name ?? branch.name}));
     return {
-        branches: current?.branches ?? assigned,
-        error: current?.error,
+        branches: owner ? current?.branches ?? assigned : namedAssigned,
+        error: owner ? current?.error : undefined,
         retry: () => setRevision(value => value + 1),
     };
 }

@@ -995,6 +995,18 @@ public final class MainActivity extends Activity {
                                     + "\n"
                                     + stop.optString("address"));
                     WorkspaceStyle.add(stopPanel, row, 0);
+                    String preferredArrival = stop.optString("preferredArrival", "");
+                    if (preferredArrival.matches("[0-9]{2}:[0-9]{2}(:[0-9]{2})?"))
+                        WorkspaceStyle.add(
+                                stopPanel,
+                                WorkspaceStyle.text(
+                                        this,
+                                        "Preferred arrival: " + preferredArrival.substring(0, 5)
+                                                + " IST (not guaranteed)",
+                                        14,
+                                        WorkspaceStyle.INK,
+                                        false),
+                                4);
                     if (actionable && nextStop) {
                         nextStop = false;
                         String address = stop.optString("address", "");

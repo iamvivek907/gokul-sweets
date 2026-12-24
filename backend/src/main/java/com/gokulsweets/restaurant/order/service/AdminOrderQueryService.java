@@ -145,8 +145,7 @@ public class AdminOrderQueryService {
                                                     paymentStatuses.get(order.getId()),
                                                     order.getFulfillmentType()
                                                                     == FulfillmentType.DELIVERY
-                                                            ? windows.get(
-                                                                    order.getDeliveryWindowId())
+                                                            ? windows.get(order.getId())
                                                             : null))
                             .toList();
             log.debug(
@@ -221,11 +220,13 @@ public class AdminOrderQueryService {
                     Comparator.comparing(
                                     (Order order) ->
                                             order.getFulfillmentType() == FulfillmentType.DELIVERY
-                                                    ? LocalDateTime.of(
-                                                            windows.get(order.getDeliveryWindowId())
-                                                                    .date(),
-                                                            windows.get(order.getDeliveryWindowId())
-                                                                    .start())
+                                                    ? (order.getDeliveryPlannedReadyAt() != null
+                                                            ? order.getDeliveryPlannedReadyAt()
+                                                            : LocalDateTime.of(
+                                                                    windows.get(order.getId())
+                                                                            .date(),
+                                                                    windows.get(order.getId())
+                                                                            .start()))
                                                     : LocalDateTime.of(
                                                             order.getPickupSlot().getSlotDate(),
                                                             order.getPickupSlot().getStartTime()))
@@ -244,8 +245,7 @@ public class AdminOrderQueryService {
                                                     now,
                                                     order.getFulfillmentType()
                                                                     == FulfillmentType.DELIVERY
-                                                            ? windows.get(
-                                                                    order.getDeliveryWindowId())
+                                                            ? windows.get(order.getId())
                                                             : null))
                             .toList();
             log.debug(
@@ -395,7 +395,7 @@ public class AdminOrderQueryService {
                     order.getItems().stream().map(this::toItemResponse).toList();
             DeliveryWindow window =
                     order.getFulfillmentType() == FulfillmentType.DELIVERY
-                            ? loadDeliveryWindows(List.of(order)).get(order.getDeliveryWindowId())
+                            ? loadDeliveryWindows(List.of(order)).get(order.getId())
                             : null;
             var slot = order.getPickupSlot();
             return new AdminOrderDetailResponse(
@@ -430,6 +430,7 @@ public class AdminOrderQueryService {
                     window == null ? null : window.date(),
                     window == null ? null : window.start(),
                     window == null ? null : window.end(),
+                    order.getDeliveryPreferredArrival(),
                     order.getDeliveryAddressLine(),
                     order.getDeliveryLocality(),
                     order.getDeliveryPostalCode(),
@@ -587,14 +588,16 @@ public class AdminOrderQueryService {
             List<Long> ids =
                     orders.stream()
                             .filter(o -> o.getFulfillmentType() == FulfillmentType.DELIVERY)
-                            .map(Order::getDeliveryWindowId)
+                            .map(Order::getId)
                             .distinct()
                             .toList();
             if (ids.isEmpty()) return Map.of();
             Map<Long, DeliveryWindow> windows =
                     jdbc.query(
                             """
-SELECT id, service_date, starts_at, ends_at FROM delivery_capacity_windows WHERE id IN (%s)
+SELECT o.id, w.service_date, COALESCE(o.delivery_promise_start,w.starts_at),
+       COALESCE(o.delivery_promise_end,w.ends_at)
+FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE o.id IN (%s)
 """
                                     .formatted(
                                             String.join(",", Collections.nCopies(ids.size(), "?"))),

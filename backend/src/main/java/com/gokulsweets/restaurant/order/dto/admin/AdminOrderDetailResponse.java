@@ -46,6 +46,7 @@ import java.util.List;
  * @param deliveryDate the delivery date
  * @param deliveryStartTime the delivery start time
  * @param deliveryEndTime the delivery end time
+ * @param deliveryPreferredArrival the requested arrival time, not a guaranteed ETA
  * @param deliveryAddressLine the delivery address line
  * @param deliveryLocality the delivery locality
  * @param deliveryPostalCode the delivery postal code
@@ -83,6 +84,7 @@ public record AdminOrderDetailResponse(
         LocalDate deliveryDate,
         LocalTime deliveryStartTime,
         LocalTime deliveryEndTime,
+        LocalTime deliveryPreferredArrival,
         String deliveryAddressLine,
         String deliveryLocality,
         String deliveryPostalCode,

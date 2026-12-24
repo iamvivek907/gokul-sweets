@@ -38,7 +38,33 @@ public class ZoneLookupService {
             int maxRideMins,
             long travelSeconds,
             int preparationMins,
-            boolean shared) {}
+            boolean shared,
+            int handlingMins) {
+        public Offer(
+                long branchId,
+                String branchName,
+                UUID version,
+                int tier,
+                BigDecimal fee,
+                BigDecimal minimum,
+                int maxRideMins,
+                long travelSeconds,
+                int preparationMins,
+                boolean shared) {
+            this(
+                    branchId,
+                    branchName,
+                    version,
+                    tier,
+                    fee,
+                    minimum,
+                    maxRideMins,
+                    travelSeconds,
+                    preparationMins,
+                    shared,
+                    preparationMins);
+        }
+    }
 
     /** Public outcome deliberately excludes branch geometry and any submitted coordinates. */
     public record Result(String status, List<Offer> candidates, Pickup pickup) {}
@@ -187,8 +213,9 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                         candidate.minimum(),
                                         max,
                                         seconds,
-                                        candidate.preparation(),
-                                        candidate.shared()));
+                                        preparationMinutes(candidate, products),
+                                        candidate.shared(),
+                                        candidate.preparation()));
                 }
             }
             allowed.sort(
@@ -236,11 +263,37 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                     candidate.minimum(),
                     max,
                     road.travelSeconds(),
-                    candidate.preparation(),
-                    candidate.shared());
+                    preparationMinutes(candidate, products),
+                    candidate.shared(),
+                    candidate.preparation());
         } finally {
             MethodTiming.finish(
                     started, ZoneLookupService.class, "revalidate(Offer,double,double,List<Long>)");
+        }
+    }
+
+    /** Parallel dish preparation plus the configured branch handling allowance. */
+    private int preparationMinutes(Candidate candidate, List<Long> products) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class, "preparationMinutes(Candidate,List<Long>)");
+        try {
+            if (products.isEmpty()) return candidate.preparation();
+            var ids = String.join(",", products.stream().map(String::valueOf).toList());
+            Integer lead =
+                    jdbc.queryForObject(
+                            """
+SELECT coalesce(max(p.production_lead_minutes),0)
+FROM branch_inventory_policies p JOIN branch_products bp ON bp.id=p.branch_product_id
+WHERE bp.branch_id=? AND bp.product_id=ANY(?::bigint[])
+""",
+                            Integer.class,
+                            candidate.id(),
+                            "{" + ids + "}");
+            return Math.addExact(candidate.preparation(), lead == null ? 0 : lead);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "preparationMinutes(Candidate,List<Long>)");
         }
     }
 

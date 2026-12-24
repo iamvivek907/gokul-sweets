@@ -148,6 +148,7 @@ AND o.order_status='OUT_FOR_DELIVERY'
                     window == null ? null : window.date(),
                     window == null ? null : window.start(),
                     window == null ? null : window.end(),
+                    order.getDeliveryPreferredArrival(),
                     order.getDeliveryAddressLine(),
                     order.getDeliveryLocality(),
                     order.getDeliveryPostalCode(),
@@ -207,7 +208,7 @@ AND o.order_status='OUT_FOR_DELIVERY'
             List<Long> deliveryWindowIds =
                     orders.stream()
                             .filter(order -> order.getFulfillmentType() == FulfillmentType.DELIVERY)
-                            .map(Order::getDeliveryWindowId)
+                            .map(Order::getId)
                             .distinct()
                             .toList();
             Map<Long, DeliveryWindow> windows =
@@ -215,8 +216,10 @@ AND o.order_status='OUT_FOR_DELIVERY'
                             ? Map.of()
                             : jdbc.query(
                                     """
-SELECT id, service_date, starts_at, ends_at FROM delivery_capacity_windows
-WHERE id IN (%s)
+SELECT o.id, w.service_date, COALESCE(o.delivery_promise_start,w.starts_at),
+       COALESCE(o.delivery_promise_end,w.ends_at)
+FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
+WHERE o.id IN (%s)
 """
                                             .formatted(
                                                     String.join(
@@ -294,7 +297,7 @@ WHERE o.id IN (%s)
         try {
             var window =
                     order.getFulfillmentType() == FulfillmentType.DELIVERY
-                            ? windows.get(order.getDeliveryWindowId())
+                            ? windows.get(order.getId())
                             : null;
             if (order.getFulfillmentType() == FulfillmentType.DELIVERY && window == null)
                 throw new IllegalStateException("Delivery order is missing its rider window.");
@@ -342,14 +345,16 @@ WHERE o.id IN (%s)
             return jdbc
                     .query(
                             """
-SELECT service_date, starts_at, ends_at FROM delivery_capacity_windows WHERE id = ?
+SELECT w.service_date, COALESCE(o.delivery_promise_start,w.starts_at),
+       COALESCE(o.delivery_promise_end,w.ends_at)
+FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE o.id = ?
 """,
                             (rs, row) ->
                                     new DeliveryWindow(
                                             rs.getDate(1).toLocalDate(),
                                             rs.getTime(2).toLocalTime(),
                                             rs.getTime(3).toLocalTime()),
-                            order.getDeliveryWindowId())
+                            order.getId())
                     .stream()
                     .findFirst()
                     .orElseThrow(

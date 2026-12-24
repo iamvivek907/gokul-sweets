@@ -24,6 +24,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
     const [formOpen, setFormOpen] = useState(false);
     const [mapZone, setMapZone] = useState<DeliveryZone>();
     const [scheduleZone, setScheduleZone] = useState<DeliveryZone>();
+    const [scheduleDirty, setScheduleDirty] = useState(false);
     const [productSearch, setProductSearch] = useState("");
     const [busy, setBusy] = useState(false);
     const [loaded, setLoaded] = useState(false);
@@ -53,17 +54,17 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
 
     const dirty = formOpen && zoneConfigurationChanged(baseline, form);
     useEffect(() => {
-        onUnsavedChange?.(dirty || busy);
+        onUnsavedChange?.(dirty || scheduleDirty || busy);
         return () => onUnsavedChange?.(false);
-    }, [dirty, busy, onUnsavedChange]);
+    }, [dirty, scheduleDirty, busy, onUnsavedChange]);
     useEffect(() => {
-        if (!dirty && !busy) return;
+        if (!dirty && !scheduleDirty && !busy) return;
         const beforeUnload = (event: BeforeUnloadEvent) => {event.preventDefault(); event.returnValue = "";};
         window.addEventListener("beforeunload", beforeUnload);
         return () => window.removeEventListener("beforeunload", beforeUnload);
-    }, [dirty, busy]);
+    }, [dirty, scheduleDirty, busy]);
     function canLeave() {
-        return !busy && (!dirty || window.confirm("Discard your unsaved delivery zone changes?"));
+        return !busy && (!(dirty || scheduleDirty) || window.confirm("Discard your unsaved delivery zone or schedule changes?"));
     }
     function edit(zone?: DeliveryZone, saved = false) {
         if (!saved && !canLeave()) return;
@@ -193,8 +194,8 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
         </form>}
         {formOpen && features?.deliveryCapacity === true && selectedZone && <button type="button" className={secondary} disabled={busy} onClick={()=>{if (!canLeave()) return;setScheduleZone(selectedZone);setFormOpen(false);}}>Open schedule & riders</button>}
         {scheduleZone && features?.deliveryCapacity === true && <div className="rounded-xl bg-stone-50 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Schedule · {scheduleZone.locality}</h3><button type="button" className={secondary} onClick={()=>{setScheduleZone(undefined);setZoneId(undefined);}}>Close schedule</button></div>
-            <DeliveryCapacitySettings key={scheduleZone.id} branchId={branchId} zoneId={scheduleZone.id} authorization={authorization}/>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Schedule · {scheduleZone.locality}</h3><button type="button" className={secondary} onClick={()=>{if (!canLeave()) return;setScheduleZone(undefined);setZoneId(undefined);}}>Close schedule</button></div>
+            <DeliveryCapacitySettings key={scheduleZone.id} branchId={branchId} zoneId={scheduleZone.id} authorization={authorization} onUnsavedChange={setScheduleDirty}/>
         </div>}
     </section>;
 }

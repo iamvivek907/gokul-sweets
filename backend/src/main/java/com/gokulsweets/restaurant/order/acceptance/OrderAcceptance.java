@@ -175,7 +175,7 @@ ORDER BY u.full_name,u.id
 SELECT o.id,o.order_number,o.order_status,o.fulfillment_type,o.total_amount,
        EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID') AS paid,
        to_char(o.estimated_ready_at,'DD Mon HH24:MI') AS prepare_by,
-       left(w.starts_at::text,5)||'–'||left(w.ends_at::text,5) AS customer_window
+       left(COALESCE(o.delivery_promise_start,w.starts_at)::text,5)||'–'||left(COALESCE(o.delivery_promise_end,w.ends_at)::text,5) AS customer_window
 FROM orders o LEFT JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id
 WHERE o.branch_id=? AND o.order_number=?
   AND EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.payment_status='PAID')

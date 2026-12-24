@@ -58,6 +58,7 @@ struct RiderWorkspaceView: View {
         let sequence: Int
         let eta: Int64
         let address: String
+        let preferredArrival: String?
         let customerPhone: String?
         let latitude: Double?
         let longitude: Double?
@@ -212,6 +213,9 @@ struct RiderWorkspaceView: View {
                                             }
                                             Text(stop.orderNumber).font(.headline).accessibilityAddTraits(.isHeader)
                                             Text(stop.address).foregroundStyle(.secondary)
+                                            if let preferred = stop.preferredArrival {
+                                                Text("Preferred arrival: \(String(preferred.prefix(5))) IST (not guaranteed)").font(.footnote)
+                                            }
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
                                             if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
                                                 Text("Estimated arrival \(ist(stop.eta))").font(.footnote)

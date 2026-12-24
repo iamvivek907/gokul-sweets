@@ -28,6 +28,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -200,6 +201,13 @@ public class DeliveryStockCheck {
                         (start, end) -> false);
             var cart = validation.validatePickupCartWithWindows(branchId, requested);
             var snapshot = snapshot(date, cart.items());
+            if (snapshot.daily().available() && snapshot.futurePlanMissing())
+                return new QuoteStock(
+                        new Check(
+                                false,
+                                "Some items are not scheduled for future delivery yet. Choose"
+                                        + " today or review your cart."),
+                        (start, end) -> false);
             var requestItems = List.copyOf(requested);
             var earliestArrival = snapshot.earliest().plusSeconds(Math.max(0, travelSeconds));
             return new QuoteStock(
@@ -212,12 +220,64 @@ public class DeliveryStockCheck {
                                     && end.isAfter(start)
                                     && !date.atTime(start).isBefore(snapshot.earliest())
                                     && !date.atTime(end).isBefore(earliestArrival)
-                                    && fitsServiceWindow(cart, date, start, end, requestItems));
+                                    && fitsServiceWindow(cart, date, start, end, requestItems),
+                    earliestArrival,
+                    snapshot.productionLeadSeconds(),
+                    (from, until) -> serviceIntervals(cart, from, until, requestItems));
         } finally {
             MethodTiming.finish(
                     started,
                     DeliveryStockCheck.class,
                     "forQuote(long,LocalDate,List<CreateOrderItemRequest>,long)");
+        }
+    }
+
+    /** Walks actual rule transitions rather than rejecting an entire coarse rider window. */
+    private List<DeliveryTiming.Interval> serviceIntervals(
+            ValidatedPickupCart cart,
+            LocalDateTime from,
+            LocalDateTime until,
+            List<CreateOrderItemRequest> requested) {
+        long started =
+                MethodTiming.start(
+                        DeliveryStockCheck.class,
+                        "serviceIntervals(ValidatedPickupCart,LocalDateTime,LocalDateTime,List<CreateOrderItemRequest>)");
+        try {
+            var intervals = new java.util.ArrayList<DeliveryTiming.Interval>();
+            var cursor = from;
+            var zone = ZoneId.of("Asia/Kolkata");
+            // A quote is confined to a single service day; fail closed if rules are pathological.
+            for (int steps = 0; cursor.isBefore(until) && steps < 256; steps++) {
+                var state = cart.serviceAt().apply(cursor);
+                var next = until;
+                boolean availableNow = true;
+                if (state.enabled()) {
+                    for (var item : requested) {
+                        var status = state.status(item.productId());
+                        if (status == null) return List.of();
+                        availableNow &= status.available();
+                        if (status.nextChangeAt() != null) {
+                            var change = LocalDateTime.ofInstant(status.nextChangeAt(), zone);
+                            if (change.isAfter(cursor) && change.isBefore(next)) next = change;
+                        }
+                    }
+                }
+                if (availableNow) {
+                    if (!intervals.isEmpty() && intervals.getLast().end().equals(cursor)) {
+                        var previous = intervals.removeLast();
+                        intervals.add(new DeliveryTiming.Interval(previous.start(), next));
+                    } else {
+                        intervals.add(new DeliveryTiming.Interval(cursor, next));
+                    }
+                }
+                cursor = next;
+            }
+            return cursor.isBefore(until) ? List.of() : List.copyOf(intervals);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryStockCheck.class,
+                    "serviceIntervals(ValidatedPickupCart,LocalDateTime,LocalDateTime,List<CreateOrderItemRequest>)");
         }
     }
 
@@ -278,6 +338,7 @@ public class DeliveryStockCheck {
             LocalDate today = now.toLocalDate();
             LocalDateTime earliest = LocalDateTime.MIN;
             boolean futurePlanMissing = false;
+            long productionLeadSeconds = 0;
             var unavailableProducts = new java.util.ArrayList<Long>();
             for (var item : items) {
                 var id = item.branchProduct().getId();
@@ -312,6 +373,8 @@ public class DeliveryStockCheck {
                         date.isAfter(today)
                                 && (policy.getControlMode() != InventoryControlMode.DAILY_PRODUCTION
                                         || allocation.getExpectedReadyAt() == null);
+                productionLeadSeconds =
+                        Math.max(productionLeadSeconds, policy.getProductionLeadMinutes() * 60L);
                 var readyAt = now.plusMinutes(policy.getProductionLeadMinutes());
                 if (allocation.getExpectedReadyAt() != null
                         && allocation.getExpectedReadyAt().isAfter(readyAt))
@@ -325,9 +388,11 @@ public class DeliveryStockCheck {
                                 "Some cart items do not have enough approved stock for this date.",
                                 List.copyOf(unavailableProducts)),
                         earliest,
-                        futurePlanMissing);
+                        futurePlanMissing,
+                        productionLeadSeconds);
             }
-            return new StockSnapshot(new Check(true, null), earliest, futurePlanMissing);
+            return new StockSnapshot(
+                    new Check(true, null), earliest, futurePlanMissing, productionLeadSeconds);
         } finally {
             MethodTiming.finish(
                     started,
@@ -337,10 +402,31 @@ public class DeliveryStockCheck {
     }
 
     /** Daily stock decision, latest production-ready time and future-plan completeness. */
-    private record StockSnapshot(Check daily, LocalDateTime earliest, boolean futurePlanMissing) {}
+    private record StockSnapshot(
+            Check daily,
+            LocalDateTime earliest,
+            boolean futurePlanMissing,
+            long productionLeadSeconds) {}
 
     /** Immutable request-local stock decision and interval evaluator. */
-    public record QuoteStock(Check daily, BiPredicate<LocalTime, LocalTime> windowAvailable) {}
+    public record QuoteStock(
+            Check daily,
+            BiPredicate<LocalTime, LocalTime> windowAvailable,
+            LocalDateTime earliestArrival,
+            long productionLeadSeconds,
+            BiFunction<LocalDateTime, LocalDateTime, List<DeliveryTiming.Interval>>
+                    serviceIntervals) {
+        public QuoteStock(
+                Check daily,
+                BiPredicate<LocalTime, LocalTime> windowAvailable,
+                LocalDateTime earliestArrival) {
+            this(daily, windowAvailable, earliestArrival, 0, null);
+        }
+
+        public QuoteStock(Check daily, BiPredicate<LocalTime, LocalTime> windowAvailable) {
+            this(daily, windowAvailable, null);
+        }
+    }
 
     /**
      * Immutable check data contract.

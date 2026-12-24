@@ -55,6 +55,7 @@ public class DeliveryDispatchPilotService {
      * @param address the address
      * @param tripId grouped trip currently holding the assignment
      * @param returnedNeedsPreparation whether the returned parcel has exceeded its ready hold
+     * @param preferredArrival customer requested arrival, not a guaranteed ETA
      */
     public record BoardRow(
             long orderId,
@@ -69,7 +70,8 @@ public class DeliveryDispatchPilotService {
             String customerPhone,
             String address,
             UUID tripId,
-            boolean returnedNeedsPreparation) {}
+            boolean returnedNeedsPreparation,
+            LocalTime preferredArrival) {}
 
     /**
      * Immutable rider data contract.
@@ -108,12 +110,12 @@ public class DeliveryDispatchPilotService {
             requireBranch(branchId);
             return jdbc.query(
                     """
-SELECT o.id, o.order_number, w.id, w.service_date, w.starts_at, w.ends_at,
+SELECT o.id, o.order_number, w.id, w.service_date, COALESCE(o.delivery_promise_start,w.starts_at), COALESCE(o.delivery_promise_end,w.ends_at),
        o.order_status, a.rider_id, a.state, o.customer_phone, o.delivery_address_line, a.trip_id,
        ("""
                             + DeliveryOperations.EXPIRED_RETURN
                             + """
-       ) AS returned_needs_preparation
+       ) AS returned_needs_preparation, o.delivery_preferred_arrival
 FROM orders o JOIN delivery_capacity_windows w ON w.id = o.delivery_window_id
 LEFT JOIN delivery_pilot_assignments a ON a.order_id = o.id
 WHERE o.branch_id = ? AND o.fulfillment_type = 'DELIVERY'
@@ -139,7 +141,8 @@ ORDER BY w.service_date, w.starts_at, o.id
                                     rs.getString(10),
                                     rs.getString(11),
                                     rs.getObject(12, UUID.class),
-                                    rs.getBoolean(13)),
+                                    rs.getBoolean(13),
+                                    rs.getObject(14, LocalTime.class)),
                     Math.max(2, Math.min(60, maxReadyHoldMinutes)),
                     branchId,
                     Date.valueOf(LocalDate.now(inventoryClock)),
@@ -538,8 +541,8 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                      OR (t.state='ACCEPTED' AND EXISTS(SELECT 1 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id
                         JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE s.trip_id=t.id AND s.active
                         AND (s.eta+GREATEST(interval '0 seconds',clock_timestamp()-t.depart_at)>
-                             ((w.service_date+w.ends_at) AT TIME ZONE 'Asia/Kolkata')
-                        OR s.eta- GREATEST(interval '0 seconds',t.depart_at-clock_timestamp()) < ((w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata')
+                             ((w.service_date+COALESCE(o.delivery_promise_end,w.ends_at)) AT TIME ZONE 'Asia/Kolkata')
+                        OR s.eta- GREATEST(interval '0 seconds',t.depart_at-clock_timestamp()) < ((w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata')
                         OR (o.order_status='READY_FOR_DELIVERY' AND (COALESCE(o.delivery_ready_at,o.updated_at) AT TIME ZONE 'Asia/Kolkata')+make_interval(secs=>?)<clock_timestamp()))))))
 
 """,
@@ -574,7 +577,7 @@ WHERE a.order_id=? AND (t.state NOT IN ('ACCEPTED','IN_PROGRESS') OR
                     jdbc.queryForObject(
                             """
 SELECT EXISTS(SELECT 1 FROM orders o JOIN delivery_capacity_windows w ON w.id=o.delivery_window_id WHERE o.id=?
-AND (w.service_date+w.starts_at) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
+AND (w.service_date+COALESCE(o.delivery_promise_start,w.starts_at)) AT TIME ZONE 'Asia/Kolkata'<=clock_timestamp())
 """,
                             Boolean.class,
                             orderId)))

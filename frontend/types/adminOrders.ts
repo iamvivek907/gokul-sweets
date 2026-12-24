@@ -304,6 +304,7 @@ export interface AdminOrderDetail {
     deliveryDate: string | null;
     deliveryStartTime: string | null;
     deliveryEndTime: string | null;
+    deliveryPreferredArrival?: string | null;
     deliveryAddressLine: string | null;
     deliveryLocality: string | null;
     deliveryPostalCode: string | null;

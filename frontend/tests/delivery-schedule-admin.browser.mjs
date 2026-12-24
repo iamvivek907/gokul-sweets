@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+
+const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
+const headers = {
+    "Access-Control-Allow-Origin": base,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET,PUT,OPTIONS",
+    "Access-Control-Allow-Headers": "content-type,x-staff-csrf",
+    "Access-Control-Expose-Headers": "X-Staff-CSRF",
+};
+const branch = "/api/admin/branches/1";
+const zones = ["Main Road", "Market Road"].map((locality, index) => ({
+    id: 11 + index, branchId: 1, locality, postalCode: "274406",
+    active: true, riderPaused: false, opensAt: "10:00:00", closesAt: "20:00:00", productIds: [1],
+}));
+const browser = await chromium.launch({headless: true});
+try {
+    const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
+    let saves = 0;
+    let manualSaved = null;
+    let windowReads = 0;
+    let releaseStale, staleStarted;
+    const stale = new Promise(resolve => {releaseStale = resolve;});
+    const staleRequest = new Promise(resolve => {staleStarted = resolve;});
+    let releaseSave;
+    let requestStarted;
+    const saveResponse = new Promise(resolve => { releaseSave = resolve; });
+    const started = new Promise(resolve => { requestStarted = resolve; });
+    await page.route("**/api/**", async route => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        const json = data => route.fulfill({headers, json: data});
+        if (request.method() === "OPTIONS") return route.fulfill({headers, status: 204});
+        if (path === "/api/admin/auth/me") return route.fulfill({
+            headers: {...headers, "X-Staff-CSRF": "test-csrf"},
+            json: {staffId: 77, username: "manager", fullName: "Manager", roleName: "MANAGER",
+                branchIds: [1, 2], permissions: ["ORDER_VIEW", "BRANCH_MANAGE"]},
+        });
+        if (path === "/api/branches") return json([
+            {id: 1, name: "Gokul Tamkuhi Road"}, {id: 2, name: "Second branch"}, {id: 3, name: "Unassigned branch"},
+        ]);
+        if (path === "/api/branches/1") return json({id: 1, name: "Gokul Tamkuhi Road"});
+        if (path === "/api/storefront/features") return json({deliveryLocalityCheck:true, deliveryCapacity:true});
+        if (path.endsWith("/zones/generation")) return route.fulfill({headers,status:404,json:{}});
+        if (path === branch + "/delivery-zones") return json(zones);
+        if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
+        if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);
+        if (path === branch + "/delivery-zones/11/windows") {
+            if (request.method() === "PUT") {
+                manualSaved = {id:123, zoneId:11, reservedCount:0, ...request.postDataJSON()};
+                return json(manualSaved);
+            }
+            windowReads++;
+            if (windowReads === 2) {
+                staleStarted();
+                await stale;
+                return json([]).catch(()=>{});
+            }
+            return json(manualSaved ? [manualSaved] : []);
+        }
+        if (path === branch + "/delivery-zones/11/recurring-windows") {
+            if (request.method() === "PUT") {
+                saves++;
+                requestStarted();
+                await saveResponse;
+                return json({id:99, zoneId:11, ...request.postDataJSON()});
+            }
+            return json([]);
+        }
+        return json([]);
+    });
+    await page.goto(base + "/admin/delivery-dispatch/setup");
+    const select = page.getByLabel("Branch", {exact:true});
+    await select.locator("option", {hasText:"Gokul Tamkuhi Road"}).waitFor({state:"attached"});
+    assert.deepEqual(await select.locator("option").allTextContents(), ["Gokul Tamkuhi Road", "Second branch"]);
+    await page.getByRole("button", {name:"Coverage & schedule"}).click();
+    await page.getByRole("button", {name:"Delivery schedule for Main Road"}).click();
+    const region = page.getByRole("region", {name:"Recurring delivery schedule"});
+    const add = region.getByRole("button",{name:"Add recurring window"});
+    await add.click();
+    const save = region.getByRole("button",{name:"Save recurring schedule"});
+    assert.equal(await save.isDisabled(), true);
+    await region.getByLabel("Test rider").check();
+    await region.getByLabel("End (IST)").fill("09:00");
+    await region.getByText("End time must be after start time.").waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await region.getByLabel("End (IST)").fill("11:00");
+    assert.equal(await save.isEnabled(), true);
+    assert.equal(await add.isDisabled(), true);
+    let confirmations = 0;
+    page.on("dialog", dialog => { confirmations++; void dialog.dismiss(); });
+    await page.getByRole("button",{name:"Close schedule"}).click();
+    assert.equal(await save.isVisible(), true);
+    await page.getByRole("button",{name:"Delivery schedule for Market Road"}).click();
+    assert.equal(await save.isVisible(), true);
+    await page.getByRole("button",{name:"Riders",exact:true}).click();
+    assert.equal(await save.isVisible(), true);
+    await select.selectOption("2");
+    assert.equal(await select.inputValue(), "1");
+    assert.equal(confirmations, 4);
+    assert.equal(await region.getByLabel("End (IST)").inputValue(), "11:00");
+    await save.click();
+    await started;
+    assert.equal(await region.getByRole("button",{name:"Saving…"}).isDisabled(), true);
+    assert.equal(await region.getByLabel("End (IST)").isDisabled(), true);
+    releaseSave();
+    await region.getByText("Recurring schedule saved.",{exact:false}).waitFor();
+    assert.equal(saves,1);
+    await staleRequest;
+    await page.getByText("Individual delivery windows",{exact:true}).click();
+    await page.getByLabel("Service date",{exact:true}).fill("2026-12-23");
+    await page.getByRole("button",{name:"Save delivery window"}).click();
+    await page.getByText("Delivery window saved.",{exact:false}).waitFor();
+    const savedWindow = page.getByRole("button",{name:/2026-12-23 · 10:00–11:00/});
+    await savedWindow.waitFor();
+    releaseStale();
+    await page.waitForTimeout(200);
+    assert.equal(await savedWindow.count(),1,"late list response cannot erase a successful manual save");
+    await page.getByRole("button",{name:"Close schedule"}).click();
+    await region.waitFor({state:"hidden"});
+    assert.equal(confirmations,4);
+    await page.getByRole("button",{name:"Delivery schedule for Main Road"}).click();
+    await page.getByText("Individual delivery windows",{exact:true}).click();
+    await page.getByLabel("Service date",{exact:true}).fill("2026-12-23");
+    await page.getByRole("button",{name:"Close schedule"}).click();
+    assert.equal(confirmations,5);
+    assert.equal(await page.getByLabel("Service date",{exact:true}).inputValue(),"2026-12-23");
+    await page.getByRole("button",{name:"Discard changes",exact:true}).click();
+    await page.getByRole("button",{name:"Close schedule"}).click();
+    await region.waitFor({state:"hidden"});
+    assert.equal(confirmations,5);
+    console.log("Recurring schedule validation, save protection and assigned branch labels passed.");
+} finally {
+    await browser.close();
+}

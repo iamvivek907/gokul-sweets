@@ -15,13 +15,14 @@ import BranchOverview from "@/components/branch/BranchOverview";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {checkOperationalBranch} from "@/lib/branchOperationalCache";
 import type {Branch} from "@/types/branch";
-import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
+import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
+import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
 
 export default function BranchHomePage() {
     const {branchId} = useParams<{branchId: string}>();
     const id = Number(branchId);
     const {branch: selected} = useSelectedBranch();
-    const features = useStorefrontFeatures();
+    const {features, error: settingsError, retry: retrySettings} = useStorefrontConfiguration();
     const occasionEnquiries = features?.occasionEnquiries === true;
     const modern = features?.futuristicStorefrontV2 === true || features?.checkoutExperienceV2 === true;
     const [loadedBranch, setBranch] = useState<Branch | null>(null);
@@ -36,8 +37,13 @@ export default function BranchHomePage() {
             .catch(() => {if (!controller.signal.aborted) setError("This branch is unavailable right now.");});
         return () => controller.abort();
     }, [id, retry]);
+    if (branch && !features) return <AppShell editorial showSocialPopup={false}>
+        <div className="mx-auto max-w-xl px-4 py-8" role="status">
+            {settingsError ? <><p>{settingsError}</p><button type="button" onClick={retrySettings} className="min-h-11 font-semibold text-[#7a1625] underline"><T text="Try again" /></button></> : <BrandLoading label="Loading branch…" />}
+        </div>
+    </AppShell>;
     if (branch && modern) return <AppShell editorial showSocialPopup={false}>
-        <BranchOverview key={branch.id} branch={branch} selected={selected?.id === branch.id} occasionEnquiries={occasionEnquiries} />
+        <BranchOverview key={branch.id} branch={branch} selected={selected?.id === branch.id} occasionEnquiries={occasionEnquiries} deliveryEnabled={modernDeliveryEnabled(features)} />
     </AppShell>;
     return <AppShell editorial showSocialPopup={false}>
         <article className="branch-home mx-auto max-w-6xl px-4 py-8 text-[#173a37] sm:px-6">

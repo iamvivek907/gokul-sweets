@@ -8,6 +8,7 @@ export interface DeliveryCartCheck {
     locality: string;
     postalCode: string;
     serviceDate: string;
+    preferredArrival?: string;
     latitude: number;
     longitude: number;
     items: CreateOrderItemRequest[];
@@ -29,6 +30,7 @@ export interface DeliveryAcceptedQuote {
     serviceDate: string;
     startsAt: string;
     endsAt: string;
+    earliestArrivalAt?: string | null;
     items: {productName: string; unitPrice: string; taxRate: string; taxAmount: string; totalAmount: string}[];
     subtotal: string;
     taxAmount: string;
