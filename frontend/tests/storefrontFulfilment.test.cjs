@@ -31,3 +31,11 @@ test('provisional delivery time expires at the start in IST', () => {
   assert.equal(deliveryScheduleIsFuture({...schedule,startsAt:'invalid'},start-1),false);
   assert.equal(deliveryScheduleIsFuture(undefined,start),false);
 });
+
+test('every modern cart destination preserves delivery mode without leaking a saved address',()=>{
+ const {storefrontCartHref}=exportsObject;
+ assert.equal(storefrontCartHref(enabled,{},true),"/delivery/check");
+ assert.equal(storefrontCartHref(enabled,undefined,true),"/delivery/check?location=1");
+ assert.equal(storefrontCartHref(enabled,undefined,false),"/cart");
+ assert.equal(storefrontCartHref({...enabled,deliveryCheckout:false},{},true),"/cart");
+});

@@ -189,3 +189,27 @@
 .cartLines li p {margin:4px 0;}
 .cartActions {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
 .modern .card .cartActions button {width:auto;min-width:44px;min-height:44px;padding:8px 12px;}
+
+/* Delivery checkout: compact single column, real prices and high-contrast actions. */
+.modern .card[hidden], .modern .card button[hidden] { display:none; }
+.modern .arrivalCard {display:grid;gap:5px;background:#eaf5ee;color:#155d32;border-radius:12px;padding:14px;margin-bottom:16px;overflow-wrap:anywhere;}
+.modern .arrivalCard > strong {font-size:16px;color:#155d32;}
+.modern .arrivalCard > a {display:inline-flex;align-items:center;min-height:44px;color:#8b1238;font-weight:700;justify-self:start;}
+.modern .bill {border-top:1px solid #dedde0;padding-top:14px;display:grid;gap:8px;color:#18181b;}
+.modern .bill h3 {font-size:17px;font-weight:750;}
+.modern .bill > div {display:flex;justify-content:space-between;gap:12px;font-size:14px;}
+.modern .bill strong {font-variant-numeric:tabular-nums;white-space:nowrap;}
+.modern .cartLines li {flex-wrap:nowrap;}
+.modern .cartLines li > div:first-child {min-width:0;}
+.modern .cartActions {justify-content:flex-end;gap:4px;flex:0 0 auto;}
+.modern .card .cartActions button {padding:4px 8px;min-width:44px;}
+.modern .card .action {background:#8b1238;color:#fff;}
+.modern .card input[type=time] {display:block;min-width:0;max-width:100%;width:100%;box-sizing:border-box;}
+.modern .card input[type=time]::-webkit-date-and-time-value {min-width:0;text-align:left;}
+@media(max-width:380px){.modern .cartLines li {flex-wrap:wrap;}.modern .cartActions{width:100%;}}
+
+.modern .cartItemInfo {display:flex;gap:10px;align-items:center;}
+.modern .cartItemInfo > div {min-width:0;}
+.modern .cartPhoto {display:block;position:relative;width:54px;height:54px;border-radius:9px;overflow:hidden;flex:none;background:#f4f4f5;}
+.modern .cartPhoto img {object-fit:cover;}
+@media(max-width:420px){.modern .cartLines li {flex-wrap:wrap;}.modern .cartActions{width:100%;}}

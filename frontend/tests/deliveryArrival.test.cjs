@@ -30,3 +30,10 @@ test('preferred time inside capacity is rejected before the server-calculated ea
  assert.equal(chooseDeliveryWindow(revised,{...pref,time:'12:43'}).id,2);
  assert.match(exportsObject.formatArrivalWindow(revised[0]),/12:43/);
 });
+
+test('today scheduling never defaults to a past noon; next-day default remains editable',()=>{
+ const {suggestedDeliveryTime}=exportsObject;
+ assert.equal(suggestedDeliveryTime("2026-12-28",new Date("2026-12-28T09:24:00Z")),"15:00");
+ assert.equal(suggestedDeliveryTime("2026-12-28",new Date("2026-12-28T18:15:00Z")),"");
+ assert.equal(suggestedDeliveryTime("2026-12-29",new Date("2026-12-28T18:15:00Z")),"12:00");
+});

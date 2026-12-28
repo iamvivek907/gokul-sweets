@@ -26,6 +26,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const [map, setMap] = useState<{map: LeafletMap; overlay: LayerGroup; leaflet: typeof import("leaflet")}>();
     const [unavailable, setUnavailable] = useState(false);
     const [canPick, setCanPick] = useState(false);
+    const [imageryReady, setImageryReady] = useState(false);
     useEffect(() => {picker.current = onPick;}, [onPick]);
 
     useEffect(() => {
@@ -43,7 +44,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
             }).on("tileerror", () => {setUnavailable(true);})
-                .on("tileload", () => {imagery = true; setUnavailable(false); updateCanPick();}).addTo(current);
+                .on("tileload", () => {imagery = true; setImageryReady(true); setUnavailable(false); updateCanPick();}).addTo(current);
             current.on("click", event => {
                 if (readOnly || !imagery || (current?.getZoom() ?? 0) < 14) return;
                 const point = current?.wrapLatLng(event.latlng);
@@ -127,7 +128,8 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     return <div className="my-3 space-y-2">
         <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
             aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
-        {!readOnly && !unavailable && !canPick && <p>Zoom in to select a street or building.</p>}
+        {!readOnly && !unavailable && !imageryReady && <p role="status">Loading street map…</p>}
+        {!readOnly && !unavailable && imageryReady && !canPick && <p>Zoom in to select a street or building.</p>}
         {unavailable && <p role="status">Map imagery is unavailable. Try again or use your location when available.</p>}
         {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
             onClick={() => {

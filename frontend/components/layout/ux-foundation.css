@@ -177,3 +177,16 @@
     .future-storefront .menu-floating-category-trigger {transition: none;}
     .future-storefront .menu-floating-category-trigger:active {transform: none;}
 }
+
+/* Delivery presentation follows the compact maroon/white storefront design. */
+.future-storefront .storefront-fulfilment-tabs {background:#f4f4f5;border-color:#dedde0;}
+.future-storefront .storefront-fulfilment-tabs > [aria-current=true] {background:#8b1238;color:white;}
+.future-storefront .storefront-fulfilment-address strong {color:#18181b;}
+.future-storefront .storefront-fulfilment-address small {color:#52525b;}
+.future-storefront .storefront-arrival {display:inline-flex;gap:6px;align-items:center;background:#eaf5ee;color:#166534;border-radius:8px;padding:10px 12px;font-weight:700;}
+.future-storefront[data-customer-route] .gokul-floating-cart[data-delivery=true]>a,
+.future-storefront[data-premium-menu=true] .gokul-floating-cart[data-delivery=true]>a {background:#8b1238!important;color:#fff!important;border-color:#8b1238!important;min-height:52px;height:auto;}
+.delivery-menu-skeleton {display:grid;gap:12px;margin:12px 0;}
+.delivery-menu-skeleton > div {display:flex;gap:16px;height:94px;background:white;border:1px solid #e4d9dd;border-radius:14px;padding:12px;align-items:center;}
+.delivery-menu-skeleton > div > span:first-child {width:65%;height:24px;border-radius:8px;background:#ede9eb;}
+.delivery-menu-skeleton > div > span:last-child {margin-left:auto;width:68px;height:68px;border-radius:10px;background:#ede9eb;}

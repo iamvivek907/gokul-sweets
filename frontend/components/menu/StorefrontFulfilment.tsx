@@ -28,12 +28,12 @@ export default function StorefrontFulfilment({home = false}: {home?: boolean}) {
     const matches = !!schedule && schedule.branchId === cart.branchId
         && (!branch || schedule.branchId === branch.id) && !cart.meals?.length
         && schedule.fingerprint === createCartFingerprint(cart.items) && deliveryScheduleIsFuture(schedule, now);
-    return <section className="storefront-fulfilment" aria-label="Ordering method">
+    return <section className="storefront-fulfilment" data-delivery={deliveryMode} aria-label="Ordering method">
         <div className="storefront-fulfilment-tabs" aria-label="Fulfilment">
-            {deliveryMode ? <button type="button" onClick={() => setDeliveryLocationDraft(undefined)}><T text="Pickup"/></button>
-                : <span aria-current="true"><T text="Pickup"/></span>}
             {deliveryMode ? <span aria-current="true"><T text="Delivery"/></span>
                 : <Link href={locationHref}><T text="Delivery"/></Link>}
+            {deliveryMode ? <button type="button" onClick={() => setDeliveryLocationDraft(undefined)}><T text="Pickup"/></button>
+                : <span aria-current="true"><T text="Pickup"/></span>}
         </div>
         {deliveryMode && !draft ? <Link className="storefront-fulfilment-address" href={locationHref}>
             <CustomerIcon kind="pin"/><span><strong><T text="Choose delivery address"/></strong><small><T text="Select a saved address or confirm a map pin to continue."/></small></span><span aria-hidden="true">›</span>
@@ -45,7 +45,7 @@ export default function StorefrontFulfilment({home = false}: {home?: boolean}) {
             </Link>
             {cart.meals?.length ? <div className="storefront-fulfilment-time"><p role="status"><T text="App-exclusive meals currently support pickup only."/></p><button type="button" onClick={()=>setDeliveryLocationDraft(undefined)}><T text="Switch to pickup"/></button></div>
                 : <div className="storefront-fulfilment-time">
-                    <span>{preference ? validPreference ? `${preference.date} · ${preference.time} IST` : <T text="Choose a new delivery time"/> : matches ? `${schedule.date} · ${schedule.label}` : <T text="As soon as possible"/>}</span>
+                    <span className="storefront-arrival"><span aria-hidden="true">◷</span><span>{preference ? validPreference ? `${preference.date} · ${preference.time} IST` : <T text="Choose a new delivery time"/> : matches ? `${schedule.date} · ${schedule.label}` : <T text="As soon as possible"/>}</span></span>
                     <Link href="/delivery/check?schedule=1"><T text={preference ? "Change time" : "Schedule for later"}/></Link>
                 </div>}
         </> : <>

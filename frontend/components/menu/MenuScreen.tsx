@@ -893,7 +893,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     }, [deliveryMode,filterByPickup,pickupFilterReady,branchMeals,allProducts,pickupCheck.items]);
     const pickupFilter = dateAware
         ? {checked:availableOnly,onChange:setAvailableOnly} : undefined;
-    const catalogForResults = useMemo(() => deliveryMode ? (deliveryPreview.ids ? allProducts.filter(product=>deliveryPreview.ids?.has(product.id)).map(product=>({...product,available:true})) : allProducts.map(product=>({...product,available:false}))) : availablePickupIds
+    const catalogForResults = useMemo(() => deliveryMode ? (deliveryPreview.ids ? allProducts.filter(product=>deliveryPreview.ids?.has(product.id)).map(product=>({...product,available:true})) : []) : availablePickupIds
         ? allProducts.filter(product=>product.available && availablePickupIds.has(product.id))
         : allProducts, [allProducts,availablePickupIds,deliveryMode,deliveryPreview.ids]);
     const filteredProducts =
@@ -1421,7 +1421,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 `}
             >
 
-                {pickupCheck.features?.contextualStorefrontV2 && <BranchMenuGallery deliveryMode={deliveryMode} branch={branch} products={allProducts} activeTab={branchTab} onTabChange={setBranchTab} />}
+                {pickupCheck.features?.contextualStorefrontV2 && <BranchMenuGallery deliveryMode={deliveryMode} branch={branch} products={deliveryMode?catalogForResults:allProducts} activeTab={branchTab} onTabChange={setBranchTab} />}
 
                 {!pickupCheck.features?.contextualStorefrontV2&&<header
                     className="
@@ -1600,8 +1600,13 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 {groupedMenu&&!!appearance?.banners.length&&<div className="menu-leading-campaign"><MenuCampaignBanners {...campaignControls} banners={appearance.banners} categories={categories} onSelect={id => {jumpMenuCategory(id);setBrowseCategory({branchId:branch.id,id});}} compact={phoneMenu}/></div>}
                 <MenuToolbar enabled={phoneMenu}>
                 {!mobileFeatures?.smartAvailability&&(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)&&<button type="button" className="menu-pickup-help menu-standalone-help ordering-tour-replay" aria-label={translate("How to order")} onClick={()=>window.dispatchEvent(new Event(OPEN_ORDERING_TOUR))}><span aria-hidden="true">?</span><T text="How to order"/></button>}
+                {deliveryMode && deliveryPreview.ids && items.some(item=>!deliveryPreview.ids?.has(item.product.id)) && <div className="menu-delivery-status" role="status">
+                    <T text="Some items in your cart are unavailable for this delivery."/>{" "}
+                    <Link href="/delivery/check"><T text="Review cart"/></Link>
+                </div>}
+                {deliveryMode && !deliveryPreview.ids && !deliveryPreview.error && !deliveryPreview.expired && deliveryPreview.hasLocation && <div className="delivery-menu-skeleton" aria-hidden="true">{[1,2,3].map(n=><div key={n}><span/><span/></div>)}</div>}
                 {deliveryMode && (deliveryPreview.pending || deliveryPreview.error || deliveryPreview.expired || !deliveryPreview.hasLocation || deliveryPreview.ids?.size === 0) && <div className="menu-delivery-status" role="status">
-                    {deliveryPreview.pending ? "Checking what can be delivered…" : deliveryPreview.error ? <>Unable to check delivery. <button type="button" onClick={deliveryPreview.retry}>Retry</button></> : deliveryPreview.expired ? <Link href="/delivery/check?schedule=1">Choose a new delivery time</Link> : !deliveryPreview.hasLocation ? <Link href="/delivery/check?location=1">Choose a delivery address to order</Link> : deliveryPreview.ids?.size === 0 ? <>No items can be delivered at this time. <Link href="/delivery/check?schedule=1">Schedule for later</Link></> : null}
+                    {deliveryPreview.pending ? "Checking what can be delivered…" : deliveryPreview.error ? <>Unable to check delivery. <button type="button" onClick={deliveryPreview.retry}>Retry</button></> : deliveryPreview.expired ? <Link href="/delivery/check?schedule=1">Choose a new delivery time</Link> : !deliveryPreview.hasLocation ? <Link href="/delivery/check?location=1">Choose a delivery address to order</Link> : deliveryPreview.ids?.size === 0 ? <>No items can be delivered at this time. <Link href="/delivery/check?schedule=1">Schedule for later</Link>{" · "}<button type="button" onClick={deliveryPreview.retry}>Check again</button></> : null}
                 </div>}
                 {dateAware&&mobileFeatures&&<MobileMenuPickup showHelp={!!(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)} compactHeader={phoneMenu} key={branch.id} branchId={branch.id} products={allProducts} today={pickupCheck.today} days={mobileFeatures.futureOrderingDays??30} selection={pickupCheck.intent.selection} date={pickupCheck.intent.date} expired={pickupCheck.intent.expired} selectionUnavailable={pickupCheck.selectionUnavailable} noPickupMessage={pickupCheck.noPickupMessage} availabilityError={pickupCheck.automaticError??pickupCheck.error} onRetry={pickupCheck.retry} automatic={pickupCheck.intent.automatic} onChoosingChange={pickupCheck.setChoosing}/>}
 
@@ -1857,6 +1862,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                         categories.length > 0
                         &&
                         filteredProducts.length === 0
+                        && (!deliveryMode || !!deliveryPreview.ids?.size)
                         && (!filterByPickup || visibleMeals.length === 0)
                         && (
                             <div

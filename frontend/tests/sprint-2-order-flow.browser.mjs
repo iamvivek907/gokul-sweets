@@ -83,6 +83,8 @@ try {
     let recoveryLookups = 0;
     let retireCalls = 0;
     let heldAreaQuote;
+    let releaseMenuPreview;
+    let heldMenuPreview;
     function delayNextAreaQuote(staleResponse = true) {
         let finish;
         const gate = new Promise(resolve => {finish = resolve;});
@@ -124,6 +126,7 @@ try {
         else if (path === "/api/branches") json = [branch, alternate];
         else if (path === "/api/branches/1") json = branch;
         else if (path === "/api/branches/2") json = alternate;
+        else if (modernDelivery && path === "/api/menu") json = [{id:1,name:"Sweets",products:[{...product,categoryId:1,categoryName:"Sweets",imageUrl:null}]}];
         else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
         else if (path === "/api/customer/identity/me") {
             await heldIdentityResponses;
@@ -195,6 +198,7 @@ try {
             accepted = true;
             json = decision();
         } else if (path === "/api/storefront/delivery/menu-preview") {
+            await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
         } else if (path === "/api/storefront/delivery/quote") {
             quotes++;
@@ -1000,6 +1004,7 @@ try {
     assert.equal(newAddressPosts, addressPostsBefore + 1);
     // Modern storefront: a previously confirmed saved pin needs no second GPS/map confirmation.
     modernDelivery = true;
+    heldMenuPreview=new Promise(resolve=>{releaseMenuPreview=resolve;});
     // The following modern flow selects the fresh saved pin, unlike the preceding GPS fallback.
     expectedQuoteLatitude = 26.85;
     await mkdir("/tmp/gokul-layouts", {recursive:true});
@@ -1015,6 +1020,9 @@ try {
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();
+    await page.locator('.delivery-menu-skeleton').waitFor();
+    assert.equal(await page.locator('.menu-card-open').count(),0,'pending delivery preview must not show false unavailable dishes');
+    releaseMenuPreview();
     await page.getByRole('heading',{name:'Your delivery menu',exact:true}).waitFor();
     assert.equal(await page.getByText('Ordering from',{exact:true}).isVisible(),true);
     assert.equal(await page.getByText('Pickup branch',{exact:true}).isVisible(),false,'delivery fallback menu never labels the source a pickup branch');
@@ -1041,6 +1049,9 @@ try {
     assert.equal(modernRequest.preferredArrival,"18:30");
     await page.getByText("Estimated arrival",{exact:true}).waitFor();
     await page.getByText(/6:20.*7:00/).waitFor();
+    assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
+    await page.getByRole("heading",{name:"Bill details"}).waitFor();
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();

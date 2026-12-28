@@ -32,3 +32,17 @@ export function formatArrivalWindow(window: ArrivalWindow) {
     const label = new Intl.DateTimeFormat("en-IN",{timeZone:"Asia/Kolkata",hour:"numeric",minute:"2-digit",hour12:true}).format(rounded);
     return day + " · " + (rounded.getTime() === end.getTime() ? "By " + time(window.endsAt) : label + "–" + time(window.endsAt));
 }
+
+/** Suggest a future time without promising capacity. Round to the next half hour in IST. */
+export function suggestedDeliveryTime(date: string, now = new Date()): string {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata", year:"numeric", month:"2-digit", day:"2-digit",
+        hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+    }).formatToParts(now);
+    const get = (type: string) => parts.find(part => part.type === type)?.value;
+    const today = get("year")+"-"+get("month")+"-"+get("day");
+    if (date > today) return "12:00";
+    if (date !== today) return "";
+    const minutes = Math.max(12*60, (Math.floor((Number(get("hour"))*60+Number(get("minute")))/30)+1)*30);
+    return minutes >= 1440 ? "" : String(Math.floor(minutes/60)).padStart(2,"0")+":"+String(minutes%60).padStart(2,"0");
+}

@@ -11,15 +11,19 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
  try{
   const context=await browser.newContext({...devices[device],serviceWorkers:'block',reducedMotion:'no-preference'});
   try{
+   let releasePreview;
+   const previewGate=new Promise(resolve=>{releasePreview=resolve;});
    await context.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;let json=[];
     if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
-    if(path==='/api/storefront/features')json={futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,smartAvailability:true,deliveryLocalityCheck:true,deliveryAddressBoundaries:true,deliveryCheckout:true,today:date,futureOrderingDays:30};
+    if(path==='/api/storefront/features')json={futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,smartAvailability:true,deliveryLocalityCheck:true,deliveryAddressBoundaries:true,deliveryCheckout:true,deliveryZones:true,deliveryCapacity:true,customerAccountHub:true,today:date,futureOrderingDays:30};
     else if(path==='/api/branches')json=[branch];else if(path==='/api/branches/1')json=branch;
     else if(path==='/api/menu')json=[{id:1,name:'Sweets',products}];
     else if(path==='/api/menu/appearance')json={banners:[],categories:[]};
     else if(path==='/api/menu/portion-groups')json={groups:[]};
-    else if(path==='/api/storefront/customer-identity')json={enabled:false};
+    else if(path==='/api/storefront/customer-identity')json={enabled:true,guestCheckoutEnabled:false};
+    else if(path==='/api/customer/identity/me')json={authenticated:true,name:'Test Customer',phone:'9876543210',addresses:[{id:1,label:'Home',addressLine:'House 10 Main Road',locality:'Main Road',postalCode:'274406',latitude:26.85,longitude:80.94}]};
+    else if(path==='/api/storefront/delivery/menu-preview'){await previewGate;json={availableProductIds:products.map(p=>p.id)};}
     else if(path.endsWith('/availability')||path.endsWith('/pickup-discovery'))json={today:date,maximumDate:date,dates:[{date,available:true,items:products.map(p=>({productId:p.id,available:true})),slots:[]}]};
     await route.fulfill({json,headers}).catch(()=>{});
    });
@@ -39,6 +43,15 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
    page.on('pageerror',error=>errors.push(error.message));
    page.on('crash',()=>errors.push('Browser renderer crashed'));
    await page.goto(base+'/menu');
+   if(device==='iPhone 13'){
+    await page.getByRole('link',{name:/Choose delivery address/}).click();
+    await page.getByRole('button',{name:/Home House 10 Main Road/}).click();
+    await page.getByRole('button',{name:'Use this location'}).click();
+    await page.waitForURL('**/menu');
+    await page.locator('.delivery-menu-skeleton').waitFor();
+    assert.equal(await page.locator('.menu-card-open').count(),0,'unverified food is not shown as unavailable');
+    releasePreview();
+   }
    await page.locator('#gokul-product-1 .menu-card-open').waitFor();
    await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
    const method=page.getByRole('region',{name:'Ordering method'});

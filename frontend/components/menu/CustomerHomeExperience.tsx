@@ -198,7 +198,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span><T text={deliveryLocation ? "Ordering from" : "Collect from"}/> · {branch.name}</span><BranchSelector compact destination="stay"/></div>
+        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span>{deliveryLocation ? <T text="Prepared by"/> : <><T text="Collect from"/> · {branch.name}</>}</span><BranchSelector compact destination="stay"/></div>
             : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
@@ -206,7 +206,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                    placeholder={translate("Search sweets, snacks and meals")} enterKeyHint="search" />
             <button type="submit"><T text="Search"/></button>
         </form>}
-        {compactHome && <div className="flex flex-wrap gap-x-5 text-sm font-semibold text-[#771e39]">
+        {compactHome && !(locationFirst && modernDeliveryEnabled(features) && (deliveryLocation || deliveryPreferred)) && <div className="flex flex-wrap gap-x-5 text-sm font-semibold text-[#771e39]">
             {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">
                 <T text="Explore delivery by area"/><LinkFeedback/>
             </Link>}
@@ -262,7 +262,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
             <span><b>01</b> <T text="Find your favourites" /></span><span><b>02</b> <T text="Pick your time" /></span><span><b>03</b> <T text="Collect & enjoy" /></span>
         </nav>}
         {!directOrdering && categorySection}
-        {featuredIds.length > 0 && <section className={styles.categorySection}>
+        {featuredIds.length > 0 && !(locationFirst && modernDeliveryEnabled(features) && (deliveryLocation || deliveryPreferred)) && <section className={styles.categorySection}>
             <div className={styles.sectionHeading}><div>{!compactHome && <p className={styles.eyebrow}>A little inspiration</p>}<h2><T text={compactHome ? "From our menu" : "Worth a taste"}/></h2></div></div>
             <div className={styles.highlights}>{featuredIds.flatMap(id => products.filter(product => product.id === id)).map(product =>
                 <Link key={product.id} href={`/menu?category=${product.categoryId}`} className={styles.highlight}>

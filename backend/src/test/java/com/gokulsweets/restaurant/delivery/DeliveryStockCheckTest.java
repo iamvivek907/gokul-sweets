@@ -248,6 +248,7 @@ class DeliveryStockCheckTest {
         var missingPlan = check.forQuote(2L, date, requested, 0L);
         assertThat(missingPlan.daily().available()).isFalse();
         assertThat(missingPlan.daily().reason()).contains("not scheduled for future delivery");
+        assertThat(missingPlan.daily().unavailableProductIds()).containsExactly(5L);
         assertThat(missingPlan.windowAvailable().test(LocalTime.NOON, LocalTime.of(13, 0)))
                 .isFalse();
         allocation.setExpectedReadyAt(LocalDateTime.of(2026, 9, 28, 11, 30));
@@ -255,6 +256,7 @@ class DeliveryStockCheckTest {
         var readyStock = check.forQuote(2L, date, requested, 0L);
         assertThat(readyStock.daily().available()).isFalse();
         assertThat(readyStock.daily().reason()).contains("not scheduled for future delivery");
+        assertThat(readyStock.daily().unavailableProductIds()).containsExactly(5L);
         policy.setControlMode(InventoryControlMode.DAILY_PRODUCTION);
         allocation.setStatus(InventoryAllocationStatus.DRAFT);
         allocation.setForecastQuantity(BigDecimal.valueOf(100));
