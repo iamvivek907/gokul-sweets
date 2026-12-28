@@ -12,14 +12,15 @@ import type {MenuProduct} from "@/types/menu";
 export type DeliveryPreviewItem = {productId: number; quantity: number | null; weightGrams: number | null};
 
 /** Advisory checks are scoped to the confirmed location; checkout still reserves authoritatively. */
-export function useDeliveryMenuPreview(enabled: boolean, branchId: number | undefined, products: MenuProduct[]) {
+export function useDeliveryMenuPreview(enabled: boolean, branchId: number | undefined, products: MenuProduct[], plannedDeliveryProduction?: boolean) {
     const location = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
     const [revision, setRevision] = useState(0);
     const [clock, setClock] = useState(0);
     const [monotonicClock, setMonotonicClock] = useState(0);
     const preference = location?.arrivalPreference;
     const date = preference?.date ?? businessDateOffset(0);
-    const expired = !!preference && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branchId);
+    const expired = !!preference && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branchId
+        || (plannedDeliveryProduction === false && preference.date > businessDateOffset(0)));
     const itemKey = useMemo(() => JSON.stringify(products.filter(product => preference ? datedMenuAvailable(product) : product.available)
         .map(product => ({productId: product.id, quantity: product.saleMode === "WEIGHT" ? null : 1,
             weightGrams: product.saleMode === "WEIGHT" ? product.minimumWeightGrams : null}))), [products, preference]);

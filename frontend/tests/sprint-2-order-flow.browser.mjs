@@ -1187,8 +1187,12 @@ try {
     await page.waitForURL("**/menu");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
     plannedDeliveryProduction=false;
-    await page.evaluate(()=>sessionStorage.clear());
-    await page.goto(`${base}/delivery/check?schedule=1`);
+    await page.evaluate(()=>sessionStorage.removeItem("gokul-storefront-settings"));
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
+    await page.getByRole("button",{name:"Use this location"}).click();
+    await page.waitForURL("**/menu");
+    await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
     await page.getByRole("button",{name:"Today",exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"Tomorrow",exact:true}).count(),0);
     assert.equal(await page.getByLabel("Delivery date (IST)").getAttribute("max"),today);

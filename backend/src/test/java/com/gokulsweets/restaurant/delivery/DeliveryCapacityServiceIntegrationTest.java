@@ -169,9 +169,24 @@ class DeliveryCapacityServiceIntegrationTest {
         when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
                 .thenReturn(
                         new DeliveryStockCheck.QuoteStock(
-                                new DeliveryStockCheck.Check(false, "No stock"), (start, end) -> false));
+                                new DeliveryStockCheck.Check(false, "No stock"),
+                                (start, end) -> false));
         assertThat(duringService.locationAvailability(location))
                 .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        flags.setDeliveryAddressBoundaries(true);
+        flags.setFuturisticStorefrontV2(true);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(11, 0),
+                                0,
+                                (from, until) -> List.of()));
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        flags.setDeliveryAddressBoundaries(false);
+        flags.setFuturisticStorefrontV2(false);
         when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
                 .thenReturn(
                         new DeliveryStockCheck.QuoteStock(

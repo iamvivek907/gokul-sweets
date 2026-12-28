@@ -861,7 +861,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
         && portionFailure === loadKey && portionSnapshot?.branchId !== branchId
         ? "Dish sizes could not load. Try again to group them." : null);
     const deliveryProducts = useMemo(() => rawCategories.flatMap(category=>category.products), [rawCategories]);
-    const deliveryPreview = useDeliveryMenuPreview(deliveryMode && settledLoad === loadKey, branchId, deliveryProducts);
+    const deliveryPreview = useDeliveryMenuPreview(deliveryMode && settledLoad === loadKey, branchId, deliveryProducts, mobileFeatures?.plannedDeliveryProduction);
     const deliveryChange = useRef<AbortController | null>(null);
     const [deliveryBusyId, setDeliveryBusyId] = useState<number|null>(null);
     useEffect(() => () => {deliveryChange.current?.abort();}, [branchId,deliveryMode]);

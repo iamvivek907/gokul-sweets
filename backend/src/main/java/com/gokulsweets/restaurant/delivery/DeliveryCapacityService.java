@@ -384,7 +384,9 @@ SELECT EXISTS (
             long zoneId = matches.getFirst();
             var locality =
                     jdbc.queryForObject(
-                            "SELECT locality_key FROM delivery_zones WHERE id=?", String.class, zoneId);
+                            "SELECT locality_key FROM delivery_zones WHERE id=?",
+                            String.class,
+                            zoneId);
             var portions =
                     jdbc.query(
                             """
@@ -398,7 +400,8 @@ WHERE zp.zone_id=? ORDER BY p.id
                                             rs.getLong("id"),
                                             "WEIGHT".equals(rs.getString("sale_mode")) ? null : 1,
                                             "WEIGHT".equals(rs.getString("sale_mode"))
-                                                    ? rs.getObject("minimum_weight_grams", Integer.class)
+                                                    ? rs.getObject(
+                                                            "minimum_weight_grams", Integer.class)
                                                     : null),
                             request.branchId(),
                             zoneId);
@@ -785,7 +788,12 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         null);
             // ASAP is a current-menu request, not an implicit preorder for a dish whose
             // service hours have not begun. Explicit scheduled arrivals use their own interval.
-            if (road != null
+            boolean currentMenuRequest =
+                    road != null
+                            || (pinned
+                                    && (flags.isFuturisticStorefrontV2()
+                                            || flags.isCheckoutExperienceV2()));
+            if (currentMenuRequest
                     && stockQuote.serviceIntervals() != null
                     && !future
                     && request.preferredArrival() == null

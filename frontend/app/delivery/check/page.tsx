@@ -1,5 +1,5 @@
 "use client";
-import {chooseDeliveryWindow, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
+import {chooseDeliveryWindow, deliverySchedulingDays, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
 import {isPendingOrderCurrent} from "@/lib/pendingOrderStorage";
 
 import DeliveryMap from "@/components/location/DeliveryMap";
@@ -752,7 +752,7 @@ function DeliveryFlow() {
             const preference = {date, time: arrivalTime, branchId: branchId ?? 0};
             if (!branchId || !point || !identityChecked || recheckingAccount || recheckOnForeground.current
                 || !/^\d{6}$/.test(postalCode) || addressLine.trim().length < 2 || addressLine.trim().length > 300
-                || (!asap && (date < features.today || date > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays,30)))
+                || (!asap && (date < features.today || date > businessDateOffset(deliverySchedulingDays(features))
                 || !arrivalPreferenceIsFuture(preference)))) {
                 setMessage("Choose a future delivery time and confirm your address.");
                 return;
@@ -796,7 +796,7 @@ function DeliveryFlow() {
         const failure = "We could not check your area right now. Pickup is still available; try again later.";
         if (features.deliveryCapacity && cart.branchId && cart.items.length && (serviceDate || features.today)) {
             if (serviceDate && (serviceDate < features.today
-                || serviceDate > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30))))) {
+                || serviceDate > businessDateOffset(deliverySchedulingDays(features)))) {
                 setMessage("Your selected delivery date is no longer available. Choose a new date.");
                 return;
             }
@@ -1140,7 +1140,7 @@ function DeliveryFlow() {
     }, [modernDelivery, scheduleOnly, locationOnly, checkoutPending, recovery, recheckingAccount, identityChecked,
         windowExpired, priceExpired, preference, invalidateArea]);
     const dateOutOfRange = !!(features && ((serviceDate && (serviceDate < features.today
-        || serviceDate > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30)))))
+        || serviceDate > businessDateOffset(deliverySchedulingDays(features))))
         || (preference && !scheduleOnly && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branch?.id))));
     const showCheckout = hasWindows && !scheduleOnly && (!modernDelivery || selectedWindowId !== null &&
         !dateOutOfRange && !windowExpired && !pricingRejection);
@@ -1410,12 +1410,12 @@ function DeliveryFlow() {
                             {!chooseLocationFirst && (scheduleOnly || (!modernDelivery && (!locationConfirmed || dateOutOfRange))) && features.deliveryCapacity && (cart.items.length > 0 || (modernDelivery && scheduleOnly)) && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
                                 {modernDelivery && <div className={styles.dateChoices} aria-label="Quick delivery dates">
                                     {[{date:features.today,label:"Today"},{date:businessDateOffset(1,new Date(features.today+"T12:00:00+05:30")),label:"Tomorrow"}]
-                                    .filter(day=>day.date<=businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays,30)))).map(day=><button key={day.date} type="button" className={styles.outline} aria-pressed={(serviceDate||features.today)===day.date}
+                                    .filter(day=>day.date<=businessDateOffset(deliverySchedulingDays(features))).map(day=><button key={day.date} type="button" className={styles.outline} aria-pressed={(serviceDate||features.today)===day.date}
                                         onClick={()=>{if((serviceDate||features.today)!==day.date){setServiceDate(day.date);setArrivalTime(suggestedDeliveryTime(day.date));invalidateArea();setMessage("");}}}>{day.label}</button>)}
                                 </div>}
 
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
-                                       min={features.today} max={businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30)))}
+                                       min={features.today} max={businessDateOffset(deliverySchedulingDays(features))}
                                        onChange={event => {setServiceDate(event.target.value); setArrivalTime(suggestedDeliveryTime(event.target.value)); invalidateArea();}} required />
 </>}
                             {locationConfirmed && !scheduleOnly && !modernDelivery && <Link className={styles.back} href="/delivery/check?schedule=1">

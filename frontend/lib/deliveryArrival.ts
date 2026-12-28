@@ -16,6 +16,11 @@ export function chooseDeliveryWindow<T extends ArrivalWindow>(windows: T[], pref
                 >= new Date(window.serviceDate + "T" + earliestArrivalTime(window) + (earliestArrivalTime(window).length === 5 ? ":00" : "") + "+05:30").getTime()));;
 }
 
+/** Future ordering for pickup is independent of planned delivery. */
+export function deliverySchedulingDays(features: {futureOrderingDays: number; plannedDeliveryProduction?: boolean}) {
+    return features.plannedDeliveryProduction === false ? 0 : Math.max(0, Math.min(features.futureOrderingDays, 30));
+}
+
 export function arrivalPreferenceIsFuture(preference: ArrivalPreference, now = new Date()) {
     return new Date(preference.date + "T" + preference.time + ":00+05:30").getTime() > now.getTime();
 }

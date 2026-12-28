@@ -146,6 +146,7 @@ public class StorefrontFeaturesController {
      * @param bilingualStorefront the bilingual storefront
      * @param adminPreparationBoard the admin preparation board
      * @param futureOrderingDays the future ordering days
+     * @param plannedDeliveryProduction whether future delivery dates are enabled
      * @param today the today
      * @param customerSupport whether verified customer cases are available
      */

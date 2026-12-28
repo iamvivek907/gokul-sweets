@@ -79,3 +79,11 @@ test('server payment cutoff takes precedence over delivery window end and malfor
  assert.equal(deliveryWindowIsFuture(window,deadline),false);
  assert.equal(deliveryWindowIsFuture({...window,paymentDeadline:"invalid"},deadline),false);
 });
+
+test('delivery date range honours independent planned-delivery flag without changing pickup days',()=>{
+ const {deliverySchedulingDays}=exportsObject;
+ assert.equal(deliverySchedulingDays({futureOrderingDays:30,plannedDeliveryProduction:false}),0);
+ assert.equal(deliverySchedulingDays({futureOrderingDays:45,plannedDeliveryProduction:true}),30);
+ assert.equal(deliverySchedulingDays({futureOrderingDays:7,plannedDeliveryProduction:true}),7);
+ assert.equal(deliverySchedulingDays({futureOrderingDays:7}),7,'older backend compatibility');
+});
