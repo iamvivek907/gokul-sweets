@@ -1,4 +1,4 @@
-export type ArrivalWindow = {id: number; serviceDate: string; startsAt: string; endsAt: string; earliestArrivalAt?: string | null};
+export type ArrivalWindow = {id: number; serviceDate: string; startsAt: string; endsAt: string; earliestArrivalAt?: string | null; paymentDeadline?: string | null};
 export type ArrivalPreference = {date: string; time: string; branchId: number};
 
 function earliestArrivalTime(window: ArrivalWindow) {
@@ -60,7 +60,10 @@ export function deliveryRecoveryRequired(expired: boolean, hasQuote: boolean, ha
 
 /** The end of a delivery window is a local IST timestamp, independent of device timezone. */
 export function deliveryWindowDeadline(window: ArrivalWindow): number {
-    return Date.parse(window.serviceDate + "T" + window.endsAt + (window.endsAt.length === 5 ? ":00" : "") + "+05:30");
+    const end = Date.parse(window.serviceDate + "T" + window.endsAt + (window.endsAt.length === 5 ? ":00" : "") + "+05:30");
+    if (!window.paymentDeadline) return end; // Older backend during rolling deployment.
+    const deadline = Date.parse(window.paymentDeadline + (/Z$|[+-]\d{2}:\d{2}$/.test(window.paymentDeadline) ? "" : "+05:30"));
+    return Number.isFinite(deadline) ? Math.min(end, deadline) : 0;
 }
 
 export function deliveryWindowIsFuture(window: ArrivalWindow, now = Date.now()): boolean {

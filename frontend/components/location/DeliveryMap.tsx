@@ -27,32 +27,36 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const [unavailable, setUnavailable] = useState(false);
     const [canPick, setCanPick] = useState(false);
     const [imageryReady, setImageryReady] = useState(false);
+    const pickReady = useRef(false);
     useEffect(() => {picker.current = onPick;}, [onPick]);
 
     useEffect(() => {
         let stopped = false;
         let current: LeafletMap | undefined;
         let imagery = false;
+        let failed = false;
         void import("leaflet").then(leaflet => {
             if (stopped || !element.current) return;
             const start = startingCenter.current ?? INDIA;
             current = leaflet.map(element.current, {scrollWheelZoom: false})
                 .setView([start.latitude, start.longitude], startingCenter.current ? 14 : 5);
-            const updateCanPick = () => setCanPick(imagery && (current?.getZoom() ?? 0) >= 14);
+            const updateCanPick = () => {pickReady.current = imagery && !failed && (current?.getZoom() ?? 0) >= 14; setCanPick(pickReady.current);};
             current.on("zoomend", updateCanPick);
             leaflet.tileLayer(tiles, {
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-            }).on("tileerror", () => {setUnavailable(true);})
-                .on("tileload", () => {imagery = true; setImageryReady(true); setUnavailable(false); updateCanPick();}).addTo(current);
+            }).on("loading", () => {
+                imagery = false; failed = false; setImageryReady(false); setUnavailable(false); updateCanPick();
+            }).on("tileerror", () => {failed = true; setUnavailable(true); updateCanPick();})
+                .on("load", () => {imagery = true; setImageryReady(!failed); setUnavailable(failed); updateCanPick();}).addTo(current);
             current.on("click", event => {
-                if (readOnly || !imagery || (current?.getZoom() ?? 0) < 14) return;
+                if (readOnly || !imagery || failed || (current?.getZoom() ?? 0) < 14) return;
                 const point = current?.wrapLatLng(event.latlng);
                 if (point) picker.current({latitude: point.lat, longitude: point.lng});
             });
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
         }).catch(() => {if (!stopped) setUnavailable(true);});
-        return () => {stopped = true; current?.remove();};
+        return () => {stopped = true; pickReady.current = false; current?.remove();};
     }, [readOnly]);
 
     const centreLatitude = center?.latitude;
@@ -133,6 +137,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
         {unavailable && <p role="status">Map imagery is unavailable. Try again or use your location when available.</p>}
         {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
             onClick={() => {
+                if (!pickReady.current) return;
                 const point = map?.map.wrapLatLng(map.map.getCenter());
                 if (point) onPick({latitude: point.lat, longitude: point.lng});
             }}>{boundary ? "Add point at map centre" : "Use map centre"}</button>}

@@ -66,3 +66,13 @@ test('explicit price rejections give actionable copy while legacy and successful
  assert.equal(deliveryPriceRejection('AVAILABLE'),'');
  assert.equal(deliveryPriceRejection(undefined),'');
 });
+
+test('server payment cutoff takes precedence over delivery window end and malformed cutoff fails closed',()=>{
+ const {deliveryWindowDeadline,deliveryWindowIsFuture}=exportsObject;
+ const window={...windows[0],paymentDeadline:"2026-12-23T12:15:00"};
+ const deadline=Date.parse("2026-12-23T06:45:00Z");
+ assert.equal(deliveryWindowDeadline(window),deadline);
+ assert.equal(deliveryWindowIsFuture(window,deadline-1),true);
+ assert.equal(deliveryWindowIsFuture(window,deadline),false);
+ assert.equal(deliveryWindowIsFuture({...window,paymentDeadline:"invalid"},deadline),false);
+});

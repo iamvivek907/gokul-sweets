@@ -261,6 +261,111 @@ RETURNING id, reserved_count
         }
     }
 
+    /** Advisory pin check before browsing; never claims stock or reserves a rider. */
+    public LocationAvailability locationAvailability(LocationRequest request) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class, "locationAvailability(LocationRequest)");
+        try {
+            requireEnabled();
+            double latitude = request.latitude();
+            double longitude = request.longitude();
+            if (!Double.isFinite(latitude)
+                    || Math.abs(latitude) > 90
+                    || !Double.isFinite(longitude)
+                    || Math.abs(longitude) > 180)
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a valid delivery pin.");
+            var roadResult =
+                    topology != null && topology.pilot(request.branchId())
+                            ? topology.check(
+                                    latitude, longitude, null, request.branchId(), List.of())
+                            : null;
+            if (roadResult != null && roadResult.candidates().isEmpty()) {
+                if ("ROUTING_UNAVAILABLE".equals(roadResult.status())
+                        || "UNVERIFIED_COVERAGE".equals(roadResult.status()))
+                    throw new ResponseStatusException(
+                            HttpStatus.SERVICE_UNAVAILABLE, "Could not verify delivery coverage.");
+                return new LocationAvailability(false, false);
+            }
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT z.id FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE z.branch_id=? AND z.postal_code=? AND z.active AND b.active
+ORDER BY z.id
+""",
+                            Long.class,
+                            request.branchId(),
+                            request.postalCode());
+            var matches =
+                    ids.stream()
+                            .filter(id -> boundaries.containsReviewed(id, latitude, longitude))
+                            .toList();
+            if (matches.size() != 1) return new LocationAvailability(false, false);
+            var now = LocalDateTime.now(inventoryClock);
+            var road = roadResult == null ? null : roadResult.candidates().getFirst();
+            long transit = road == null ? 0 : road.travelSeconds() + road.preparationMins() * 60L;
+            long paymentLead =
+                    paymentRouting.activeProvider() == PaymentProviderType.PHONEPE
+                            ? phonePe.minimumCheckoutSeconds()
+                                    + PHONEPE_CHECKOUT_HANDOFF.toSeconds()
+                            : 0;
+            boolean available =
+                    Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS (
+ SELECT 1 FROM delivery_capacity_windows w JOIN delivery_zones z ON z.id=w.zone_id
+ JOIN branches b ON b.id=z.branch_id
+ WHERE z.id=? AND w.service_date=? AND NOT w.paused AND w.reserved_count<w.rider_capacity
+ AND NOT z.rider_paused AND b.operational
+ AND ?::time >= b.opening_time AND ?::time < b.closing_time
+ AND ?::time >= z.opens_at AND ?::time < z.closes_at
+ AND w.starts_at>=z.opens_at AND w.ends_at<=z.closes_at
+ AND w.starts_at>=b.opening_time AND w.ends_at<=b.closing_time
+ AND ?::timestamp < w.service_date+w.ends_at
+ AND (? OR ?::timestamp < w.service_date+w.starts_at)
+ AND EXISTS (SELECT 1 FROM delivery_zone_products zp
+ JOIN branch_products bp ON bp.branch_id=b.id AND bp.product_id=zp.product_id AND bp.available
+ JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
+ WHERE zp.zone_id=z.id)
+ AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
+ AND (NOT ? OR (SELECT count(*) FROM delivery_rider_availability a
+ JOIN delivery_pilot_riders r ON r.id=a.rider_id AND r.active AND r.branch_id=b.id
+ WHERE a.window_id=w.id AND a.available)>w.reserved_count))
+""",
+                                    Boolean.class,
+                                    matches.getFirst(),
+                                    Date.valueOf(now.toLocalDate()),
+                                    Time.valueOf(now.toLocalTime()),
+                                    Time.valueOf(now.toLocalTime()),
+                                    Time.valueOf(now.toLocalTime()),
+                                    Time.valueOf(now.toLocalTime()),
+                                    now.plusSeconds(transit + paymentLead),
+                                    road != null,
+                                    now.plusSeconds(paymentLead),
+                                    flags.isDeliveryDispatchPilot()));
+            return new LocationAvailability(true, available);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "locationAvailability(LocationRequest)");
+        }
+    }
+
+    /** Confirmed map point and selected branch; independent of the shopping cart. */
+    public record LocationRequest(
+            @Positive long branchId,
+            @NotBlank @Pattern(regexp = "[0-9]{6}") String postalCode,
+            @NotNull Double latitude,
+            @NotNull Double longitude) {}
+
+    /** Coverage and current capacity are separate; individual dishes are checked when browsing. */
+    public record LocationAvailability(boolean covered, boolean availableNow) {}
+
     /**
      * Read-only, bounded menu preview. Evaluate the route once per batch, then use the same
      * product, stock, service-hours and rider checks as checkout for each minimum portion.
@@ -778,7 +883,19 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
                             ? null
                             : windows.isEmpty() ? "CAPACITY_UNAVAILABLE" : spatial.status(),
                     spatial == null ? null : spatial.pickup(),
-                    road);
+                    road,
+                    null,
+                    null,
+                    windows.stream()
+                            .collect(
+                                    java.util.stream.Collectors.toUnmodifiableMap(
+                                            Window::id,
+                                            window ->
+                                                    latestPaymentAt(window, road)
+                                                            .minus(
+                                                                    Duration.between(
+                                                                            businessNow,
+                                                                            firstPayableStart)))));
         } finally {
             MethodTiming.finish(
                     started,
@@ -1150,7 +1267,8 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
             ZoneLookupService.Pickup pickup,
             ZoneLookupService.Offer road,
             PriceEstimate priceEstimate,
-            PriceStatus priceStatus) {
+            PriceStatus priceStatus,
+            java.util.Map<Long, LocalDateTime> paymentDeadlines) {
         public Quote(
                 List<Window> provisionalWindows,
                 boolean orderable,
@@ -1168,7 +1286,31 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
                     pickup,
                     road,
                     null,
-                    null);
+                    null,
+                    java.util.Map.of());
+        }
+
+        public Quote(
+                List<Window> provisionalWindows,
+                boolean orderable,
+                String notice,
+                List<Long> unavailableProductIds,
+                String coverageStatus,
+                ZoneLookupService.Pickup pickup,
+                ZoneLookupService.Offer road,
+                PriceEstimate priceEstimate,
+                PriceStatus priceStatus) {
+            this(
+                    provisionalWindows,
+                    orderable,
+                    notice,
+                    unavailableProductIds,
+                    coverageStatus,
+                    pickup,
+                    road,
+                    priceEstimate,
+                    priceStatus,
+                    java.util.Map.of());
         }
 
         /**
@@ -1193,7 +1335,8 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
                         pickup,
                         road,
                         estimate,
-                        status);
+                        status,
+                        paymentDeadlines);
             } finally {
                 MethodTiming.finish(
                         started,

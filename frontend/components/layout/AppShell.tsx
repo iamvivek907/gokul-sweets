@@ -53,6 +53,7 @@ interface AppShellProps {
 
     children: ReactNode;
     showSocialPopup?: boolean;
+    hideFooter?: boolean;
     showConnectionNotice?: boolean;
     editorial?: boolean;
     orderConfirmed?: boolean;
@@ -62,6 +63,7 @@ interface AppShellProps {
 export default function AppShell({
     children,
     showSocialPopup = true,
+    hideFooter = false,
     showConnectionNotice = true,
     orderConfirmed = false,
     editorial = false
@@ -124,7 +126,7 @@ export default function AppShell({
                 {children}
             </main>
 
-            {pathname !== "/menu" && pathname !== "/orders" && !pathname.startsWith("/orders/") && <CustomerFooter onHowToOrder={tourAllowed ? () => window.dispatchEvent(new Event(OPEN_ORDERING_TOUR)) : undefined} />}
+            {!hideFooter && pathname !== "/menu" && pathname !== "/orders" && !pathname.startsWith("/orders/") && <CustomerFooter onHowToOrder={tourAllowed ? () => window.dispatchEvent(new Event(OPEN_ORDERING_TOUR)) : undefined} />}
 
             {showSocialPopup && !orderingGuideActive && <SocialFollowPopup eligible={orderConfirmed} reference={futuristic} />}
             </BranchOperationalGuard>

@@ -63,6 +63,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     road?: {branchName: string; minimum: number; fee?: number};
     priceEstimate?: {subtotal: number; deliveryFee: number} | null;
     priceStatus?: DeliveryPriceStatus | null;
+    paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
@@ -80,7 +81,7 @@ function DeliveryFlow() {
     const search = useSearchParams();
     const locationOnly = search.get("location") === "1";
     const scheduleOnly = !locationOnly && search.get("schedule") === "1";
-    const browseHref = search.get("from") === "home" ? "/" : "/menu";
+    const browseHref = search.get("from") === "home" ? "/" : search.get("from") === "checkout" ? "/delivery/check" : "/menu";
     // Restore the browse draft once, unless the customer has already chosen how to locate.
     const locationRestoreHandled = useRef(false);
     const gpsRequest = useRef(0);
@@ -88,7 +89,8 @@ function DeliveryFlow() {
     const [locationConfirmed, setLocationConfirmed] = useState(false);
     const {features, error, retry} = useStorefrontConfiguration();
     const [locality, setLocality] = useState("");
-    const [mapOpen, setMapOpen] = useState(locationOnly);
+    const [mapOpenOverride, setMapOpen] = useState<boolean | null>(null);
+    const mapOpen = mapOpenOverride ?? (locationOnly && !!features && !modernDeliveryEnabled(features));
     const [addressLabel, setAddressLabel] = useState("");
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [savedId, setSavedId] = useState<number | null>(null);
@@ -127,6 +129,10 @@ function DeliveryFlow() {
     const [customerPhone, setCustomerPhone] = useState("");
     const [accepted, setAccepted] = useState<{quote: DeliveryAcceptedQuote; draft: DeliveryOrderDraft; fingerprint: string} | null>(null);
     const [checkoutPending, setCheckoutPending] = useState(false);
+    const [contactEditing, setContactEditing] = useState(false);
+    const autoPriceKey = useRef("");
+    const [priceRetry, setPriceRetry] = useState(0);
+    const [locationAvailability, setLocationAvailability] = useState<{covered:boolean;availableNow:boolean} | null>(null);
     const checkoutBusy = useRef(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
@@ -165,6 +171,8 @@ function DeliveryFlow() {
 
     const invalidateArea = useCallback(() => {
         forgetAreaRequest();
+        setLocationAvailability(null);
+        autoPriceKey.current = "";
         revision.current++;
         setLocationSaveFailure(null);
         setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
@@ -175,12 +183,12 @@ function DeliveryFlow() {
         gpsRequest.current++;
         selectedSavedAddress.current = false;
         invalidateArea();
-        setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(locationOnly);
+        setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(null);
         setLocationConfirmed(false);
         setDevicePoint(null); setLocationState("idle"); setGpsAccuracy(null); setPinNeedsConfirmation(false);
         setSavedId(null); setAddressLabel(""); setDetailsOpen(false); setPinFeedback(""); setSavingPin(false);
         setMessage("");
-    }, [invalidateArea, locationOnly]);
+    }, [invalidateArea]);
 
     const observeCustomerPhone = useCallback((phone: string | undefined) => {
         const previous = observedPhone.current;
@@ -384,6 +392,7 @@ function DeliveryFlow() {
     }, [features?.deliveryCheckout, identityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress, locationOnly]);
 
     function invalidatePrice() {
+        autoPriceKey.current = "";
         revision.current++;
         setLocationSaveFailure(null);
         setAccepted(null); setCheckoutMessage(""); checkoutAttempt.current = null;
@@ -467,17 +476,21 @@ function DeliveryFlow() {
     async function loadCapacityQuote(request: CapacityCheckRequest, fingerprint: string, failureMessage: string) {
         if (!matchesCurrentCart(request, fingerprint)) return;
         const controller = startAreaRequest();
+        autoPriceKey.current = "";
         setAlternative(undefined);
         const checkedAt = revision.current;
         // Save the submitted request before awaiting it so a release can restart even an in-flight
         // check. Location stays in page memory and is discarded on checkout identity changes.
         lastCapacityCheck.current = {request, fingerprint};
         try {
-            const result = await apiClient<Quote>(modernDeliveryEnabled(features) && !scheduleOnly ? "/api/storefront/delivery/quote?includePrice=true" : "/api/storefront/delivery/quote", {
+            const response = await apiClient<Quote>(modernDeliveryEnabled(features) && !scheduleOnly ? "/api/storefront/delivery/quote?includePrice=true" : "/api/storefront/delivery/quote", {
                 method: "POST", credentials: "omit", body: JSON.stringify(request),
                 signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
             });
             if (controller.signal.aborted || !matchesCurrentCart(request, fingerprint)) return;
+            const result = {...response, provisionalWindows: response.provisionalWindows.map(window => ({
+                ...window, paymentDeadline: response.paymentDeadlines?.[String(window.id)]
+            }))};
             setQuote(result);
             setArrivalClock(Date.now());
             if (result.coverageStatus) {
@@ -569,7 +582,7 @@ function DeliveryFlow() {
             setCheckoutMessage(`${notice} Check your area to continue.`);
             return;
         }
-        setCheckoutMessage(`${notice} Review the delivery price to continue.`);
+        setCheckoutMessage(`${notice} ${modernDeliveryEnabled(features) ? "Checking the updated delivery total." : "Review the delivery price to continue."}`);
         await loadCapacityQuote(previous.request, previous.fingerprint,
             "Could not refresh delivery availability. Check your area again.");
     }
@@ -654,6 +667,29 @@ function DeliveryFlow() {
                 }
             }
             if (point) {
+                if (modernDeliveryEnabled(features) && features.deliveryCapacity) {
+                    const branchId = branch?.id ?? cart.branchId;
+                    if (!branchId) {setMessage("Choose your branch before checking delivery."); return;}
+                    const version = revision.current, generation = identityGeneration.current;
+                    const branchSnapshot = getStoredBranchSnapshot();
+                    const controller = startAreaRequest();
+                    setLocationAvailability(null);
+                    try {
+                        const result = await apiClient<{covered:boolean; availableNow:boolean}>("/api/storefront/delivery/location-check", {
+                            method:"POST", credentials:"omit", signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]),
+                            body:JSON.stringify({branchId,postalCode:location.postalCode,...point})
+                        });
+                        if (controller.signal.aborted || leftPage.current || revision.current !== version ||
+                            identityGeneration.current !== generation || observedPhone.current !== owner ||
+                            getStoredBranchSnapshot() !== branchSnapshot) return;
+                        setLocationAvailability(result);
+                        if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
+                        if (!result.availableNow) {setMessage("Delivery is not available right now. You can schedule for later or choose pickup."); return;}
+                    } catch {
+                        if (!controller.signal.aborted) setMessage("We couldn't check delivery at this location. Please try again.");
+                        return;
+                    } finally {finishAreaRequest(controller);}
+                }
                 setDeliveryLocationDraft({...location, point});
                 router.push(browseHref);
             }
@@ -781,7 +817,7 @@ function DeliveryFlow() {
 
     async function reviewPrice(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (checkoutBusy.current) return;
+        if (checkoutBusy.current || (modernDeliveryEnabled(features) && (pending || recovery || contactEditing || recheckingAccount || !identityChecked))) return;
         setCheckoutMessage(""); setAccepted(null);
         if (!features?.deliveryCheckout || !checked || !selectedWindowId ||
             (modernDeliveryEnabled(features) && (deliveryPriceRejection(quote?.priceStatus, quote?.road?.minimum) ||
@@ -802,9 +838,14 @@ function DeliveryFlow() {
         startCheckoutAction();
         try {
             const price = await previewDeliveryPrice(draft);
-            if (checkoutIdentityGeneration()!==browserGeneration || revision.current !== requestRevision ||
+            if (leftPage.current || checkoutIdentityGeneration()!==browserGeneration || revision.current !== requestRevision ||
                 checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
+            if (parseBusinessTimestamp(price.expiresAt).getTime() <= Date.now()) {
+                setCheckoutMessage("Delivery estimate changed. Checking the next available arrival.");
+                setArrivalClock(Date.now()); lastAutoQuoteKey.current = ""; setQuoteRefresh(value => value+1);
+                return;
+            }
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
             checkoutAttempt.current = null;
         } catch (error) {
@@ -1065,7 +1106,9 @@ function DeliveryFlow() {
                 setQuoteRefresh(value => value + 1);
             } else {
                 setAccepted(null);
-                setCheckoutMessage("Your price expired. Review the current price before paying.");
+                autoPriceKey.current = "";
+                setCheckoutMessage("Updating your delivery total…");
+                setPriceRetry(value => value + 1);
             }
         }, 0);
         return () => window.clearTimeout(timer);
@@ -1076,6 +1119,22 @@ function DeliveryFlow() {
         || (preference && !scheduleOnly && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branch?.id))));
     const showCheckout = hasWindows && !scheduleOnly && (!modernDelivery || selectedWindowId !== null &&
         !dateOutOfRange && !windowExpired && !pricingRejection);
+    const priceForm = useRef<HTMLFormElement>(null);
+    const priceKey = JSON.stringify([activeCartKey, selectedWindowId, arrivalDeadline, identityRevision, customerName,customerPhone,addressLine,priceRetry,quoteRefresh]);
+    const contactComplete = /^[6-9][0-9]{9}$/.test(customerPhone.replace(/\D/g,"")) && customerName.trim().length >= 2
+        && customerName.trim().length <= 150 && addressLine.trim().length >= 2 && addressLine.trim().length <= 300;
+    useEffect(() => {
+        if (!modernDelivery || locationOnly || scheduleOnly || !showCheckout || !identityChecked || recheckingAccount
+            || !contactComplete || contactEditing || (!identity?.authenticated && !guestAllowed) || checkoutPending
+            || pending || recovery || checkoutBusy.current || checkoutAttempt.current || accepted || autoPriceKey.current === priceKey) return;
+        const timer=window.setTimeout(() => {
+            if (checkoutBusy.current || checkoutAttempt.current || recheckOnForeground.current || leftPage.current) return;
+            autoPriceKey.current=priceKey;
+            priceForm.current?.requestSubmit();
+        },250);
+        return () => window.clearTimeout(timer);
+    }, [modernDelivery,locationOnly,scheduleOnly,showCheckout,identityChecked,recheckingAccount,contactComplete,contactEditing,
+        identity?.authenticated,guestAllowed,checkoutPending,pending,recovery,accepted,priceKey]);
     const autoQuoteKey = JSON.stringify([activeCartKey,serviceDate,devicePoint?.latitude,devicePoint?.longitude,
         locality,postalCode,pinRevision,identityRevision,preference?.time,quoteRefresh]);
     const legacyAutoQuote = useRef(false);
@@ -1161,7 +1220,7 @@ function DeliveryFlow() {
             setLocationState("received"); setDetailsOpen(true);
         }} />;
 
-    const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""} ${modernDelivery ? styles.modern : ""}`}>
+    const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""} ${modernDelivery ? styles.modern : ""} ${modernDelivery && !locationOnly && !scheduleOnly ? styles.simpleCheckout : ""}`}>
 
             <div className={styles.frame}>
                 <header className={chooseLocationFirst ? styles.pickerHeader : undefined}>
@@ -1206,7 +1265,7 @@ function DeliveryFlow() {
                             <strong>{displayedArrival ? accepted && !priceExpired ? "Confirmed estimate" : "Estimated arrival" : pending ? "Checking delivery…" : "Deliver to"}</strong>
                             {displayedArrival && <span>{formatArrivalWindow(displayedArrival)} IST</span>}
                             <span>{addressLine || locality}</span>
-                            <Link href="/delivery/check?location=1">Change address</Link>
+                            <Link href="/delivery/check?location=1&from=checkout">Change address</Link>
                         </div>}
                         <h2>Items in your cart</h2>
                         <ul className={styles.cartLines}>{cart.items.map(item=><li key={item.product.id}>
@@ -1228,7 +1287,7 @@ function DeliveryFlow() {
                                 <div><span>Estimated delivery fee</span><strong>₹{quote.priceEstimate.deliveryFee.toFixed(2)}</strong></div>
                                 <div><span>Estimated total before tax and payment fees</span><strong>₹{(quote.priceEstimate.subtotal+quote.priceEstimate.deliveryFee).toFixed(2)}</strong></div>
                             </>}
-                            <p className={styles.hint}>{displayedArrival && quote?.priceEstimate ? "Final taxes, fees and total are confirmed before payment." : "Delivery fee and final total will be calculated when you review your price."}</p>
+                            <p className={styles.hint}>{displayedArrival && quote?.priceEstimate ? "Final taxes, fees and total are confirmed before payment." : "Delivery fee and final total will be calculated automatically."}</p>
                         </div>}
                     </section>}
                     {modernDelivery && !locationOnly && !scheduleOnly && !cart.items.length && !recovery && <section className={styles.card}>
@@ -1244,11 +1303,11 @@ function DeliveryFlow() {
                         {savedAddresses.length > 0 && modernDelivery && <fieldset className={styles.savedAddressList}>
                             <legend>Use a saved address</legend>
                             {savedAddresses.map(address => <button key={address.id} type="button" aria-pressed={savedId === address.id}
-                                disabled={savingPin || checkoutPending || switching} onClick={() => chooseSavedAddress(address.id)}>
+                                disabled={savingPin || pending || checkoutPending || switching} onClick={() => chooseSavedAddress(address.id)}>
                                 <span><strong>{address.label}</strong><small>{address.addressLine} · {address.locality} · {address.postalCode}</small></span>
                                 <span aria-hidden="true" className={styles.addressIndicator}>{savedId === address.id ? "✓" : "›"}</span>
                             </button>)}
-                            <button type="button" className={styles.outline} disabled={savingPin || checkoutPending || switching} onClick={() => {
+                            <button type="button" className={styles.outline} disabled={savingPin || pending || checkoutPending || switching} onClick={() => {
                                 locationRestoreHandled.current = true; clearCustomerAddress(); setMapOpen(false); setDetailsOpen(true);
                             }}>Add new address</button>
                         </fieldset>}
@@ -1262,9 +1321,9 @@ function DeliveryFlow() {
                         {savedAddressError && <p role="status">{savedAddressError} <button type="button" className={styles.outline} onClick={() => setAddressRetry(value => value + 1)}>Retry saved addresses</button></p>}
                         {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
                             <div className={styles.actions}>
-                                <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || (mapOpen && pinNeedsConfirmation)}
-                                    onClick={() => setMapOpen(value => !value)}>{mapOpen ? "Close map" : "Choose on map"}</button>
-                                <button type="button" className={styles.outline} disabled={savingPin || checkoutPending || switching || locationState === "locating"} onClick={useLocation}>
+                                <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || pending || (mapOpen && pinNeedsConfirmation)}
+                                    onClick={() => setMapOpen(!mapOpen)}>{mapOpen ? "Close map" : "Choose on map"}</button>
+                                <button type="button" className={styles.outline} disabled={savingPin || pending || checkoutPending || switching || locationState === "locating"} onClick={useLocation}>
                                     {locationState === "locating" ? "Finding location..." : "Use my location"}
                                 </button>
                             </div>
@@ -1350,6 +1409,14 @@ function DeliveryFlow() {
                                 <button type="submit" value="skip-location-save" disabled={locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
                             </>}
                         </form>
+                        {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
+                            {locationAvailability.covered && !locationAvailability.availableNow && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
+                                if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
+                                setDeliveryLocationDraft({owner: observedPhone.current ?? undefined, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint});
+                                router.push("/delivery/check?schedule=1");
+                            }}>Schedule for later</button>}
+                            {!locationAvailability.availableNow && <Link href="/menu" className={styles.back} onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup</Link>}
+                        </div>}
                         {(message || deliveryRecovery) && <div className={deliveryRecovery ? styles.unavailable : styles.result}>
                             <p role="status">{dateOutOfRange && deliveryRecovery ? "Your scheduled delivery time is no longer available." : message}</p>
                             {pricingRejection && !deliveryRecovery && <div className={styles.recoveryLinks}>
@@ -1401,13 +1468,17 @@ function DeliveryFlow() {
                     </section>
                     {showCheckout && quote &&
                         <section className={`${styles.card} ${styles.checkout}`} aria-labelledby="delivery-checkout">
-                            <h2 id="delivery-checkout">{modernDelivery?"Contact & payment":"Choose a window, then review the price."}</h2>
-                            {quote.road && <p>{modernDelivery&&"Prepared by "}<strong>{quote.road.branchName}</strong>
+                            <h2 id="delivery-checkout">{modernDelivery?"Delivery & contact":"Choose a window, then review the price."}</h2>
+                            {!modernDelivery && quote.road && <p>{modernDelivery&&"Prepared by "}<strong>{quote.road.branchName}</strong>
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
-                            <p>{modernDelivery?"Your estimated arrival and final price are rechecked before payment.":"Rider windows remain provisional until your order is created. All times are IST."}</p>
-                            {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout"
+                            {!modernDelivery && <p>Rider windows remain provisional until your order is created. All times are IST.</p>}
+                            {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout" compactVerified={modernDelivery}
                                 onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
-                            <form onSubmit={reviewPrice}>
+                            {modernDelivery && identity?.authenticated && contactComplete && !contactEditing && <div className={styles.contactSummary}>
+                                <div><strong>{customerName}</strong><span>Phone verified · {customerPhone.slice(-4).padStart(10,"•")}</span></div>
+                                <button type="button" className={styles.outline} onClick={()=>setContactEditing(true)} disabled={checkoutPending || !!recovery}>Edit</button>
+                            </div>}
+                            <form ref={priceForm} onSubmit={reviewPrice}>
                                 {modernDelivery && selectedArrival ? null : <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>
                                     {quote.provisionalWindows.map(window => <label key={window.id} className={styles.window}>
@@ -1418,6 +1489,7 @@ function DeliveryFlow() {
                                         <span>{window.serviceDate} · {window.startsAt.slice(0, 5)}–{window.endsAt.slice(0, 5)} IST</span>
                                     </label>)}
                                 </fieldset>}
+                                <div className={styles.contactFields} hidden={modernDelivery && contactComplete && !contactEditing && !!identity?.authenticated}>
                                 <label htmlFor="delivery-address">Full delivery address</label>
                                 {modernDelivery && <p className={styles.hint}>Add house number, entrance or landmark so the rider can find your confirmed pin.</p>}
                                 <input id="delivery-address" autoComplete="street-address" value={addressLine} required minLength={2} maxLength={300}
@@ -1430,32 +1502,43 @@ function DeliveryFlow() {
                                 <input id="delivery-phone" type="tel" inputMode="tel" autoComplete="tel" value={customerPhone} readOnly={!guestAllowed}
                                        onChange={event => {setCustomerPhone(event.target.value); invalidatePrice();}}
                                        required placeholder="10-digit mobile number" />
-                                <button type="submit" disabled={cartEditPending || checkoutPending || (!guestAllowed && !identity?.authenticated)} className={styles.action}>
+                                {modernDelivery && contactEditing && <button type="button" className={styles.outline} disabled={!contactComplete || checkoutPending} onClick={()=>setContactEditing(false)}>Save details</button>}
+                                </div>
+                                <button type="submit" hidden={modernDelivery} disabled={cartEditPending || checkoutPending || (!guestAllowed && !identity?.authenticated)} className={styles.action}>
                                     {checkoutPending ? "Checking current price..." : "Review delivery price"} <span aria-hidden="true">&rarr;</span>
                                 </button>
                             </form>
+                            {modernDelivery && !accepted && <div className={styles.priceStatus} role="status">
+                                {checkoutPending ? "Calculating your total…" : contactComplete && (identity?.authenticated || guestAllowed) ? "Your total will be checked automatically." : "Confirm your contact details to see the final total."}
+                                {!checkoutPending && checkoutMessage && contactComplete && <button type="button" className={styles.outline} onClick={()=>setPriceRetry(value=>value+1)}>Try again</button>}
+                            </div>}
                             {checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                             {accepted && !priceExpired && <div className={styles.price} aria-live="polite">
-                                {modernDelivery?<h3 className={styles.priceHeading}>Price details <small>{accepted.quote.currency}</small></h3>:<p className={styles.step}>YOUR PRICE / {accepted.quote.currency}</p>}
-                                <ul>{accepted.quote.items.map((item, index) => <li key={index}>
+                                {modernDelivery?<h3 className={styles.priceHeading}>Bill details</h3>:<p className={styles.step}>YOUR PRICE / {accepted.quote.currency}</p>}
+                                {!modernDelivery && <ul>{accepted.quote.items.map((item, index) => <li key={index}>
                                     <span>{item.productName}</span><strong>₹{item.totalAmount}</strong>
-                                </li>)}</ul>
+                                </li>)}</ul>}
                                 <div className={styles.total}><span>Food before tax</span><strong>₹{accepted.quote.subtotal}</strong></div>
                                 <div className={styles.total}><span>Food tax</span><strong>₹{accepted.quote.taxAmount}</strong></div>
                                 <div className={styles.total}><span>Delivery fee</span><strong>₹{accepted.quote.deliveryFee}</strong></div>
                                 {Number(accepted.quote.paymentFee??0)>0&&<div className={styles.total}><span>Online payment fee ({accepted.quote.paymentFeeRate}%, tax included)</span><strong>₹{accepted.quote.paymentFee}</strong></div>}
                                 <div className={styles.total}><span>Total including tax and delivery</span><strong>₹{accepted.quote.totalAmount}</strong></div>
-                                <p>Price valid until {new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit"})
-                                    .format(new Date(accepted.quote.expiresAt))} IST. The final amount is checked again when you place the order.</p>
-                                <button type="button" className={styles.action} onClick={placeOrder} disabled={cartEditPending || checkoutPending || (!guestAllowed && !identity?.authenticated)}>
+                                {!modernDelivery && <p>Price valid until {new Intl.DateTimeFormat("en-IN", {timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit"})
+                                    .format(new Date(accepted.quote.expiresAt))} IST. The final amount is checked again when you place the order.</p>}
+                                {modernDelivery ? <div className={styles.paymentDock}>
+                                    <div><span>Total to pay</span><strong>₹{accepted.quote.totalAmount}</strong></div>
+                                    <button type="button" onClick={placeOrder} className={styles.action} disabled={contactEditing || cartEditPending || checkoutPending || !!recovery || (!guestAllowed && !identity?.authenticated)}>
+                                        {checkoutPending ? "Preparing payment…" : "Confirm address & pay"}
+                                    </button>
+                                </div> : <button type="button" className={styles.action} onClick={placeOrder} disabled={cartEditPending || checkoutPending || (!guestAllowed && !identity?.authenticated)}>
                                     {checkoutPending ? "Reserving delivery..." : "Confirm delivery and continue to payment"}
-                                </button>
+                                </button>}
                             </div>}
                         </section>}
                 </div>}
             </div>
         </div>;
-    return locationOnly ? flow : <AppShell showSocialPopup={false}>
+    return locationOnly ? flow : <AppShell showSocialPopup={false} hideFooter={modernDelivery}>
         <FulfillmentNavigation mode="delivery" available />
         {flow}
     </AppShell>;

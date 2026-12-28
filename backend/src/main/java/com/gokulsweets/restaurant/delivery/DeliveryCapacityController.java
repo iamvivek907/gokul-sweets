@@ -121,6 +121,31 @@ public class DeliveryCapacityController {
     private final java.util.concurrent.Semaphore menuPreviewPermits =
             new java.util.concurrent.Semaphore(2);
 
+    /** Checks a confirmed location before the customer browses or builds a cart. */
+    @PostMapping("/api/storefront/delivery/location-check")
+    public ResponseEntity<DeliveryCapacityService.LocationAvailability> locationCheck(
+            @Valid @RequestBody DeliveryCapacityService.LocationRequest request) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityController.class,
+                        "locationCheck(DeliveryCapacityService.LocationRequest)");
+        try {
+            if (!capacity.enabled()) return ResponseEntity.notFound().build();
+            if (!menuPreviewPermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "5").build();
+            try {
+                return ResponseEntity.ok(capacity.locationAvailability(request));
+            } finally {
+                menuPreviewPermits.release();
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityController.class,
+                    "locationCheck(DeliveryCapacityService.LocationRequest)");
+        }
+    }
+
     /** Checks minimum portions without holding inventory or rider capacity. */
     @PostMapping("/api/storefront/delivery/menu-preview")
     public ResponseEntity<DeliveryCapacityService.MenuPreview> menuPreview(

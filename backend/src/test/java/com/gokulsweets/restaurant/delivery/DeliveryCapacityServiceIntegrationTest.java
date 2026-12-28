@@ -113,6 +113,49 @@ class DeliveryCapacityServiceIntegrationTest {
                 .extracting(DeliveryCapacityService.Window::id)
                 .isEqualTo(window.id());
         assertThat(service.quote(quote).orderable()).isFalse();
+        assertThat(service.quote(quote).paymentDeadlines().get(window.id()))
+                .isBefore(TODAY.atTime(10, 0))
+                .isAfter(TODAY.atTime(9, 59));
+        var location = new DeliveryCapacityService.LocationRequest(branch, "226001", 26.85, 80.94);
+        assertThat(service.locationAvailability(location).covered()).isFalse();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(service.locationAvailability(location))
+                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        // A reviewed location is distinct from an open window; this fixed clock is before opening.
+        var openService =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                Instant.parse("2026-09-28T04:15:00Z"), ZoneId.of("Asia/Kolkata")),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        // 09:45 is still outside zone hours.
+        assertThat(openService.locationAvailability(location).availableNow()).isFalse();
+        var laterWindow =
+                service.configure(
+                        branch,
+                        zone.id(),
+                        new DeliveryCapacityService.WindowConfiguration(
+                                TODAY, LocalTime.of(11, 0), LocalTime.of(12, 0), 2, false));
+        var duringService =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                Instant.parse("2026-09-28T05:00:00Z"), ZoneId.of("Asia/Kolkata")),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        jdbc.update("DELETE FROM delivery_capacity_windows WHERE id=?", laterWindow.id());
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+
         assertThat(service.menuPreview(quote, null).availableProductIds()).containsExactly(product);
         assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
                 .containsExactly(product);

@@ -23,6 +23,7 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
     else if(path==='/api/menu/portion-groups')json={groups:[]};
     else if(path==='/api/storefront/customer-identity')json={enabled:true,guestCheckoutEnabled:false};
     else if(path==='/api/customer/identity/me')json={authenticated:true,name:'Test Customer',phone:'9876543210',addresses:[{id:1,label:'Home',addressLine:'House 10 Main Road',locality:'Main Road',postalCode:'274406',latitude:26.85,longitude:80.94}]};
+    else if(path==='/api/storefront/delivery/location-check')json={covered:true,availableNow:true};
     else if(path==='/api/storefront/delivery/menu-preview'){await previewGate;json={availableProductIds:products.map(p=>p.id)};}
     else if(path.endsWith('/availability')||path.endsWith('/pickup-discovery'))json={today:date,maximumDate:date,dates:[{date,available:true,items:products.map(p=>({productId:p.id,available:true})),slots:[]}]};
     await route.fulfill({json,headers}).catch(()=>{});

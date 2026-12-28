@@ -47,7 +47,8 @@ async function loadWidget(): Promise<Msg91Window> {
     return widgetLoad;
 }
 
-export default function CustomerIdentityPanel({mode = "profile", onSessionChange, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+    compactVerified?: boolean;
     verificationRef?: Ref<PhoneVerificationAction>;
     onVerificationBusyChange?: (busy: boolean) => void;
     sessionRevision?: number;
@@ -262,6 +263,8 @@ export default function CustomerIdentityPanel({mode = "profile", onSessionChange
         {!session.authenticated && <p role="status"><T text={busy ? "Verifying your phone…" : "Use the button below to verify your phone and continue."}/></p>}
         {error && <p role="alert">{translate(error)}{branchHelp}</p>}
     </section>;
+
+    if (mode === "checkout" && compactVerified && session.authenticated) return <Link href="/profile" className="inline-flex min-h-11 items-center text-sm font-semibold text-[#7a1625] underline"><T text="Account" /></Link>;
 
     if (mode === "checkout") return <>
         {session.authenticated ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f4faf4] p-4" aria-label="Verified pickup contact">
