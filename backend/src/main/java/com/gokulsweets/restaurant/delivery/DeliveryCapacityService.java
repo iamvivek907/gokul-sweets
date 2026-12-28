@@ -1122,6 +1122,9 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
         }
     }
 
+    /** Public advisory pricing, calculated with the same policy as checkout. */
+    public record PriceEstimate(java.math.BigDecimal subtotal, java.math.BigDecimal deliveryFee) {}
+
     /**
      * Immutable quote data contract.
      *
@@ -1137,7 +1140,39 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
             List<Long> unavailableProductIds,
             String coverageStatus,
             ZoneLookupService.Pickup pickup,
-            ZoneLookupService.Offer road) {
+            ZoneLookupService.Offer road,
+            PriceEstimate priceEstimate) {
+        public Quote(
+                List<Window> provisionalWindows,
+                boolean orderable,
+                String notice,
+                List<Long> unavailableProductIds,
+                String coverageStatus,
+                ZoneLookupService.Pickup pickup,
+                ZoneLookupService.Offer road) {
+            this(
+                    provisionalWindows,
+                    orderable,
+                    notice,
+                    unavailableProductIds,
+                    coverageStatus,
+                    pickup,
+                    road,
+                    null);
+        }
+
+        public Quote withPriceEstimate(PriceEstimate estimate) {
+            return new Quote(
+                    provisionalWindows,
+                    orderable,
+                    notice,
+                    unavailableProductIds,
+                    coverageStatus,
+                    pickup,
+                    road,
+                    estimate);
+        }
+
         public Quote(
                 List<Window> provisionalWindows,
                 boolean orderable,

@@ -222,11 +222,12 @@ try {
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
                 : {provisionalWindows: [window],
-                    orderable: false, notice: "Provisional delivery window"};
+                    orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:0,fee:10},priceEstimate:{subtotal:300,deliveryFee:30}} : {})};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             json = {windowId: 5, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: "18:00", endsAt: "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
+                ...(modernDelivery ? {earliestArrivalAt:request.postDataJSON().quote.serviceDate+"T18:25:00"} : {}),
                 expiresAt: new Date(Date.now() + 600000).toISOString(), token: "test-quote",
                 attempt: {idempotencyKey: randomUUID(), releaseKey: randomUUID(), proof: "server-issued-test-proof"}};
         } else if (path === "/api/storefront/delivery/orders/retire") {
@@ -1037,6 +1038,8 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     await page.setViewportSize({width:390,height:844});
     await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
+    const suggested = await page.getByLabel("Preferred arrival time (IST)").inputValue();
+    assert.equal(suggested,"12:00","a future date gets one stable, editable suggestion");
     await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
     await page.getByRole("button",{name:"Show menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
@@ -1052,11 +1055,24 @@ try {
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
     await page.getByRole("heading",{name:"Bill details"}).waitFor();
+    await page.getByText("₹30.00",{exact:true}).waitFor();
+    await page.getByText("₹330.00",{exact:true}).waitFor();
+    assert.equal(await page.getByText("₹10.00",{exact:true}).count(),0,"routing fee is not the customer fee");
+    await page.getByRole("button",{name:"Review delivery price"}).click();
+    await page.getByText("Confirmed estimate",{exact:true}).waitFor();
+    await page.getByText(/6:25.*7:00/).waitFor();
+    assert.equal(await page.getByText(/6:20.*7:00/).count(),0,"only the revalidated estimate is displayed");
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByRole("link",{name:"Change time"}).click();
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:40");
+    const finishSupersededSchedule = delayNextAreaQuote(false);
+    const pendingSchedule = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await pendingSchedule;
     await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    finishSupersededSchedule();
     await page.waitForURL("**/menu");
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText("As soon as possible",{exact:true}).waitFor();

@@ -60,6 +60,22 @@ public class DeliveryOrderPreparationService {
         }
     }
 
+    /** Advisory public pricing: reuse the already verified capacity quote; never reserve stock. */
+    @Transactional(readOnly = true)
+    public DeliveryCapacityService.Quote withPriceEstimate(
+            DeliveryCapacityService.QuoteRequest request, DeliveryCapacityService.Quote quote) {
+        if (quote.provisionalWindows().isEmpty()) return quote;
+        try {
+            var prepared = prepare(request, quote.provisionalWindows().getFirst().id(), quote);
+            return quote.withPriceEstimate(
+                    new DeliveryCapacityService.PriceEstimate(
+                            prepared.price().subtotal(), prepared.economics().fee()));
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            // Capacity is still advisory. Do not publish a fabricated fee when pricing fails.
+            return quote;
+        }
+    }
+
     /** Prices a route-checked candidate with the same guardrails used for payment preparation. */
     @Transactional(readOnly = true)
     Prepared prepare(

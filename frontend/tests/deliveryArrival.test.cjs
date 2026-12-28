@@ -37,3 +37,15 @@ test('today scheduling never defaults to a past noon; next-day default remains e
  assert.equal(suggestedDeliveryTime("2026-12-28",new Date("2026-12-28T18:15:00Z")),"");
  assert.equal(suggestedDeliveryTime("2026-12-29",new Date("2026-12-28T18:15:00Z")),"12:00");
 });
+
+test('price revalidation replaces the only visible arrival and expiration hides it',()=>{
+ const {displayedDeliveryArrival,deliveryRecoveryRequired}=exportsObject;
+ const original={...windows[0],earliestArrivalAt:'2026-12-23T12:15:00'};
+ const confirmed='2026-12-23T12:25:00';
+ assert.equal(displayedDeliveryArrival(original,confirmed,true).earliestArrivalAt,confirmed);
+ assert.equal(original.earliestArrivalAt,'2026-12-23T12:15:00');
+ assert.equal(displayedDeliveryArrival(original,confirmed,false),undefined);
+ assert.equal(deliveryRecoveryRequired(true,false,false),true,'expired preference needs recovery without a quote');
+ assert.equal(deliveryRecoveryRequired(false,true,false),true,'unmatched preference needs recovery even with windows');
+ assert.equal(deliveryRecoveryRequired(false,true,true),false);
+});

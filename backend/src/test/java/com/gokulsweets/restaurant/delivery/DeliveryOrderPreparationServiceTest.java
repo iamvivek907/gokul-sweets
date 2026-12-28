@@ -8,6 +8,7 @@ import com.gokulsweets.restaurant.branch.Branch;
 import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.branchproduct.BranchProduct;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.order.dto.CreateOrderItemRequest;
 import com.gokulsweets.restaurant.order.service.OrderCalculationService;
 import com.gokulsweets.restaurant.order.service.OrderValidationService;
@@ -17,6 +18,7 @@ import com.gokulsweets.restaurant.product.ProductSaleMode;
 import com.gokulsweets.restaurant.tax.TaxCategory;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -37,6 +39,9 @@ class DeliveryOrderPreparationServiceTest {
         var taxSetting = mock(com.gokulsweets.restaurant.tax.TaxCollectionSettings.class);
         when(taxSetting.enabled()).thenReturn(true, false);
         calculation.setTaxSettings(taxSetting);
+        var economics =
+                new DeliveryEconomicsService(
+                        flags, java.time.Clock.system(java.time.ZoneId.of("Asia/Kolkata")));
         var service =
                 new DeliveryOrderPreparationService(
                         flags,
@@ -44,9 +49,7 @@ class DeliveryOrderPreparationServiceTest {
                         branches,
                         validation,
                         calculation,
-                        new DeliveryEconomicsService(
-                                flags,
-                                java.time.Clock.system(java.time.ZoneId.of("Asia/Kolkata"))));
+                        economics);
         var branch = new Branch();
         branch.setId(7L);
         branch.setOnlinePaymentFeeEnabled(true);
@@ -88,7 +91,49 @@ class DeliveryOrderPreparationServiceTest {
         assertThat(prepared.validated().pickupSlot()).isNull();
         assertThatThrownBy(() -> service.prepare(request, 26L)).hasMessageContaining("unavailable");
         verify(validation, times(1)).validatePickupCart(7L, cart);
+        var quote = capacity.quote(request);
+        var estimate = service.withPriceEstimate(request, quote);
+        assertThat(estimate.priceEstimate().subtotal()).isEqualByComparingTo("400.00");
+        assertThat(estimate.priceEstimate().deliveryFee())
+                .isEqualByComparingTo(prepared.economics().fee());
+        verify(capacity, times(3)).quote(request);
+        flags.setDeliveryEconomics(true);
+        ReflectionTestUtils.setField(economics, "version", "test");
+        ReflectionTestUtils.setField(economics, "costValidUntil", "2099-12-31");
+        for (String field :
+                List.of(
+                        "foodRate",
+                        "packaging",
+                        "labour",
+                        "waste",
+                        "paymentRate",
+                        "journey",
+                        "remedy",
+                        "minimumContribution"))
+            ReflectionTestUtils.setField(economics, field, BigDecimal.ZERO);
+        ReflectionTestUtils.setField(economics, "feeFloor", new BigDecimal("30"));
+        ReflectionTestUtils.setField(economics, "feeCap", new BigDecimal("40"));
+        var road =
+                new ZoneLookupService.Offer(
+                        7L,
+                        "Branch",
+                        java.util.UUID.randomUUID(),
+                        1,
+                        BigDecimal.TEN,
+                        BigDecimal.ZERO,
+                        20,
+                        600,
+                        10,
+                        false);
+        var routed =
+                new DeliveryCapacityService.Quote(
+                        List.of(window), false, "Provisional", List.of(), null, null, road);
+        assertThat(service.withPriceEstimate(request, routed).priceEstimate().deliveryFee())
+                .isEqualByComparingTo("30.00");
+        ReflectionTestUtils.setField(economics, "feeCap", new BigDecimal("25"));
+        assertThat(service.withPriceEstimate(request, routed).priceEstimate()).isNull();
         flags.setDeliveryRiderHolds(false);
+        assertThat(service.withPriceEstimate(request, quote).priceEstimate()).isNull();
         assertThatThrownBy(() -> service.prepare(request, 25L)).hasMessageContaining("disabled");
     }
 }

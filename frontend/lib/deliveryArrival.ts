@@ -46,3 +46,13 @@ export function suggestedDeliveryTime(date: string, now = new Date()): string {
     const minutes = Math.max(12*60, (Math.floor((Number(get("hour"))*60+Number(get("minute")))/30)+1)*30);
     return minutes >= 1440 ? "" : String(Math.floor(minutes/60)).padStart(2,"0")+":"+String(minutes%60).padStart(2,"0");
 }
+
+/** A revalidated estimate replaces the provisional one; an expired promise is never displayed. */
+export function displayedDeliveryArrival<T extends ArrivalWindow>(window: T | undefined, confirmed: string | null | undefined, usable: boolean): T | undefined {
+    if (!usable || !window) return undefined;
+    return confirmed ? {...window, earliestArrivalAt: confirmed} : window;
+}
+
+export function deliveryRecoveryRequired(expired: boolean, hasQuote: boolean, hasSelectedWindow: boolean) {
+    return expired || (hasQuote && !hasSelectedWindow);
+}

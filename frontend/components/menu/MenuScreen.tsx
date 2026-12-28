@@ -1047,7 +1047,8 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     }
 
     async function commitDeliveryChange(product: MenuProduct, weightGrams?: number, increment = false) {
-        if (!branch || !deliveryPreview.allows(product.id)) return;
+        if (!branch) return;
+        if (!deliveryPreview.allows(product.id)) {showCartMessage("Delivery availability has changed. Please check again.");deliveryPreview.retry();return;}
         if (deliveryChange.current) {showCartMessage("Checking your previous cart change. Please wait.");return;}
         const snapshot = getCartSnapshot();
         const live = parseCart(snapshot);
@@ -1094,6 +1095,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     const guardedIncrease = async (id:number) => {
         try {
             const product = catalogForResults.find(item => item.id === id);
+            if (deliveryMode && !deliveryPreview.allows(id)) {showCartMessage("Delivery availability has changed. Please check again.");deliveryPreview.retry();return;}
             if(!branch||!product?.available||(!deliveryMode && performance.now() >= (menuServiceDeadline(product) ?? Infinity))
                 ||validateMenuBranch(branch.id)===null||!pickupAllows(id))return;
             if(!fitsKnownPickupStock(id)){showCartMessage("No more available for this pickup.");return;}
@@ -1134,6 +1136,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
         product: MenuProduct
     ) {
 
+        if (deliveryMode && !deliveryPreview.allows(product.id)) {showCartMessage("Delivery availability has changed. Please check again.");deliveryPreview.retry();return;}
         if (!product.available || !pickupAllows(product.id)) return;
         if (product.saleMode === "WEIGHT") {
             weightPickup.current=getPickupSlotSnapshot();

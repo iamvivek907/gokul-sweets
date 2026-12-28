@@ -20,6 +20,7 @@ public class DeliveryCapacityController {
 
     private final DeliveryCapacityService capacity;
     private final StaffAuthorizationService authorization;
+    private final DeliveryOrderPreparationService preparation;
 
     @org.springframework.beans.factory.annotation.Autowired
     private RoadDeliveryRecommendation recommendation;
@@ -86,11 +87,13 @@ public class DeliveryCapacityController {
      * Handles {@code POST /api/storefront/delivery/quote} for delivery capacity.
      *
      * @param request the request supplied to this method
+     * @param includePrice whether to include advisory checkout economics
      * @return the {@code ResponseEntity<DeliveryCapacityService.Quote>} result
      */
     @PostMapping("/api/storefront/delivery/quote")
     public ResponseEntity<DeliveryCapacityService.Quote> quote(
-            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request) {
+            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request,
+            @RequestParam(name = "includePrice", defaultValue = "false") boolean includePrice) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
@@ -100,7 +103,9 @@ public class DeliveryCapacityController {
             if (!quotePermits.tryAcquire())
                 return ResponseEntity.status(429).header("Retry-After", "3").build();
             try {
-                return ResponseEntity.ok(capacity.quote(request));
+                var quote = capacity.quote(request);
+                return ResponseEntity.ok(
+                        includePrice ? preparation.withPriceEstimate(request, quote) : quote);
             } finally {
                 quotePermits.release();
             }

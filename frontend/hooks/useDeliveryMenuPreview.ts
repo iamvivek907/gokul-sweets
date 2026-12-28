@@ -3,7 +3,7 @@
 import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {arrivalPreferenceIsFuture, chooseDeliveryWindow, type ArrivalWindow} from "@/lib/deliveryArrival";
-import {datedMenuAvailable, menuServiceDeadline} from "@/lib/datedMenuAvailability";
+import {datedMenuAvailable, menuServiceDeadline, deliveryVisibleProductIds} from "@/lib/datedMenuAvailability";
 import {businessDateOffset} from "@/lib/businessTime";
 import {apiClient, ApiError} from "@/services/apiClient";
 import type {MenuProduct} from "@/types/menu";
@@ -15,6 +15,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
     const location = useSyncExternalStore(subscribeDeliveryLocationDraft, getDeliveryLocationDraft, () => undefined);
     const [revision, setRevision] = useState(0);
     const [clock, setClock] = useState(0);
+    const [monotonicClock, setMonotonicClock] = useState(0);
     const preference = location?.arrivalPreference;
     const date = preference?.date ?? businessDateOffset(0);
     const expired = !!preference && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branchId);
@@ -32,6 +33,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
             if (document.visibilityState === "hidden" || Date.now() - lastRefresh.current < 30_000) return;
             lastRefresh.current = Date.now();
             setClock(lastRefresh.current);
+            setMonotonicClock(performance.now());
             setRevision(value => value + 1);
         };
         const timer = window.setInterval(refresh, 60_000);
@@ -66,10 +68,10 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                 }
                 if (!controller.signal.aborted) {
                     const checkedAt = Date.now();
-                    setClock(checkedAt);setResult({...scope, ids, checkedAt});setFailure(undefined);
+                    setClock(checkedAt);setMonotonicClock(performance.now());setResult({...scope, ids, checkedAt});setFailure(undefined);
                 }
             } catch {
-                if (!controller.signal.aborted) {setClock(Date.now());setFailure(scope);}
+                if (!controller.signal.aborted) {setClock(Date.now());setMonotonicClock(performance.now());setFailure(scope);}
             }
         };
         const timer=window.setTimeout(()=>void check(),150);
@@ -80,10 +82,29 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
     // Keep the last same-scope, short-lived result while refreshing. Never keep it across an
     // address, date, branch or product-membership change.
     const current = result && matches(result) && clock - result.checkedAt < 120_000 ? result : undefined;
+    // Invalidate visible products at the same deadline as the cart guard.
+    const visibleIds = useMemo(() => {
+        if (!current) return null;
+        return deliveryVisibleProductIds(current.ids, products, !!preference, monotonicClock);
+    }, [current, preference, products, monotonicClock]);
+    const waitingForServiceRefresh = !!current?.ids.size && !visibleIds?.size && !preference;
+    useEffect(() => {
+        if (!current) return;
+        const expires = current.checkedAt + 120_000 - Date.now();
+        const cutoff = preference
+            ? Date.parse(preference.date + "T" + preference.time + ":00+05:30") - Date.now()
+            : Math.min(...products.filter(product => visibleIds?.has(product.id))
+                .map(product => (menuServiceDeadline(product) ?? Infinity) - performance.now()));
+        const timer = window.setTimeout(() => {
+            setClock(Date.now());
+            setMonotonicClock(performance.now());
+        }, Math.max(0, Math.min(expires, cutoff)) + 1);
+        return () => window.clearTimeout(timer);
+    }, [current, products, preference, visibleIds]);
     const error = matches(failure);
-    return {ids: current?.ids ?? null,
+    return {ids: waitingForServiceRefresh ? null : visibleIds,
         allows: (productId: number) => {
-            if (!current?.ids.has(productId) || Date.now() - current.checkedAt >= 120_000 || getDeliveryLocationDraft() !== location) return false;
+            if (!current || !visibleIds?.has(productId) || Date.now() - current.checkedAt >= 120_000 || getDeliveryLocationDraft() !== location) return false;
             if (preference) return arrivalPreferenceIsFuture(preference);
             const product = products.find(item => item.id === productId);
             return !!product?.available && performance.now() < (menuServiceDeadline(product) ?? Infinity)
@@ -102,7 +123,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                 && (preference ? arrivalPreferenceIsFuture(preference) : date === businessDateOffset(0))
                 && !!chooseDeliveryWindow(response.provisionalWindows, preference);
         },
-        pending: enabled && !!location && !expired && !current && !error,
+        pending: enabled && !!location && !expired && (!current || waitingForServiceRefresh) && !error,
         error, expired, hasLocation: !!location,
         retry: () => {setFailure(undefined);setRevision(value => value + 1);}};
 }

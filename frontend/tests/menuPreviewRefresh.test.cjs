@@ -78,3 +78,16 @@ test('cutoffs crossed during a refresh share one follow-up only when the result 
   assert.equal(timers.size,0);
  }
 });
+
+test('delivery preview removes only expired dishes and preserves explicitly checked later delivery',()=>{
+ const {deliveryVisibleProductIds}=moduleFor('lib/datedMenuAvailability.ts');
+ const dish=(id,cutoff)=>({id,available:true,serviceAvailability:{
+  evaluatedAt:'2026-10-22T10:00:00Z',nextChangeAt:cutoff,requestStartedMonotonic:100
+ }});
+ const items=[dish(1,'2026-10-22T10:00:02Z'),dish(2,'2026-10-22T10:00:05Z')];
+ const ids=new Set([1,2]);
+ assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,false,2099)),[1,2]);
+ assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,false,2100)),[2]);
+ assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,false,5100)),[]);
+ assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,true,5100)),[1,2]);
+});
