@@ -44,12 +44,7 @@ class DeliveryOrderPreparationServiceTest {
                         flags, java.time.Clock.system(java.time.ZoneId.of("Asia/Kolkata")));
         var service =
                 new DeliveryOrderPreparationService(
-                        flags,
-                        capacity,
-                        branches,
-                        validation,
-                        calculation,
-                        economics);
+                        flags, capacity, branches, validation, calculation, economics);
         var branch = new Branch();
         branch.setId(7L);
         branch.setOnlinePaymentFeeEnabled(true);
