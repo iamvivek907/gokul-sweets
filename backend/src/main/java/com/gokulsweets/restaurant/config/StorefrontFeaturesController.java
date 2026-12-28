@@ -97,6 +97,7 @@ public class StorefrontFeaturesController {
                     properties.isBilingualStorefront(),
                     properties.isAdminPreparationBoard(),
                     properties.getFutureOrderingDays(),
+                    properties.isPlannedDeliveryProduction(),
                     LocalDate.now(inventoryClock),
                     properties.isCustomerSupport() && properties.isCustomerOtpIdentity());
         } finally {
@@ -186,6 +187,7 @@ public class StorefrontFeaturesController {
             boolean bilingualStorefront,
             boolean adminPreparationBoard,
             int futureOrderingDays,
+            boolean plannedDeliveryProduction,
             LocalDate today,
             boolean customerSupport) {}
 }

@@ -42,6 +42,7 @@ export interface StorefrontFeatures {
     bilingualStorefront: boolean;
     adminPreparationBoard: boolean;
     futureOrderingDays: number;
+    plannedDeliveryProduction?: boolean;
     today: string;
 }
 

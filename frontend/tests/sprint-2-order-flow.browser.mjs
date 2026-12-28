@@ -25,6 +25,7 @@ try {
     const context = await browser.newContext({viewport: {width: 390, height: 900}, serviceWorkers: "block"});
     // The marker/confirmation tests need a loaded map, not network access to a live tile provider.
     let failTiles = false;
+    let plannedDeliveryProduction = true;
     let testedTileFailure = false;
     await context.route("https://tile.openstreetmap.org/**", route => failTiles ? route.abort("failed") : route.fulfill({
         contentType: "image/svg+xml",
@@ -128,7 +129,7 @@ try {
         if (request.method() === "OPTIONS") return route.fulfill({status: 204, headers});
         let json = [];
         if (path === "/api/storefront/features") json = {
-            today, futureOrderingDays: 30, futuristicStorefrontV2: modernDelivery, deliveryLocalityCheck: true, deliveryCheckout: true,
+            today, futureOrderingDays: 30, plannedDeliveryProduction, futuristicStorefrontV2: modernDelivery, deliveryLocalityCheck: true, deliveryCheckout: true,
             deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
         };
         else if (path === "/api/branches") json = [branch, alternate];
@@ -240,7 +241,7 @@ try {
                     orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:rejectDeliveryPrice?500:0,fee:10},paymentDeadlines:{[window.id]:requestedDate+(nextAsapWindow?"T19:50:00":"T18:50:00")},priceEstimate:rejectDeliveryPrice?null:{subtotal:300,deliveryFee:30},priceStatus:rejectDeliveryPrice?"MINIMUM_NOT_MET":"AVAILABLE"} : {})};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             acceptedPriceRequests++;
-            json = {windowId: 5, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: "18:00", endsAt: "19:00",
+            json = {windowId: request.postDataJSON().windowId, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: modernDelivery && nextAsapWindow ? "19:00" : "18:00", endsAt: modernDelivery ? nextAsapWindow ? "20:00" : "18:40" : "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 ...(modernDelivery ? {earliestArrivalAt:request.postDataJSON().quote.serviceDate+(nextAsapWindow?"T19:25:00":"T18:25:00")} : {}),
@@ -328,6 +329,15 @@ try {
             await page.getByLabel("Delivery location map").click({position:{x:100,y:100}});
             assert.equal(await page.getByText(/GPS accuracy: approximately 180 m/).isVisible(),true);
             failTiles=false;
+            const mapBounds = await page.getByLabel("Delivery location map").boundingBox();
+            await page.mouse.move(mapBounds.x+mapBounds.width/2,mapBounds.y+mapBounds.height/2);
+            await page.mouse.down();
+            await page.mouse.move(mapBounds.x+mapBounds.width/2+180,mapBounds.y+mapBounds.height/2,{steps:12});
+            await page.mouse.up();
+            await page.waitForTimeout(700);
+            assert.equal(await centre.isEnabled(),false,"partial recovery must not unlock retained failed map tiles");
+            await page.getByRole("button",{name:"Retry map",exact:true}).click();
+            await page.waitForFunction(() => [...document.querySelectorAll("button")].some(b=>b.textContent==="Use map centre"&&!b.disabled));
             // A GPS-derived pin can still be explicitly confirmed when imagery fails.
             testedTileFailure=true;
         }
@@ -1105,7 +1115,7 @@ try {
     await page.getByText("Confirmed estimate",{exact:true}).waitFor();
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-checkout-390.png",fullPage:true});
-    await page.getByText(/6:25.*7:00/).waitFor();
+    await page.getByText(/6:25.*6:40/).waitFor();
     assert.equal(await page.getByText(/6:20.*7:00/).count(),0,"only the revalidated estimate is displayed");
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
     const actualTime = Date.now();
@@ -1166,6 +1176,22 @@ try {
     await page.getByRole("button", {name:"Use this location"}).click();
     await page.waitForURL("**/menu");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
+    // Returning pickup customer with an empty cart must also find the covering branch.
+    await page.evaluate((branch)=>{
+        localStorage.setItem("gokul-selected-branch",JSON.stringify(branch));
+        localStorage.removeItem("gokul-cart");
+    },branch);
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
+    await page.getByRole("button",{name:"Use this location"}).click();
+    await page.waitForURL("**/menu");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
+    plannedDeliveryProduction=false;
+    await page.evaluate(()=>sessionStorage.clear());
+    await page.goto(`${base}/delivery/check?schedule=1`);
+    await page.getByRole("button",{name:"Today",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Tomorrow",exact:true}).count(),0);
+    assert.equal(await page.getByLabel("Delivery date (IST)").getAttribute("max"),today);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

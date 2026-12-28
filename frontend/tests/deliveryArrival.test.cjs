@@ -41,8 +41,11 @@ test('today scheduling never defaults to a past noon; next-day default remains e
 test('price revalidation replaces the only visible arrival and expiration hides it',()=>{
  const {displayedDeliveryArrival,deliveryRecoveryRequired}=exportsObject;
  const original={...windows[0],earliestArrivalAt:'2026-12-23T12:15:00'};
- const confirmed='2026-12-23T12:25:00';
- assert.equal(displayedDeliveryArrival(original,confirmed,true).earliestArrivalAt,confirmed);
+ const confirmed={windowId:original.id,serviceDate:original.serviceDate,startsAt:original.startsAt,endsAt:'12:40:00',earliestArrivalAt:'2026-12-23T12:25:00',expiresAt:'2026-12-23T12:20:00'};
+ assert.equal(displayedDeliveryArrival(original,confirmed,true).earliestArrivalAt,confirmed.earliestArrivalAt);
+ assert.equal(displayedDeliveryArrival(original,confirmed,true).endsAt,'12:40:00');
+ assert.equal(displayedDeliveryArrival(original,confirmed,true).paymentDeadline,confirmed.expiresAt);
+ assert.equal(displayedDeliveryArrival(original,{...confirmed,windowId:999},true),undefined);
  assert.equal(original.earliestArrivalAt,'2026-12-23T12:15:00');
  assert.equal(displayedDeliveryArrival(original,confirmed,false),undefined);
  assert.equal(deliveryRecoveryRequired(true,false,false),true,'expired preference needs recovery without a quote');

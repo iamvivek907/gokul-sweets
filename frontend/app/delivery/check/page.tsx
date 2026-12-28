@@ -681,8 +681,11 @@ function DeliveryFlow() {
                     try {
                         // A first-time delivery customer should not have to choose a shop branch.
                         // Never silently move a cart that is already tied to a branch.
-                        const candidates = branch ? [branch] : cart.branchId ? [await getBranch(cart.branchId,signal)]
-                            : (await getActiveBranches(signal)).filter(candidate=>candidate.active).sort((a,b)=>a.id-b.id);
+                        const hasCart = cart.items.length > 0 || !!cart.meals?.length;
+                        const candidates = hasCart
+                            ? cart.branchId ? [await getBranch(cart.branchId,signal)] : branch ? [branch] : []
+                            : (await getActiveBranches(signal)).filter(candidate=>candidate.active)
+                                .sort((a,b)=>Number(b.id===branch?.id)-Number(a.id===branch?.id)||a.id-b.id);
                         let result:{covered:boolean;availableNow:boolean;branch?:Branch}={covered:false,availableNow:false};
                         let failed=false;
                         for(const candidate of candidates) {
@@ -701,7 +704,7 @@ function DeliveryFlow() {
                         setLocationAvailability(result);
                         if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
                         if (!result.availableNow) {setMessage("Delivery is not available right now. You can schedule for later or choose pickup."); return;}
-                        if (!branch && result.branch) saveBranch(result.branch);
+                        if (result.branch && result.branch.id !== branch?.id) saveBranch(result.branch);
                     } catch {
                         if (current()) setMessage("We couldn't check delivery at this location. Please try again.");
                         return;
@@ -749,7 +752,7 @@ function DeliveryFlow() {
             const preference = {date, time: arrivalTime, branchId: branchId ?? 0};
             if (!branchId || !point || !identityChecked || recheckingAccount || recheckOnForeground.current
                 || !/^\d{6}$/.test(postalCode) || addressLine.trim().length < 2 || addressLine.trim().length > 300
-                || (!asap && (date < features.today || date > businessDateOffset(Math.min(features.futureOrderingDays,30))
+                || (!asap && (date < features.today || date > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays,30)))
                 || !arrivalPreferenceIsFuture(preference)))) {
                 setMessage("Choose a future delivery time and confirm your address.");
                 return;
@@ -793,7 +796,7 @@ function DeliveryFlow() {
         const failure = "We could not check your area right now. Pickup is still available; try again later.";
         if (features.deliveryCapacity && cart.branchId && cart.items.length && (serviceDate || features.today)) {
             if (serviceDate && (serviceDate < features.today
-                || serviceDate > businessDateOffset(Math.min(features.futureOrderingDays, 30)))) {
+                || serviceDate > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30))))) {
                 setMessage("Your selected delivery date is no longer available. Choose a new date.");
                 return;
             }
@@ -861,6 +864,10 @@ function DeliveryFlow() {
             if (parseBusinessTimestamp(price.expiresAt).getTime() <= Date.now()) {
                 setCheckoutMessage("Delivery estimate changed. Checking the next available arrival.");
                 setArrivalClock(Date.now()); lastAutoQuoteKey.current = ""; setQuoteRefresh(value => value+1);
+                return;
+            }
+            if (price.windowId !== draft.windowId || price.serviceDate !== draft.quote.serviceDate) {
+                setCheckoutMessage("Delivery timing changed. Check your estimate again.");
                 return;
             }
             setAccepted({quote: price, draft, fingerprint: checked.fingerprint});
@@ -953,7 +960,7 @@ function DeliveryFlow() {
         if (!features?.deliveryCheckout || !accepted || checkoutBusy.current) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
         if (modernDeliveryEnabled(features) && !checkoutAttempt.current &&
-            !quote?.provisionalWindows.some(window => window.id === selectedWindowId && deliveryWindowIsFuture(window))) {
+            !quote?.provisionalWindows.some(window => { const promised = displayedDeliveryArrival(window, accepted.quote, window.id === selectedWindowId); return !!promised && deliveryWindowIsFuture(promised); })) {
             setCheckoutMessage("Your delivery estimate expired. Check the updated arrival before paying.");
             setArrivalClock(Date.now()); return;
         }
@@ -1084,7 +1091,8 @@ function DeliveryFlow() {
     const hasWindows = !!(!pinNeedsConfirmation && !chooseLocationFirst && !recheckingAccount && features?.deliveryCheckout && checked && quote && quote.provisionalWindows.length > 0);
     const preference = getDeliveryLocationDraft()?.arrivalPreference;
     const selectedArrival = quote?.provisionalWindows.find(window => window.id === selectedWindowId);
-    const arrivalDeadline = selectedArrival ? deliveryWindowDeadline(selectedArrival) : Infinity;
+    const authoritativeArrival = displayedDeliveryArrival(selectedArrival, accepted?.quote, true);
+    const arrivalDeadline = authoritativeArrival ? deliveryWindowDeadline(accepted ? {...authoritativeArrival, paymentDeadline: undefined} : authoritativeArrival) : Infinity;
     const scheduledDeadline = preference ? Date.parse(preference.date + "T" + preference.time + ":00+05:30") : Infinity;
     const acceptedDeadline = accepted ? parseBusinessTimestamp(accepted.quote.expiresAt).getTime() : Infinity;
     const windowExpired = !!selectedArrival && arrivalDeadline <= arrivalClock;
@@ -1132,7 +1140,7 @@ function DeliveryFlow() {
     }, [modernDelivery, scheduleOnly, locationOnly, checkoutPending, recovery, recheckingAccount, identityChecked,
         windowExpired, priceExpired, preference, invalidateArea]);
     const dateOutOfRange = !!(features && ((serviceDate && (serviceDate < features.today
-        || serviceDate > businessDateOffset(Math.min(features.futureOrderingDays, 30))))
+        || serviceDate > businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30)))))
         || (preference && !scheduleOnly && (!arrivalPreferenceIsFuture(preference) || preference.branchId !== branch?.id))));
     const showCheckout = hasWindows && !scheduleOnly && (!modernDelivery || selectedWindowId !== null &&
         !dateOutOfRange && !windowExpired && !pricingRejection);
@@ -1155,8 +1163,8 @@ function DeliveryFlow() {
     const autoQuoteKey = JSON.stringify([activeCartKey,serviceDate,devicePoint?.latitude,devicePoint?.longitude,
         locality,postalCode,pinRevision,identityRevision,preference?.time,quoteRefresh]);
     const legacyAutoQuote = useRef(false);
-    const displayedArrival = displayedDeliveryArrival(selectedArrival, priceExpired ? undefined : accepted?.quote.earliestArrivalAt,
-        hasWindows && !scheduleOnly && !dateOutOfRange && !windowExpired);
+    const displayedArrival = displayedDeliveryArrival(selectedArrival, accepted?.quote,
+        hasWindows && !scheduleOnly && !dateOutOfRange && !windowExpired && !priceExpired);
     const deliveryRecovery = modernDelivery && !locationOnly && !scheduleOnly && locationConfirmed && !recovery
         && deliveryRecoveryRequired(dateOutOfRange, !!quote, !!selectedArrival);
     function switchToAsap() {
@@ -1402,12 +1410,12 @@ function DeliveryFlow() {
                             {!chooseLocationFirst && (scheduleOnly || (!modernDelivery && (!locationConfirmed || dateOutOfRange))) && features.deliveryCapacity && (cart.items.length > 0 || (modernDelivery && scheduleOnly)) && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
                                 {modernDelivery && <div className={styles.dateChoices} aria-label="Quick delivery dates">
                                     {[{date:features.today,label:"Today"},{date:businessDateOffset(1,new Date(features.today+"T12:00:00+05:30")),label:"Tomorrow"}]
-                                    .filter(day=>day.date<=businessDateOffset(Math.min(features.futureOrderingDays,30))).map(day=><button key={day.date} type="button" className={styles.outline} aria-pressed={(serviceDate||features.today)===day.date}
+                                    .filter(day=>day.date<=businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays,30)))).map(day=><button key={day.date} type="button" className={styles.outline} aria-pressed={(serviceDate||features.today)===day.date}
                                         onClick={()=>{if((serviceDate||features.today)!==day.date){setServiceDate(day.date);setArrivalTime(suggestedDeliveryTime(day.date));invalidateArea();setMessage("");}}}>{day.label}</button>)}
                                 </div>}
 
                                 <input id="delivery-service-date" name="serviceDate" type="date" value={serviceDate || features.today}
-                                       min={features.today} max={businessDateOffset(Math.min(features.futureOrderingDays, 30))}
+                                       min={features.today} max={businessDateOffset((features.plannedDeliveryProduction === false ? 0 : Math.min(features.futureOrderingDays, 30)))}
                                        onChange={event => {setServiceDate(event.target.value); setArrivalTime(suggestedDeliveryTime(event.target.value)); invalidateArea();}} required />
 </>}
                             {locationConfirmed && !scheduleOnly && !modernDelivery && <Link className={styles.back} href="/delivery/check?schedule=1">
@@ -1429,7 +1437,7 @@ function DeliveryFlow() {
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
                             {locationAvailability.covered && !locationAvailability.availableNow && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
                                 if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
-                                if (!branch && locationAvailability.branch) saveBranch(locationAvailability.branch);
+                                if (locationAvailability.branch && locationAvailability.branch.id !== branch?.id) saveBranch(locationAvailability.branch);
                                 setDeliveryLocationDraft({owner: observedPhone.current ?? undefined, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint});
                                 router.push("/delivery/check?schedule=1");
                             }}>Schedule for later</button>}

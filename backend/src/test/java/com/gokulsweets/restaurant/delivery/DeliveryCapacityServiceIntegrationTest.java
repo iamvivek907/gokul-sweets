@@ -153,6 +153,30 @@ class DeliveryCapacityServiceIntegrationTest {
                         mock(PaymentRoutingService.class),
                         new PhonePeProperties());
         assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        var pausedZone =
+                zones.configure(
+                        branch,
+                        new DeliveryZoneService.Configuration(
+                                "Other area",
+                                "226001",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                true,
+                                List.of(product)));
+        when(boundaries.containsReviewed(pausedZone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(false, "No stock"), (start, end) -> false));
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
+        jdbc.update("DELETE FROM delivery_zones WHERE id=?", pausedZone.id());
         jdbc.update("DELETE FROM delivery_capacity_windows WHERE id=?", laterWindow.id());
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
 

@@ -261,6 +261,34 @@ RETURNING id, reserved_count
         }
     }
 
+    /** Active and operational policy candidates shared by location and checkout. */
+    private List<Long> availableZoneIds(
+            long branchId, String postalCode, String localityKey, boolean pinned) {
+        return jdbc.queryForList(
+                """
+SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
+WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
+  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
+  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
+      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
+      WHERE d.branch_id=b.id AND d.paused)
+ORDER BY (z.locality_key = ?) DESC, z.id
+""",
+                Long.class,
+                branchId,
+                postalCode,
+                localityKey,
+                pinned,
+                localityKey);
+    }
+
+    private List<Long> reviewedMatches(List<Long> ids, double latitude, double longitude) {
+        return ids.stream()
+                .filter(id -> boundaries.containsReviewed(id, latitude, longitude))
+                .toList();
+    }
+
     /** Advisory pin check before browsing; never claims stock or reserves a rider. */
     public LocationAvailability locationAvailability(LocationRequest request) {
         long started =
@@ -298,11 +326,16 @@ ORDER BY z.id
                             Long.class,
                             request.branchId(),
                             request.postalCode());
+            if (reviewedMatches(ids, latitude, longitude).isEmpty())
+                return new LocationAvailability(false, false);
             var matches =
-                    ids.stream()
-                            .filter(id -> boundaries.containsReviewed(id, latitude, longitude))
-                            .toList();
-            if (matches.size() != 1) return new LocationAvailability(false, false);
+                    reviewedMatches(
+                            availableZoneIds(request.branchId(), request.postalCode(), "", true),
+                            latitude,
+                            longitude);
+            // A paused or closed area is still geographic coverage; it must not mask an
+            // overlapping operational area, and ambiguous operational policies remain unavailable.
+            if (matches.size() != 1) return new LocationAvailability(true, false);
             var now = LocalDateTime.now(inventoryClock);
             var road = roadResult == null ? null : roadResult.candidates().getFirst();
             long transit = road == null ? 0 : road.travelSeconds() + road.preparationMins() * 60L;
@@ -347,7 +380,49 @@ SELECT EXISTS (
                                     road != null,
                                     now.plusSeconds(paymentLead),
                                     flags.isDeliveryDispatchPilot()));
-            return new LocationAvailability(true, available);
+            if (!available) return new LocationAvailability(true, false);
+            long zoneId = matches.getFirst();
+            var locality =
+                    jdbc.queryForObject(
+                            "SELECT locality_key FROM delivery_zones WHERE id=?", String.class, zoneId);
+            var portions =
+                    jdbc.query(
+                            """
+SELECT p.id, p.sale_mode, p.minimum_weight_grams FROM delivery_zone_products zp
+JOIN branch_products bp ON bp.branch_id=? AND bp.product_id=zp.product_id AND bp.available
+JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
+WHERE zp.zone_id=? ORDER BY p.id
+""",
+                            (rs, row) ->
+                                    new CreateOrderItemRequest(
+                                            rs.getLong("id"),
+                                            "WEIGHT".equals(rs.getString("sale_mode")) ? null : 1,
+                                            "WEIGHT".equals(rs.getString("sale_mode"))
+                                                    ? rs.getObject("minimum_weight_grams", Integer.class)
+                                                    : null),
+                            request.branchId(),
+                            zoneId);
+            // Use exactly the same minimum-portion eligibility as the menu, without a second
+            // routing call or a reservation. Short circuit as soon as any dish is orderable.
+            var probe =
+                    new QuoteRequest(
+                            request.branchId(),
+                            locality,
+                            request.postalCode(),
+                            now.toLocalDate(),
+                            portions,
+                            latitude,
+                            longitude);
+            for (int i = 0; i < portions.size(); i += 10) {
+                var group = portions.subList(i, Math.min(i + 10, portions.size()));
+                if (previewHasWindow(probe, roadResult, group, null))
+                    return new LocationAvailability(true, true);
+                if (group.size() > 1)
+                    for (var item : group)
+                        if (previewHasWindow(probe, roadResult, List.of(item), null))
+                            return new LocationAvailability(true, true);
+            }
+            return new LocationAvailability(true, false);
         } finally {
             MethodTiming.finish(
                     started,
@@ -634,31 +709,11 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             boolean pinned =
                     requiresBoundary && request.latitude() != null && request.longitude() != null;
             var zoneIds =
-                    jdbc.queryForList(
-                            """
-SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
-WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
-  AND z.active AND NOT z.rider_paused AND b.active AND b.operational
-  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a
-      WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d
-      WHERE d.branch_id=b.id AND d.paused)
-ORDER BY (z.locality_key = ?) DESC, z.id
-""",
-                            Long.class,
-                            request.branchId(),
-                            request.postalCode(),
-                            localityKey,
-                            pinned,
-                            localityKey);
+                    availableZoneIds(request.branchId(), request.postalCode(), localityKey, pinned);
             if (pinned) {
                 // Route coverage does not identify a legacy capacity/price policy.
                 // Only the reviewed geographic boundary can select that policy.
-                var matching = new ArrayList<Long>();
-                for (Long id : zoneIds) {
-                    if (boundaries.containsReviewed(id, request.latitude(), request.longitude()))
-                        matching.add(id);
-                }
+                var matching = reviewedMatches(zoneIds, request.latitude(), request.longitude());
                 if (matching.size() > 1)
                     return unavailable("Multiple areas match this pin. Contact the branch.");
                 zoneIds = matching;

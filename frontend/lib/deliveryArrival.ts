@@ -48,9 +48,12 @@ export function suggestedDeliveryTime(date: string, now = new Date()): string {
 }
 
 /** A revalidated estimate replaces the provisional one; an expired promise is never displayed. */
-export function displayedDeliveryArrival<T extends ArrivalWindow>(window: T | undefined, confirmed: string | null | undefined, usable: boolean): T | undefined {
+export function displayedDeliveryArrival<T extends ArrivalWindow>(window: T | undefined, confirmed: (Omit<ArrivalWindow, "id" | "paymentDeadline"> & {windowId: number; expiresAt: string}) | null | undefined, usable: boolean): T | undefined {
     if (!usable || !window) return undefined;
-    return confirmed ? {...window, earliestArrivalAt: confirmed} : window;
+    if (!confirmed) return window;
+    if (confirmed.windowId !== window.id) return undefined;
+    return {...window, serviceDate: confirmed.serviceDate, startsAt: confirmed.startsAt,
+        endsAt: confirmed.endsAt, earliestArrivalAt: confirmed.earliestArrivalAt, paymentDeadline: confirmed.expiresAt};
 }
 
 export function deliveryRecoveryRequired(expired: boolean, hasQuote: boolean, hasSelectedWindow: boolean) {
