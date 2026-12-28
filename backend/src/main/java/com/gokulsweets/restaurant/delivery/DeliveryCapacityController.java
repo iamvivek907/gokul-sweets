@@ -97,7 +97,7 @@ public class DeliveryCapacityController {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
-                        "quote(DeliveryCapacityService.QuoteRequest)");
+                        "quote(DeliveryCapacityService.QuoteRequest,boolean)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             if (!quotePermits.tryAcquire())
@@ -113,7 +113,7 @@ public class DeliveryCapacityController {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryCapacityController.class,
-                    "quote(DeliveryCapacityService.QuoteRequest)");
+                    "quote(DeliveryCapacityService.QuoteRequest,boolean)");
         }
     }
 

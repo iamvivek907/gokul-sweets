@@ -91,3 +91,60 @@ test('delivery preview removes only expired dishes and preserves explicitly chec
  assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,false,5100)),[]);
  assert.deepEqual(Array.from(deliveryVisibleProductIds(ids,items,true,5100)),[1,2]);
 });
+
+test('four slow delivery preview batches finish despite the periodic refresh, then refresh once', async()=>{
+ const source=ts.transpileModule(fs.readFileSync('hooks/useDeliveryMenuPreview.ts','utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+ }).outputText;
+ const timers=new Map(),reads=[],hooks=[];
+ let now=0,index=0,view,dirty=false;
+ const location={locality:'Main Road',postalCode:'226001',point:{latitude:26.85,longitude:80.94}};
+ const products=Array.from({length:200},(_,i)=>({id:i+1,available:true,saleMode:'UNIT'}));
+ const equal=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
+ const fakeReact={
+  useSyncExternalStore:()=>location,
+  useState(initial){const i=index++;hooks[i]??={value:initial};return [hooks[i].value,value=>{
+   const next=typeof value==='function'?value(hooks[i].value):value;
+   if(!Object.is(next,hooks[i].value)){hooks[i].value=next;dirty=true;}
+  }];},
+  useMemo(fn,deps){const i=index++;if(!equal(hooks[i]?.deps,deps))hooks[i]={deps,value:fn()};return hooks[i].value;},
+  useRef(initial){const i=index++;hooks[i]??={current:initial};return hooks[i];},
+  useEffect(fn,deps){const i=index++;if(!equal(hooks[i]?.deps,deps)){hooks[i]?.cleanup?.();hooks[i]={deps,cleanup:fn()};}}
+ };
+ const schedule=(fn,delay,repeat=false)=>{const id=Symbol();timers.set(id,{at:now+delay,fn,delay,repeat});return id;};
+ const cancel=id=>timers.delete(id);
+ const window={setTimeout:(fn,delay)=>schedule(fn,delay),clearTimeout:cancel,
+  setInterval:(fn,delay)=>schedule(fn,delay,true),clearInterval:cancel,addEventListener(){},removeEventListener(){}};
+ const box={exports:{},AbortController,AbortSignal,Date:class extends Date{static now(){return now;}},
+  performance:{now:()=>now},window,document:{visibilityState:'visible'},
+  require(path){
+   if(path==='react')return fakeReact;
+   if(path.endsWith('/deliveryLocationDraft'))return {getDeliveryLocationDraft:()=>location,subscribeDeliveryLocationDraft(){}};
+   if(path.endsWith('/deliveryArrival'))return moduleFor('lib/deliveryArrival.ts');
+   if(path.endsWith('/datedMenuAvailability'))return moduleFor('lib/datedMenuAvailability.ts');
+   if(path.endsWith('/menuPreviewRefresh'))return moduleFor('lib/menuPreviewRefresh.ts');
+   if(path.endsWith('/businessTime'))return {businessDateOffset:()=> '2026-12-28'};
+   return {ApiError:class extends Error{},apiClient:(_url,opts)=>new Promise(resolve=>reads.push({
+    signal:opts.signal,resolve:()=>resolve({availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
+   }))};
+  }};
+ vm.runInNewContext(source,box);
+ const render=()=>{index=0;dirty=false;view=box.exports.useDeliveryMenuPreview(true,1,products);};
+ const flush=async()=>{await new Promise(resolve=>setImmediate(resolve));if(dirty)render();};
+ const advance=async at=>{now=at;for(const[id,t] of [...timers])if(t.at<=now){
+  if(t.repeat)t.at+=t.delay;else timers.delete(id);t.fn();
+ }await flush();};
+ render();await advance(150);
+ for(const at of [16150,32150,48150]){
+  await advance(at);reads.at(-1).resolve();await flush();
+ }
+ assert.equal(reads.length,4);
+ await advance(60000);
+ assert.equal(reads[3].signal.aborted,false,'periodic refresh must not abort active catalogue read');
+ assert.equal(view.pending,true);
+ await advance(64150);reads[3].resolve();await flush();
+ assert.equal(view.ids.size,200);assert.equal(view.pending,false);
+ await advance(64300);assert.equal(reads.length,5,'only one queued refresh begins');
+ assert.equal(view.ids.size,200,'valid previous result remains visible during refresh');
+ for(const hook of hooks)hook.cleanup?.();
+});

@@ -49,3 +49,20 @@ test('price revalidation replaces the only visible arrival and expiration hides 
  assert.equal(deliveryRecoveryRequired(false,true,false),true,'unmatched preference needs recovery even with windows');
  assert.equal(deliveryRecoveryRequired(false,true,true),false);
 });
+
+test('ASAP deadline expires at the end instant in IST, independent of browser timezone',()=>{
+ const {deliveryWindowDeadline,deliveryWindowIsFuture}=exportsObject;
+ const window=windows[0],deadline=Date.parse('2026-12-23T07:30:00Z');
+ assert.equal(deliveryWindowDeadline(window),deadline);
+ assert.equal(deliveryWindowIsFuture(window,deadline-1),true);
+ assert.equal(deliveryWindowIsFuture(window,deadline),false);
+ assert.equal(deliveryWindowIsFuture({...window,endsAt:'13:00'},deadline),false);
+});
+test('explicit price rejections give actionable copy while legacy and successful quotes remain compatible',()=>{
+ const {deliveryPriceRejection}=exportsObject;
+ assert.match(deliveryPriceRejection('MINIMUM_NOT_MET',500),/₹500 minimum/);
+ assert.match(deliveryPriceRejection('CART_CHANGED'),/Review your cart/);
+ assert.match(deliveryPriceRejection('DELIVERY_UNAVAILABLE'),/switch to pickup/);
+ assert.equal(deliveryPriceRejection('AVAILABLE'),'');
+ assert.equal(deliveryPriceRejection(undefined),'');
+});

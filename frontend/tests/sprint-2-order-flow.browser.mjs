@@ -50,6 +50,8 @@ try {
     }, {branch, product});
     let signedIn = true;
     let modernDelivery = false;
+    let rejectDeliveryPrice = false;
+    let nextAsapWindow = false;
     let customerSignedIn = true;
     let customerPhone = "+919876543210";
     let allWindowsHeld = false;
@@ -217,12 +219,15 @@ try {
                 ? {id: 4, serviceDate: requestedDate, startsAt: "17:00", endsAt: "18:00"}
                 : {id: 5, serviceDate: requestedDate, startsAt: "18:00", endsAt: "19:00"};
             if (modernDelivery) window.earliestArrivalAt = requestedDate + "T18:20:00";
+            if (modernDelivery && nextAsapWindow && !request.postDataJSON().preferredArrival) {
+                Object.assign(window,{id:6,startsAt:"19:00",endsAt:"20:00",earliestArrivalAt:requestedDate+"T19:20:00"});
+            }
             json = allWindowsHeld ? {provisionalWindows: [], orderable: false, notice: "No delivery windows are currently available."}
                 : quotes === 1
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
                 : {provisionalWindows: [window],
-                    orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:0,fee:10},priceEstimate:{subtotal:300,deliveryFee:30}} : {})};
+                    orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:rejectDeliveryPrice?500:0,fee:10},priceEstimate:rejectDeliveryPrice?null:{subtotal:300,deliveryFee:30},priceStatus:rejectDeliveryPrice?"MINIMUM_NOT_MET":"AVAILABLE"} : {})};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             json = {windowId: 5, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: "18:00", endsAt: "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
@@ -1044,12 +1049,19 @@ try {
     await page.getByRole("button",{name:"Show menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    rejectDeliveryPrice = true;
     const modernQuote = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
     const modernRequest = (await modernQuote).postDataJSON();
     assert.equal(modernRequest.latitude,26.85);
     assert.equal(modernRequest.longitude,80.94);
     assert.equal(modernRequest.preferredArrival,"18:30");
+    await page.getByText(/Add items to reach the ₹500 minimum order/).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Review delivery price"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isEnabled(),true);
+    rejectDeliveryPrice = false;
+    await page.getByRole("button",{name:"Check delivery estimate"}).click();
+    await page.getByRole("button",{name:"Review delivery price"}).waitFor();
     await page.getByText("Estimated arrival",{exact:true}).waitFor();
     await page.getByText(/6:20.*7:00/).waitFor();
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
@@ -1063,6 +1075,12 @@ try {
     await page.getByText(/6:25.*7:00/).waitFor();
     assert.equal(await page.getByText(/6:20.*7:00/).count(),0,"only the revalidated estimate is displayed");
     assert.equal(await page.locator('input[name="delivery-window"]').count(),0);
+    const actualTime = Date.now();
+    await page.clock.setFixedTime(new Date(actualTime + 601000));
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await page.getByText("Your price expired. Review the current price before paying.").waitFor();
+    assert.equal(await page.getByRole("button",{name:"Confirm delivery and continue to payment"}).count(),0);
+    await page.clock.setFixedTime(new Date(actualTime));
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByRole("link",{name:"Change time"}).click();
@@ -1077,6 +1095,20 @@ try {
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText("As soon as possible",{exact:true}).waitFor();
     assert.equal(await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).count(),0);
+    // An idle ASAP checkout must hide the expired promise and automatically request the next one.
+    await page.clock.setFixedTime(new Date(today+"T18:59:00+05:30"));
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByText(/6:20.*7:00/).waitFor();
+    nextAsapWindow = true;
+    const refreshedAsap = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
+    await page.clock.setFixedTime(new Date(today+"T19:01:00+05:30"));
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await refreshedAsap;
+    await page.getByText(/7:20.*8:00/).waitFor();
+    assert.equal(await page.getByText(/6:20.*7:00/).count(),0);
+    await page.clock.setFixedTime(new Date());
+    await page.getByRole("link",{name:"Back to menu"}).click();
+    await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await page.reload();
     await fulfilment.getByText("Choose delivery address",{exact:true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);

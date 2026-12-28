@@ -4,6 +4,7 @@ import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react"
 import {getDeliveryLocationDraft, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {arrivalPreferenceIsFuture, chooseDeliveryWindow, type ArrivalWindow} from "@/lib/deliveryArrival";
 import {datedMenuAvailable, menuServiceDeadline, deliveryVisibleProductIds} from "@/lib/datedMenuAvailability";
+import {createMenuPreviewRefresh} from "@/lib/menuPreviewRefresh";
 import {businessDateOffset} from "@/lib/businessTime";
 import {apiClient, ApiError} from "@/services/apiClient";
 import type {MenuProduct} from "@/types/menu";
@@ -27,6 +28,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
     const [result, setResult] = useState<Scope & {ids: Set<number>; checkedAt: number}>();
     const [failure, setFailure] = useState<Scope>();
     const lastRefresh = useRef(0);
+    const refreshGate = useMemo(() => createMenuPreviewRefresh(() => setRevision(value => value + 1)), []);
     useEffect(() => {
         if (!enabled) return;
         const refresh = () => {
@@ -34,19 +36,23 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
             lastRefresh.current = Date.now();
             setClock(lastRefresh.current);
             setMonotonicClock(performance.now());
-            setRevision(value => value + 1);
+            refreshGate.request();
         };
         const timer = window.setInterval(refresh, 60_000);
         window.addEventListener("focus", refresh);
         return () => {window.clearInterval(timer); window.removeEventListener("focus", refresh);};
-    }, [enabled]);
+    }, [enabled, refreshGate]);
     useEffect(() => {
         if (!enabled || !location || !branchId || expired) return;
         const controller = new AbortController();
+        const release = refreshGate.acquire();
         const scope = {location, branchId, itemKey, date};
         lastRefresh.current = Date.now();
         const check = async () => {
             const ids = new Set<number>();
+            const checkedAt = Date.now();
+            // Bound the complete catalogue read, not just individual batches.
+            const deadline = AbortSignal.timeout(110_000);
             try {
                 for (let i = 0; i < items.length; i += 50) {
                     const url = "/api/storefront/delivery/menu-preview" + (preference ? "?preferredArrival=" + encodeURIComponent(preference.time) : "");
@@ -54,29 +60,29 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                         method: "POST", credentials: "omit",
                         body: JSON.stringify({branchId, locality: location.locality, postalCode: location.postalCode,
                             serviceDate: date, ...location.point, items: items.slice(i, i + 50)}),
-                        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
+                        signal: AbortSignal.any([controller.signal, deadline, AbortSignal.timeout(20_000)])
                     });
                     let response;
                     try {response=await fetchBatch();}
                     catch (error) {
-                        if (!(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || controller.signal.aborted) throw error;
+                        if (!(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || controller.signal.aborted || deadline.aborted) throw error;
                         await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(5000,Math.max(1000,error.retryAfterMs??1500))));
                         if(controller.signal.aborted)return;
+                        if(deadline.aborted)throw new Error("Delivery availability check timed out.");
                         response=await fetchBatch();
                     }
                     response.availableProductIds.forEach(id => ids.add(id));
                 }
                 if (!controller.signal.aborted) {
-                    const checkedAt = Date.now();
-                    setClock(checkedAt);setMonotonicClock(performance.now());setResult({...scope, ids, checkedAt});setFailure(undefined);
+                    setClock(Date.now());setMonotonicClock(performance.now());setResult({...scope, ids, checkedAt});setFailure(undefined);
                 }
             } catch {
                 if (!controller.signal.aborted) {setClock(Date.now());setMonotonicClock(performance.now());setFailure(scope);}
-            }
+            } finally {release(!controller.signal.aborted);}
         };
         const timer=window.setTimeout(()=>void check(),150);
-        return () => {window.clearTimeout(timer);controller.abort();};
-    }, [enabled, location, branchId, expired, items, itemKey, date, preference, revision]);
+        return () => {window.clearTimeout(timer);controller.abort();release(false);};
+    }, [enabled, location, branchId, expired, items, itemKey, date, preference, revision, refreshGate]);
     const matches = (value: Scope | undefined) => enabled && !expired && !!value && value.location === location
         && value.branchId === branchId && value.date === date && value.itemKey === itemKey;
     // Keep the last same-scope, short-lived result while refreshing. Never keep it across an
@@ -125,5 +131,5 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
         },
         pending: enabled && !!location && !expired && (!current || waitingForServiceRefresh) && !error,
         error, expired, hasLocation: !!location,
-        retry: () => {setFailure(undefined);setRevision(value => value + 1);}};
+        retry: () => {setFailure(undefined);refreshGate.request();}};
 }

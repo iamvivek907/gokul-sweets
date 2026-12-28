@@ -1122,6 +1122,14 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
         }
     }
 
+    /** Customer-safe outcome of an explicitly requested advisory price. */
+    public enum PriceStatus {
+        AVAILABLE,
+        MINIMUM_NOT_MET,
+        CART_CHANGED,
+        DELIVERY_UNAVAILABLE
+    }
+
     /** Public advisory pricing, calculated with the same policy as checkout. */
     public record PriceEstimate(java.math.BigDecimal subtotal, java.math.BigDecimal deliveryFee) {}
 
@@ -1141,7 +1149,8 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
             String coverageStatus,
             ZoneLookupService.Pickup pickup,
             ZoneLookupService.Offer road,
-            PriceEstimate priceEstimate) {
+            PriceEstimate priceEstimate,
+            PriceStatus priceStatus) {
         public Quote(
                 List<Window> provisionalWindows,
                 boolean orderable,
@@ -1158,19 +1167,39 @@ GROUP BY w.id, w.reserved_count HAVING count(*) > w.reserved_count
                     coverageStatus,
                     pickup,
                     road,
+                    null,
                     null);
         }
 
-        public Quote withPriceEstimate(PriceEstimate estimate) {
-            return new Quote(
-                    provisionalWindows,
-                    orderable,
-                    notice,
-                    unavailableProductIds,
-                    coverageStatus,
-                    pickup,
-                    road,
-                    estimate);
+        /**
+         * Returns the quote with the outcome of advisory pricing, without changing capacity.
+         *
+         * @param estimate the calculated price, or null if not eligible
+         * @param status the customer-safe pricing outcome
+         * @return the enriched quote
+         */
+        public Quote withPriceEstimate(PriceEstimate estimate, PriceStatus status) {
+            final long started =
+                    MethodTiming.start(
+                            DeliveryCapacityService.Quote.class,
+                            "withPriceEstimate(PriceEstimate,PriceStatus)");
+            try {
+                return new Quote(
+                        provisionalWindows,
+                        orderable,
+                        notice,
+                        unavailableProductIds,
+                        coverageStatus,
+                        pickup,
+                        road,
+                        estimate,
+                        status);
+            } finally {
+                MethodTiming.finish(
+                        started,
+                        DeliveryCapacityService.Quote.class,
+                        "withPriceEstimate(PriceEstimate,PriceStatus)");
+            }
         }
 
         public Quote(

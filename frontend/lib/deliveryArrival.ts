@@ -56,3 +56,27 @@ export function displayedDeliveryArrival<T extends ArrivalWindow>(window: T | un
 export function deliveryRecoveryRequired(expired: boolean, hasQuote: boolean, hasSelectedWindow: boolean) {
     return expired || (hasQuote && !hasSelectedWindow);
 }
+
+
+/** The end of a delivery window is a local IST timestamp, independent of device timezone. */
+export function deliveryWindowDeadline(window: ArrivalWindow): number {
+    return Date.parse(window.serviceDate + "T" + window.endsAt + (window.endsAt.length === 5 ? ":00" : "") + "+05:30");
+}
+
+export function deliveryWindowIsFuture(window: ArrivalWindow, now = Date.now()): boolean {
+    return deliveryWindowDeadline(window) > now;
+}
+
+export type DeliveryPriceStatus = "AVAILABLE" | "MINIMUM_NOT_MET" | "CART_CHANGED" | "DELIVERY_UNAVAILABLE";
+
+/** A missing status is supported for older backends; explicit rejections always block checkout. */
+export function deliveryPriceRejection(status?: DeliveryPriceStatus | null, minimum?: number): string {
+    switch (status) {
+        case "MINIMUM_NOT_MET": return minimum != null && minimum > 0
+            ? "Add items to reach the ₹" + minimum + " minimum order for this address."
+            : "Add more items to meet the delivery minimum order.";
+        case "CART_CHANGED": return "Some items or prices have changed. Review your cart and check delivery again.";
+        case "DELIVERY_UNAVAILABLE": return "Delivery is unavailable for this cart right now. Try again or switch to pickup.";
+        default: return "";
+    }
+}
