@@ -54,6 +54,7 @@ try {
     let modernDelivery = false;
     let locationCovered = true;
     let locationChecks = 0;
+    let onlyAlternateCovered = false;
     let acceptedPriceRequests = 0;
     let rejectDeliveryPrice = false;
     let nextAsapWindow = false;
@@ -206,7 +207,8 @@ try {
             json = decision();
         } else if (path === "/api/storefront/delivery/location-check") {
             locationChecks++;
-            json = {covered:locationCovered,availableNow:locationCovered};
+            const covered=locationCovered&&(!onlyAlternateCovered||request.postDataJSON().branchId===alternate.id);
+            json = {covered,availableNow:covered};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
@@ -1150,6 +1152,20 @@ try {
     await fulfilment.getByRole("link", {name: "Delivery", exact: true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road", {exact: true}).count(), 0);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("gokul-cart")).items.length), 1);
+    // An unassigned new customer can select an address without choosing a branch.
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).waitFor();
+    await page.evaluate(()=>{
+        localStorage.removeItem("gokul-selected-branch");
+        localStorage.removeItem("gokul-cart");
+        window.dispatchEvent(new Event("gokul-branch-change"));
+        window.dispatchEvent(new Event("gokul-cart-change"));
+    });
+    onlyAlternateCovered=true;
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
+    await page.getByRole("button", {name:"Use this location"}).click();
+    await page.waitForURL("**/menu");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

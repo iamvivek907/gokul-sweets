@@ -1429,7 +1429,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 {!pickupCheck.features?.contextualStorefrontV2 && deliveryMode && <header className="rounded-2xl border border-[#ded2d5] bg-white px-4 py-3">
                     <h1 className="text-xl font-bold tracking-tight text-[#241715]"><T text="Your delivery menu"/></h1>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
-                        <div className="min-w-0 text-[#4b4b50]"><T text="Ordering from"/> <strong className="text-[#241715]">{branch.name}</strong></div>
+                        <div className="min-w-0 text-[#4b4b50]"><span><T text="Ordering from"/></span> <strong className="text-[#241715]">{branch.name}</strong></div>
                         <Link href="/" className="inline-flex min-h-11 items-center font-semibold text-[#8b1238]"><T text="Change branch"/><LinkFeedback/></Link>
                     </div>
                 </header>}

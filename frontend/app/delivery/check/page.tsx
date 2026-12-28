@@ -25,7 +25,8 @@ import AppShell from "@/components/layout/AppShell";
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
 import {useCart} from "@/hooks/useCart";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
-import {getBranch} from "@/services/branchApi";
+import {getActiveBranches, getBranch} from "@/services/branchApi";
+import type {Branch} from "@/types/branch";
 import {apiClient, ApiError} from "@/services/apiClient";
 import {prospectiveDeliveryCart} from "@/lib/deliveryCartChange";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
@@ -132,7 +133,7 @@ function DeliveryFlow() {
     const [contactEditing, setContactEditing] = useState(false);
     const autoPriceKey = useRef("");
     const [priceRetry, setPriceRetry] = useState(0);
-    const [locationAvailability, setLocationAvailability] = useState<{covered:boolean;availableNow:boolean} | null>(null);
+    const [locationAvailability, setLocationAvailability] = useState<{covered:boolean;availableNow:boolean;branch?:Branch} | null>(null);
     const checkoutBusy = useRef(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
@@ -304,6 +305,7 @@ function DeliveryFlow() {
         checkoutAttempt.current = null;
         queueMicrotask(() => {
             setLocationSaveFailure(null);
+            setLocationAvailability(null);
             setPending(false);
             setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
             setMessage("Your branch or cart changed. Check delivery availability again.");
@@ -668,25 +670,40 @@ function DeliveryFlow() {
             }
             if (point) {
                 if (modernDeliveryEnabled(features) && features.deliveryCapacity) {
-                    const branchId = branch?.id ?? cart.branchId;
-                    if (!branchId) {setMessage("Choose your branch before checking delivery."); return;}
                     const version = revision.current, generation = identityGeneration.current;
-                    const branchSnapshot = getStoredBranchSnapshot();
+                    const branchSnapshot = getStoredBranchSnapshot(), cartSnapshot = getCartSnapshot();
                     const controller = startAreaRequest();
+                    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
                     setLocationAvailability(null);
+                    const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version &&
+                        identityGeneration.current === generation && observedPhone.current === owner &&
+                        getStoredBranchSnapshot() === branchSnapshot && getCartSnapshot() === cartSnapshot;
                     try {
-                        const result = await apiClient<{covered:boolean; availableNow:boolean}>("/api/storefront/delivery/location-check", {
-                            method:"POST", credentials:"omit", signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]),
-                            body:JSON.stringify({branchId,postalCode:location.postalCode,...point})
-                        });
-                        if (controller.signal.aborted || leftPage.current || revision.current !== version ||
-                            identityGeneration.current !== generation || observedPhone.current !== owner ||
-                            getStoredBranchSnapshot() !== branchSnapshot) return;
+                        // A first-time delivery customer should not have to choose a shop branch.
+                        // Never silently move a cart that is already tied to a branch.
+                        const candidates = branch ? [branch] : cart.branchId ? [await getBranch(cart.branchId,signal)]
+                            : (await getActiveBranches(signal)).filter(candidate=>candidate.active).sort((a,b)=>a.id-b.id);
+                        let result:{covered:boolean;availableNow:boolean;branch?:Branch}={covered:false,availableNow:false};
+                        let failed=false;
+                        for(const candidate of candidates) {
+                            if (!current()) return;
+                            try {
+                                const checked = await apiClient<{covered:boolean;availableNow:boolean}>("/api/storefront/delivery/location-check", {
+                                    method:"POST", credentials:"omit", signal,
+                                    body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point})
+                                });
+                                if (checked.availableNow && checked.covered) {result={...checked,branch:candidate}; break;}
+                                if (checked.covered && !result.covered) result={...checked,branch:candidate};
+                            } catch {failed=true; if(signal.aborted) break;}
+                        }
+                        if (!current()) return;
+                        if (failed && !result.availableNow) throw new Error("Incomplete coverage check");
                         setLocationAvailability(result);
                         if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
                         if (!result.availableNow) {setMessage("Delivery is not available right now. You can schedule for later or choose pickup."); return;}
+                        if (!branch && result.branch) saveBranch(result.branch);
                     } catch {
-                        if (!controller.signal.aborted) setMessage("We couldn't check delivery at this location. Please try again.");
+                        if (current()) setMessage("We couldn't check delivery at this location. Please try again.");
                         return;
                     } finally {finishAreaRequest(controller);}
                 }
@@ -1412,6 +1429,7 @@ function DeliveryFlow() {
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
                             {locationAvailability.covered && !locationAvailability.availableNow && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
                                 if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
+                                if (!branch && locationAvailability.branch) saveBranch(locationAvailability.branch);
                                 setDeliveryLocationDraft({owner: observedPhone.current ?? undefined, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint});
                                 router.push("/delivery/check?schedule=1");
                             }}>Schedule for later</button>}
