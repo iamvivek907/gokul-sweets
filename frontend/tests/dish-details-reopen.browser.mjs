@@ -45,7 +45,7 @@ for(const [engine,device] of [[chromium,'Pixel 7'],[webkit,'iPhone 13']]){
    page.on('crash',()=>errors.push('Browser renderer crashed'));
    await page.goto(base+'/menu');
    if(device==='iPhone 13'){
-    await page.getByRole('link',{name:/Choose delivery address/}).click();
+    await page.getByRole('region',{name:'Ordering method'}).getByRole('link',{name:/^Choose delivery address/}).click();
     await page.getByRole('button',{name:/Home House 10 Main Road/}).click();
     await page.getByRole('button',{name:'Use this location'}).click();
     await page.waitForURL('**/menu');

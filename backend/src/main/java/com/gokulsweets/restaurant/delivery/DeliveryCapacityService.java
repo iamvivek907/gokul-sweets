@@ -264,8 +264,13 @@ RETURNING id, reserved_count
     /** Active and operational policy candidates shared by location and checkout. */
     private List<Long> availableZoneIds(
             long branchId, String postalCode, String localityKey, boolean pinned) {
-        return jdbc.queryForList(
-                """
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "availableZoneIds(long,String,String,boolean)");
+        try {
+            return jdbc.queryForList(
+                    """
 SELECT z.id FROM delivery_zones z JOIN branches b ON b.id = z.branch_id
 WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
   AND z.active AND NOT z.rider_paused AND b.active AND b.operational
@@ -275,18 +280,35 @@ WHERE z.branch_id = ? AND z.postal_code = ? AND (z.locality_key = ? OR ?)
       WHERE d.branch_id=b.id AND d.paused)
 ORDER BY (z.locality_key = ?) DESC, z.id
 """,
-                Long.class,
-                branchId,
-                postalCode,
-                localityKey,
-                pinned,
-                localityKey);
+                    Long.class,
+                    branchId,
+                    postalCode,
+                    localityKey,
+                    pinned,
+                    localityKey);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "availableZoneIds(long,String,String,boolean)");
+        }
     }
 
+    /** Selects only zones whose reviewed geographic boundary contains the confirmed pin. */
     private List<Long> reviewedMatches(List<Long> ids, double latitude, double longitude) {
-        return ids.stream()
-                .filter(id -> boundaries.containsReviewed(id, latitude, longitude))
-                .toList();
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class, "reviewedMatches(List<Long>,double,double)");
+        try {
+            return ids.stream()
+                    .filter(id -> boundaries.containsReviewed(id, latitude, longitude))
+                    .toList();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "reviewedMatches(List<Long>,double,double)");
+        }
     }
 
     /** Advisory pin check before browsing; never claims stock or reserves a rider. */

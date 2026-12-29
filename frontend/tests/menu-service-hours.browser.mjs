@@ -86,7 +86,13 @@ try{for(const width of [320,390,1280]){
  assert.equal(await laterDish.isDisabled(),true,'the second cutoff is enforced before the 30-second poll');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('gokul-cart')).items.length),1);
  failMenu=false;serviceBoundary=false;
- await notice.getByRole('button',{name:'Try again',exact:true}).click();
+ // A pending automatic retry may already have recovered while the network changed.
+ // If the banner disappears first, still require the same successful recovery below.
+ try {
+  await notice.getByRole('button',{name:'Try again',exact:true}).click({timeout:3000});
+ } catch(error) {
+  if(await notice.isVisible())throw error;
+ }
  await notice.waitFor({state:'hidden'});
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('#gokul-product-1 button'))
   .some(button=>button.getAttribute('aria-label')==='Add one more Samosa'&&!button.disabled));
