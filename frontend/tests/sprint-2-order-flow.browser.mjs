@@ -55,6 +55,8 @@ try {
     let modernDelivery = false;
     let locationCovered = true;
     let locationChecks = 0;
+    let deferLocationMenu = false;
+    let lastLocationRequest;
     let onlyAlternateCovered = false;
     let acceptedPriceRequests = 0;
     let rejectDeliveryPrice = false;
@@ -208,8 +210,9 @@ try {
             json = decision();
         } else if (path === "/api/storefront/delivery/location-check") {
             locationChecks++;
-            const covered=locationCovered&&(!onlyAlternateCovered||request.postDataJSON().branchId===alternate.id);
-            json = {covered,availableNow:covered};
+            lastLocationRequest=request.postDataJSON();
+            const covered=locationCovered&&(!onlyAlternateCovered||lastLocationRequest.branchId===alternate.id);
+            json = {covered,availableNow:covered&&!deferLocationMenu,menuCheckRequired:covered&&deferLocationMenu};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
@@ -241,7 +244,7 @@ try {
                     orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:rejectDeliveryPrice?500:0,fee:10},paymentDeadlines:{[window.id]:requestedDate+(nextAsapWindow?"T19:50:00":"T18:50:00")},priceEstimate:rejectDeliveryPrice?null:{subtotal:300,deliveryFee:30},priceStatus:rejectDeliveryPrice?"MINIMUM_NOT_MET":"AVAILABLE"} : {})};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             acceptedPriceRequests++;
-            json = {windowId: request.postDataJSON().windowId, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: modernDelivery && nextAsapWindow ? "19:00" : "18:00", endsAt: modernDelivery ? nextAsapWindow ? "20:00" : "18:40" : "19:00",
+            json = {windowId: request.postDataJSON().windowId, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: modernDelivery && nextAsapWindow ? "19:00" : "18:00", endsAt: modernDelivery ? nextAsapWindow ? "20:00" : request.postDataJSON().quote.preferredArrival ? "18:40" : "19:00" : "19:00",
                 items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
                 subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
                 ...(modernDelivery ? {earliestArrivalAt:request.postDataJSON().quote.serviceDate+(nextAsapWindow?"T19:25:00":"T18:25:00")} : {}),
@@ -326,6 +329,7 @@ try {
             await page.locator(".leaflet-control-zoom-in").click();
             await page.getByText(/Map imagery is unavailable/).waitFor();
             assert.equal(await centre.isEnabled(),false);
+            assert.equal(await confirmPin.isEnabled(),false,"an inaccurate GPS pin cannot be confirmed without street imagery");
             await page.getByLabel("Delivery location map").click({position:{x:100,y:100}});
             assert.equal(await page.getByText(/GPS accuracy: approximately 180 m/).isVisible(),true);
             failTiles=false;
@@ -338,7 +342,12 @@ try {
             assert.equal(await centre.isEnabled(),false,"partial recovery must not unlock retained failed map tiles");
             await page.getByRole("button",{name:"Retry map",exact:true}).click();
             await page.waitForFunction(() => [...document.querySelectorAll("button")].some(b=>b.textContent==="Use map centre"&&!b.disabled));
-            // A GPS-derived pin can still be explicitly confirmed when imagery fails.
+            // The original pin must be visible again before the customer confirms it.
+            await page.mouse.move(mapBounds.x+mapBounds.width/2,mapBounds.y+mapBounds.height/2);
+            await page.mouse.down();
+            await page.mouse.move(mapBounds.x+mapBounds.width/2-180,mapBounds.y+mapBounds.height/2,{steps:12});
+            await page.mouse.up();
+            await page.waitForFunction(() => [...document.querySelectorAll("button")].some(b=>b.textContent==="Confirm delivery location"&&!b.disabled));
             testedTileFailure=true;
         }
         if (new URL(page.url()).searchParams.get("location") !== "1") await confirmCurrentPin();
@@ -1127,6 +1136,20 @@ try {
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     assert.ok(acceptedPriceRequests > previousPriceCount);
     await page.clock.setFixedTime(new Date(actualTime));
+    // Changing the actual address must recheck the requested date and keep the scheduled time.
+    await page.getByRole("link",{name:"Change address",exact:true}).click();
+    await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
+    await page.getByRole("button",{name:"Edit details",exact:true}).click();
+    await page.getByLabel("House, street or landmark").fill("Updated delivery address");
+    const addressChangeQuote=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote"&&request.method()==="POST");
+    await page.getByRole("button",{name:"Use this location"}).click();
+    const changedAddressRequest=(await addressChangeQuote).postDataJSON();
+    assert.equal(lastLocationRequest.serviceDate,futureDeliveryDate);
+    assert.equal(lastLocationRequest.preferredArrival,"18:30");
+    assert.equal(changedAddressRequest.serviceDate,futureDeliveryDate);
+    assert.equal(changedAddressRequest.preferredArrival,"18:30");
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.getByText("Updated delivery address",{exact:true}).first().waitFor();
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByRole("link",{name:"Change time"}).click();
@@ -1145,6 +1168,7 @@ try {
     await page.clock.setFixedTime(new Date(today+"T18:49:00+05:30"));
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
     await page.getByText(/6:2[05].*7:00/).waitFor();
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     nextAsapWindow = true;
     const refreshedAsap = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.clock.setFixedTime(new Date(today+"T18:51:00+05:30"));
@@ -1186,12 +1210,16 @@ try {
     await page.getByRole("button",{name:"Use this location"}).click();
     await page.waitForURL("**/menu");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
+    deferLocationMenu=true;
     plannedDeliveryProduction=false;
     await page.evaluate(()=>sessionStorage.removeItem("gokul-storefront-settings"));
     await page.goto(`${base}/delivery/check?location=1`);
     await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
     await page.getByRole("button",{name:"Use this location"}).click();
     await page.waitForURL("**/menu");
+    await page.locator(".menu-card-open").first().waitFor();
+    assert.equal(await page.getByText(/No items can be delivered at this time/).count(),0);
+    deferLocationMenu=false;
     await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
     await page.getByRole("button",{name:"Today",exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"Tomorrow",exact:true}).count(),0);

@@ -1,5 +1,5 @@
 "use client";
-import {chooseDeliveryWindow, deliverySchedulingDays, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
+import {chooseDeliveryWindow, deliverySchedulingDays, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, rebindDeliveryPreference, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
 import {isPendingOrderCurrent} from "@/lib/pendingOrderStorage";
 
 import DeliveryMap from "@/components/location/DeliveryMap";
@@ -66,6 +66,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     priceStatus?: DeliveryPriceStatus | null;
     paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
+type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; branch?: Branch};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
 
@@ -115,6 +116,12 @@ function DeliveryFlow() {
     const [locationState, setLocationState] = useState<LocationState>("idle");
     const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
     const [devicePoint, setDevicePoint] = useState<{latitude: number; longitude: number} | null>(null);
+    const [visibleMapPin, setVisibleMapPin] = useState<{latitude: number; longitude: number} | null>(null);
+    const reportVisiblePin = useCallback((point: {latitude:number;longitude:number} | null) => {
+        setVisibleMapPin(previous => previous?.latitude === point?.latitude && previous?.longitude === point?.longitude ? previous : point);
+    }, []);
+    const canConfirmPin = !!devicePoint && visibleMapPin?.latitude === devicePoint.latitude
+        && visibleMapPin?.longitude === devicePoint.longitude;
     // A newly obtained point is not usable for delivery until the customer confirms it on the map.
     const [unconfirmedPin, setPinNeedsConfirmation] = useState(false);
     const pinNeedsConfirmation = !!features?.deliveryAddressBoundaries && unconfirmedPin;
@@ -133,7 +140,7 @@ function DeliveryFlow() {
     const [contactEditing, setContactEditing] = useState(false);
     const autoPriceKey = useRef("");
     const [priceRetry, setPriceRetry] = useState(0);
-    const [locationAvailability, setLocationAvailability] = useState<{covered:boolean;availableNow:boolean;branch?:Branch} | null>(null);
+    const [locationAvailability, setLocationAvailability] = useState<LocationAvailability | null>(null);
     const checkoutBusy = useRef(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
@@ -605,6 +612,9 @@ function DeliveryFlow() {
             if (savingAddress.current || savingPin) return;
             const continueWithoutSaving = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip-location-save";
             const owner = observedPhone.current ?? undefined;
+            const previousDraft = getDeliveryLocationDraft();
+            const previousPreference = modernDeliveryEnabled(features) && previousDraft?.owner === owner
+                ? previousDraft?.arrivalPreference : undefined;
             const label = addressLabel.trim();
             const point = devicePoint;
             const createAddress = !!(features.customerAccountHub && owner && label && savedId === null);
@@ -669,15 +679,17 @@ function DeliveryFlow() {
                 }
             }
             if (point) {
+                let destinationBranch = branch?.id;
                 if (modernDeliveryEnabled(features) && features.deliveryCapacity) {
                     const version = revision.current, generation = identityGeneration.current;
                     const branchSnapshot = getStoredBranchSnapshot(), cartSnapshot = getCartSnapshot();
                     const controller = startAreaRequest();
-                    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
+                    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]);
                     setLocationAvailability(null);
                     const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version &&
                         identityGeneration.current === generation && observedPhone.current === owner &&
-                        getStoredBranchSnapshot() === branchSnapshot && getCartSnapshot() === cartSnapshot;
+                        getStoredBranchSnapshot() === branchSnapshot && getCartSnapshot() === cartSnapshot
+                        && getDeliveryLocationDraft() === previousDraft;
                     try {
                         // A first-time delivery customer should not have to choose a shop branch.
                         // Never silently move a cart that is already tied to a branch.
@@ -686,31 +698,50 @@ function DeliveryFlow() {
                             ? cart.branchId ? [await getBranch(cart.branchId,signal)] : branch ? [branch] : []
                             : (await getActiveBranches(signal)).filter(candidate=>candidate.active)
                                 .sort((a,b)=>Number(b.id===branch?.id)-Number(a.id===branch?.id)||a.id-b.id);
-                        let result:{covered:boolean;availableNow:boolean;branch?:Branch}={covered:false,availableNow:false};
+                        let result:LocationAvailability={covered:false,availableNow:false};
                         let failed=false;
                         for(const candidate of candidates) {
                             if (!current()) return;
                             try {
-                                const checked = await apiClient<{covered:boolean;availableNow:boolean}>("/api/storefront/delivery/location-check", {
-                                    method:"POST", credentials:"omit", signal,
-                                    body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point})
+                                const check = () => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
+                                    method:"POST", credentials:"omit", signal:AbortSignal.any([signal,AbortSignal.timeout(8000)]),
+                                    body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point,
+                                        serviceDate:previousPreference?.date, preferredArrival:previousPreference?.time})
                                 });
+                                let checked:LocationAvailability;
+                                try {checked=await check();}
+                                catch(error) {
+                                    if (!(error instanceof ApiError) || error.status !== 429 || signal.aborted) throw error;
+                                    await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(5000,Math.max(1000,error.retryAfterMs??1500))));
+                                    if (!current() || signal.aborted) throw error;
+                                    checked=await check();
+                                }
                                 if (checked.availableNow && checked.covered) {result={...checked,branch:candidate}; break;}
-                                if (checked.covered && !result.covered) result={...checked,branch:candidate};
+                                if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired))
+                                    result={...checked,branch:candidate};
                             } catch {failed=true; if(signal.aborted) break;}
                         }
                         if (!current()) return;
-                        if (failed && !result.availableNow) throw new Error("Incomplete coverage check");
+                        if (failed && !result.covered) throw new Error("Incomplete coverage check");
                         setLocationAvailability(result);
                         if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
-                        if (!result.availableNow) {setMessage("Delivery is not available right now. You can schedule for later or choose pickup."); return;}
+                        if (!result.availableNow && !result.menuCheckRequired) {
+                            setMessage(previousPreference
+                                ? "Your requested delivery time is not available at this address. Choose another time or pickup."
+                                : failed ? "We couldn't confirm current delivery. You can check another date or choose pickup."
+                                : "Delivery is not available right now. You can schedule for later or choose pickup.");
+                            return;
+                        }
+                        destinationBranch = result.branch?.id ?? destinationBranch;
                         if (result.branch && result.branch.id !== branch?.id) saveBranch(result.branch);
                     } catch {
                         if (current()) setMessage("We couldn't check delivery at this location. Please try again.");
                         return;
                     } finally {finishAreaRequest(controller);}
                 }
-                setDeliveryLocationDraft({...location, point});
+                setDeliveryLocationDraft({...location, point,
+                    arrivalPreference: modernDeliveryEnabled(features)
+                        ? rebindDeliveryPreference(previousDraft,owner,destinationBranch) : undefined});
                 router.push(browseHref);
             }
             return;
@@ -861,7 +892,10 @@ function DeliveryFlow() {
             if (leftPage.current || checkoutIdentityGeneration()!==browserGeneration || revision.current !== requestRevision ||
                 checked.request.branchId !== parseCart(getCartSnapshot()).branchId ||
                 checked.fingerprint !== createCartFingerprint(parseCart(getCartSnapshot()).items)) return;
-            if (parseBusinessTimestamp(price.expiresAt).getTime() <= Date.now()) {
+            const window = quote?.provisionalWindows.find(candidate=>candidate.id===draft.windowId);
+            const promised = displayedDeliveryArrival(window,price,true);
+            if (parseBusinessTimestamp(price.expiresAt).getTime() <= Date.now()
+                || modernDeliveryEnabled(features) && (!promised || !deliveryWindowIsFuture(promised))) {
                 setCheckoutMessage("Delivery estimate changed. Checking the next available arrival.");
                 setArrivalClock(Date.now()); lastAutoQuoteKey.current = ""; setQuoteRefresh(value => value+1);
                 return;
@@ -1092,7 +1126,11 @@ function DeliveryFlow() {
     const preference = getDeliveryLocationDraft()?.arrivalPreference;
     const selectedArrival = quote?.provisionalWindows.find(window => window.id === selectedWindowId);
     const authoritativeArrival = displayedDeliveryArrival(selectedArrival, accepted?.quote, true);
-    const arrivalDeadline = authoritativeArrival ? deliveryWindowDeadline(accepted ? {...authoritativeArrival, paymentDeadline: undefined} : authoritativeArrival) : Infinity;
+    // Keep the capacity cutoff even after pricing; token expiry alone cannot
+    // extend the time available to initiate payment.
+    const arrivalDeadline = selectedArrival ? Math.min(
+        deliveryWindowDeadline(selectedArrival),
+        authoritativeArrival ? deliveryWindowDeadline({...authoritativeArrival, paymentDeadline: undefined}) : Infinity) : Infinity;
     const scheduledDeadline = preference ? Date.parse(preference.date + "T" + preference.time + ":00+05:30") : Infinity;
     const acceptedDeadline = accepted ? parseBusinessTimestamp(accepted.quote.expiresAt).getTime() : Infinity;
     const windowExpired = !!selectedArrival && arrivalDeadline <= arrivalClock;
@@ -1236,6 +1274,7 @@ function DeliveryFlow() {
     const locationMap = <DeliveryMap center={devicePoint ?? (branch?.latitude != null && branch.longitude != null
         ? {latitude: branch.latitude, longitude: branch.longitude} : undefined)}
         points={devicePoint ? [devicePoint] : []}
+        onVerificationChange={reportVisiblePin}
         onPick={point => {
             if (savingAddress.current || checkoutBusy.current || switching) return;
             locationRestoreHandled.current = true;
@@ -1355,13 +1394,15 @@ function DeliveryFlow() {
                             {locationState === "unavailable" && <p role="status">Location is unavailable or permission was declined. Choose the delivery spot on the map.</p>}
                             {mapOpen && (!chooseLocationFirst || modernDelivery) && <div className={chooseLocationFirst ? styles.inlinePickerMap : undefined}>{locationMap}</div>}
                             {mapOpen && devicePoint && <button type="button" className={chooseLocationFirst ? `${styles.action} ${styles.confirmPin}` : styles.outline}
-                                disabled={savingPin || locationState === "locating"}
-                                onClick={() => {setPinRevision(value=>value+1);setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
+                                disabled={savingPin || locationState === "locating" || !canConfirmPin}
+                                onClick={() => {if (!canConfirmPin) return; setPinRevision(value=>value+1);setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
                             {devicePoint && <p role="status" className={styles.locationStatus}>{pinNeedsConfirmation ? "Delivery pin placed. Confirm its position." : "Delivery location selected."}</p>}
                             {pinNeedsConfirmation && gpsAccuracy !== null && <p role="status" className={styles.hint}>
                                 GPS accuracy: approximately {gpsAccuracy} m. {gpsAccuracy > 50 ? "This location may be inaccurate. Zoom in and move the pin to the exact entrance." : "Check the pin is at the correct entrance."}
                             </p>}
-                            {pinNeedsConfirmation && locationState !== "locating" && <p className={styles.hint}>Check the pin on the map and confirm your delivery location.</p>}
+                            {pinNeedsConfirmation && locationState !== "locating" && <p className={styles.hint}>{canConfirmPin
+                                ? "Check the pin on the map and confirm your delivery location."
+                                : "Wait for the street map to load and keep the pin in view before confirming."}</p>}
                             {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
                                 && address.addressLine === addressLine && address.locality === locality && address.postalCode === postalCode
                                 && (address.latitude !== devicePoint.latitude || address.longitude !== devicePoint.longitude))
@@ -1435,12 +1476,14 @@ function DeliveryFlow() {
                             </>}
                         </form>
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
-                            {locationAvailability.covered && !locationAvailability.availableNow && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
+                            {locationAvailability.covered && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
                                 if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
                                 if (locationAvailability.branch && locationAvailability.branch.id !== branch?.id) saveBranch(locationAvailability.branch);
-                                setDeliveryLocationDraft({owner: observedPhone.current ?? undefined, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint});
+                                const owner=observedPhone.current ?? undefined;
+                                const arrivalPreference=rebindDeliveryPreference(getDeliveryLocationDraft(),owner,locationAvailability.branch?.id??branch?.id);
+                                setDeliveryLocationDraft({owner, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint,arrivalPreference});
                                 router.push("/delivery/check?schedule=1");
-                            }}>Schedule for later</button>}
+                            }}>{getDeliveryLocationDraft()?.arrivalPreference ? "Choose another delivery time" : "Schedule for later"}</button>}
                             {!locationAvailability.availableNow && <Link href="/menu" className={styles.back} onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup</Link>}
                         </div>}
                         {(message || deliveryRecovery) && <div className={deliveryRecovery ? styles.unavailable : styles.result}>

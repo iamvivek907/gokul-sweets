@@ -10,7 +10,7 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick}: {
+export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
@@ -19,6 +19,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     readOnly?: boolean;
     onMovePoint?: (index: number, point: DeliveryPoint) => void;
     onPick: (point: DeliveryPoint) => void;
+    onVerificationChange?: (visiblePin: DeliveryPoint | null) => void;
 }) {
     const element = useRef<HTMLDivElement>(null);
     const picker = useRef(onPick);
@@ -29,7 +30,17 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const [imageryReady, setImageryReady] = useState(false);
     const pickReady = useRef(false);
     const retryTiles = useRef<(() => void) | null>(null);
+    const verify = useRef(onVerificationChange);
+    const visiblePoint = useRef<DeliveryPoint | undefined>(points[0]);
+    const refreshVerification = useRef<(() => void) | null>(null);
+    const pointLatitude = points[0]?.latitude, pointLongitude = points[0]?.longitude;
     useEffect(() => {picker.current = onPick;}, [onPick]);
+    useEffect(() => {verify.current = onVerificationChange;}, [onVerificationChange]);
+    useEffect(() => {
+        visiblePoint.current = pointLatitude == null || pointLongitude == null
+            ? undefined : {latitude:pointLatitude,longitude:pointLongitude};
+        refreshVerification.current?.();
+    }, [pointLatitude,pointLongitude]);
 
     useEffect(() => {
         let stopped = false;
@@ -55,7 +66,11 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                 }
                 pickReady.current = ready && zoom >= 14;
                 setCanPick(pickReady.current); setImageryReady(ready); setUnavailable(failed);
+                const point = visiblePoint.current;
+                verify.current?.(pickReady.current && point
+                    && instance.getBounds().contains([point.latitude,point.longitude]) ? point : null);
             };
+            refreshVerification.current = updateCanPick;
             const layer = leaflet.tileLayer(tiles, {
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -74,8 +89,9 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                 picker.current({latitude: point.lat, longitude: point.lng});
             });
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
-        }).catch(() => {if (!stopped) setUnavailable(true);});
-        return () => {stopped = true; pickReady.current = false; retryTiles.current = null; current?.remove();};
+        }).catch(() => {if (!stopped) {setUnavailable(true);verify.current?.(null);}});
+        return () => {stopped = true; pickReady.current = false; retryTiles.current = null;
+            refreshVerification.current = null; verify.current?.(null); current?.remove();};
     }, [readOnly]);
 
     const centreLatitude = center?.latitude;

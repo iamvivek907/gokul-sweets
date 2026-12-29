@@ -57,8 +57,14 @@ export function displayedDeliveryArrival<T extends ArrivalWindow>(window: T | un
     if (!usable || !window) return undefined;
     if (!confirmed) return window;
     if (confirmed.windowId !== window.id) return undefined;
+    // The signed price is not permission to start payment beyond the earlier
+    // capacity cutoff (including during a rolling backend deployment).
+    const expiry = deliveryWindowDeadline({...confirmed, id: window.id, paymentDeadline: confirmed.expiresAt});
+    const capacityDeadline = window.paymentDeadline ? deliveryWindowDeadline(window) : Infinity;
+    const cutoff = Math.min(expiry, capacityDeadline);
     return {...window, serviceDate: confirmed.serviceDate, startsAt: confirmed.startsAt,
-        endsAt: confirmed.endsAt, earliestArrivalAt: confirmed.earliestArrivalAt, paymentDeadline: confirmed.expiresAt};
+        endsAt: confirmed.endsAt, earliestArrivalAt: confirmed.earliestArrivalAt,
+        paymentDeadline: capacityDeadline < expiry ? new Date(cutoff).toISOString() : confirmed.expiresAt};
 }
 
 export function deliveryRecoveryRequired(expired: boolean, hasQuote: boolean, hasSelectedWindow: boolean) {
@@ -90,4 +96,10 @@ export function deliveryPriceRejection(status?: DeliveryPriceStatus | null, mini
         case "DELIVERY_UNAVAILABLE": return "Delivery is unavailable for this cart right now. Try again or switch to pickup.";
         default: return "";
     }
+}
+
+/** A changed address invalidates reservations, not the customer's requested arrival. */
+export function rebindDeliveryPreference(previous: {owner: string | undefined; arrivalPreference?: ArrivalPreference} | undefined, owner: string | undefined, branchId: number | undefined): ArrivalPreference | undefined {
+    return previous?.owner === owner && previous?.arrivalPreference && branchId
+        ? {...previous.arrivalPreference, branchId} : undefined;
 }

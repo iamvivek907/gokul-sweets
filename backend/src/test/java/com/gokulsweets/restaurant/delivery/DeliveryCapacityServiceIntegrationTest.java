@@ -153,6 +153,23 @@ class DeliveryCapacityServiceIntegrationTest {
                         mock(PaymentRoutingService.class),
                         new PhonePeProperties());
         assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        // A scheduled request can be checked before today's delivery hours open.
+        var scheduledLocation =
+                new DeliveryCapacityService.LocationRequest(
+                        branch, "226001", 26.85, 80.94, TODAY, LocalTime.of(11, 30));
+        assertThat(openService.locationAvailability(scheduledLocation).availableNow()).isTrue();
+        assertThat(
+                        openService
+                                .locationAvailability(
+                                        new DeliveryCapacityService.LocationRequest(
+                                                branch,
+                                                "226001",
+                                                26.85,
+                                                80.94,
+                                                TODAY,
+                                                LocalTime.of(12, 30)))
+                                .availableNow())
+                .isFalse();
         var pausedZone =
                 zones.configure(
                         branch,

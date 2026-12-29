@@ -188,6 +188,17 @@ public class DeliveryAcceptedQuoteService {
                             DeliveryCapacityService.latestPaymentAt(window, prepared.road())
                                     .atZone(clock.getZone())
                                     .toEpochSecond());
+            // The provider needs time to open and complete hosted payment before the
+            // rider's latest payable time. Use the same cutoff as the capacity quote.
+            if (prepared.paymentInitiationDeadline() != null)
+                expiry =
+                        Math.min(
+                                expiry,
+                                prepared.paymentInitiationDeadline()
+                                        .atZone(clock.getZone())
+                                        .toEpochSecond());
+            if (expiry <= Instant.now(clock).getEpochSecond())
+                throw new IllegalStateException("Delivery estimate expired. Check delivery again.");
             String token =
                     expiry
                             + "."

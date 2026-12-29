@@ -17,6 +17,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
 import java.util.Objects;
 
 /** Internal, provisional price and eligibility check for a selected delivery window. */
@@ -185,7 +186,8 @@ public class DeliveryOrderPreparationService {
                     calculation.withPaymentFee(price, branch, assessment.fee(), collectTax),
                     selected,
                     assessment,
-                    road);
+                    road,
+                    quote.paymentDeadlines().get(windowId));
         } finally {
             MethodTiming.finish(
                     started,
@@ -207,7 +209,17 @@ public class DeliveryOrderPreparationService {
             OrderCalculationResult price,
             DeliveryCapacityService.Window window,
             DeliveryEconomicsService.Assessment economics,
-            ZoneLookupService.Offer road) {
+            ZoneLookupService.Offer road,
+            LocalDateTime paymentInitiationDeadline) {
+        public Prepared(
+                ValidatedOrderData validated,
+                OrderCalculationResult price,
+                DeliveryCapacityService.Window window,
+                DeliveryEconomicsService.Assessment economics,
+                ZoneLookupService.Offer road) {
+            this(validated, price, window, economics, road, null);
+        }
+
         public Prepared(
                 ValidatedOrderData validated,
                 OrderCalculationResult price,

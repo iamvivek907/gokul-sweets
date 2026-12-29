@@ -30,6 +30,8 @@ import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /** Coordinates delivery capacity operations. */
 @Service
@@ -39,6 +41,9 @@ public class DeliveryCapacityService {
 
     /** Time allowed to reach the payment page after reserving a PhonePe delivery window. */
     private static final Duration PHONEPE_CHECKOUT_HANDOFF = Duration.ofMinutes(1);
+
+    private static final int LOCATION_PROBE_LIMIT = 12;
+    private static final long LOCATION_PROBE_NANOS = Duration.ofSeconds(2).toNanos();
 
     private final EnhancementProperties flags;
 
@@ -359,6 +364,13 @@ ORDER BY z.id
             // overlapping operational area, and ambiguous operational policies remain unavailable.
             if (matches.size() != 1) return new LocationAvailability(true, false);
             var now = LocalDateTime.now(inventoryClock);
+            boolean scheduled = request.preferredArrival() != null;
+            LocalDate date = scheduled ? request.serviceDate() : now.toLocalDate();
+            if (date == null || date.isBefore(now.toLocalDate())
+                    || date.isAfter(now.toLocalDate().plusDays(30))
+                    || date.isAfter(now.toLocalDate()) && !flags.isPlannedDeliveryProduction()
+                    || scheduled && !date.atTime(request.preferredArrival()).isAfter(now))
+                return new LocationAvailability(true, false);
             var road = roadResult == null ? null : roadResult.candidates().getFirst();
             long transit = road == null ? 0 : road.travelSeconds() + road.preparationMins() * 60L;
             long paymentLead =
@@ -375,8 +387,9 @@ SELECT EXISTS (
  JOIN branches b ON b.id=z.branch_id
  WHERE z.id=? AND w.service_date=? AND NOT w.paused AND w.reserved_count<w.rider_capacity
  AND NOT z.rider_paused AND b.operational
- AND ?::time >= b.opening_time AND ?::time < b.closing_time
- AND ?::time >= z.opens_at AND ?::time < z.closes_at
+ AND (? OR (?::time >= b.opening_time AND ?::time < b.closing_time
+ AND ?::time >= z.opens_at AND ?::time < z.closes_at))
+ AND (NOT ? OR (?::time >= w.starts_at AND ?::time < w.ends_at))
  AND w.starts_at>=z.opens_at AND w.ends_at<=z.closes_at
  AND w.starts_at>=b.opening_time AND w.ends_at<=b.closing_time
  AND ?::timestamp < w.service_date+w.ends_at
@@ -393,11 +406,21 @@ SELECT EXISTS (
 """,
                                     Boolean.class,
                                     matches.getFirst(),
-                                    Date.valueOf(now.toLocalDate()),
+                                    Date.valueOf(date),
+                                    scheduled,
                                     Time.valueOf(now.toLocalTime()),
                                     Time.valueOf(now.toLocalTime()),
                                     Time.valueOf(now.toLocalTime()),
                                     Time.valueOf(now.toLocalTime()),
+                                    scheduled,
+                                    Time.valueOf(
+                                            scheduled
+                                                    ? request.preferredArrival()
+                                                    : now.toLocalTime()),
+                                    Time.valueOf(
+                                            scheduled
+                                                    ? request.preferredArrival()
+                                                    : now.toLocalTime()),
                                     now.plusSeconds(transit + paymentLead),
                                     road != null,
                                     now.plusSeconds(paymentLead),
@@ -415,7 +438,7 @@ SELECT EXISTS (
 SELECT p.id, p.sale_mode, p.minimum_weight_grams FROM delivery_zone_products zp
 JOIN branch_products bp ON bp.branch_id=? AND bp.product_id=zp.product_id AND bp.available
 JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
-WHERE zp.zone_id=? ORDER BY p.id
+WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
 """,
                             (rs, row) ->
                                     new CreateOrderItemRequest(
@@ -434,20 +457,15 @@ WHERE zp.zone_id=? ORDER BY p.id
                             request.branchId(),
                             locality,
                             request.postalCode(),
-                            now.toLocalDate(),
+                            date,
                             portions,
                             latitude,
-                            longitude);
-            for (int i = 0; i < portions.size(); i += 10) {
-                var group = portions.subList(i, Math.min(i + 10, portions.size()));
-                if (previewHasWindow(probe, roadResult, group, null))
-                    return new LocationAvailability(true, true);
-                if (group.size() > 1)
-                    for (var item : group)
-                        if (previewHasWindow(probe, roadResult, List.of(item), null))
-                            return new LocationAvailability(true, true);
-            }
-            return new LocationAvailability(true, false);
+                            longitude,
+                            request.preferredArrival());
+            return probeLocationProducts(
+                    portions,
+                    group -> previewHasWindow(probe, roadResult, group, request.preferredArrival()),
+                    System::nanoTime);
         } finally {
             MethodTiming.finish(
                     started,
@@ -456,15 +474,67 @@ WHERE zp.zone_id=? ORDER BY p.id
         }
     }
 
+    /**
+     * Bounded advisory catalogue scan. If the budget is exhausted, coverage and coarse
+     * capacity have been checked but the menu must establish individual availability.
+     */
+    static LocationAvailability probeLocationProducts(
+            List<CreateOrderItemRequest> portions,
+            Predicate<List<CreateOrderItemRequest>> eligible,
+            LongSupplier ticker) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "probeLocationProducts(List<CreateOrderItemRequest>,Predicate<List<CreateOrderItemRequest>>,LongSupplier)");
+        try {
+            long began = ticker.getAsLong();
+            int probes = 0;
+            for (int i = 0; i < portions.size(); i += 10) {
+                var group = portions.subList(i, Math.min(i + 10, portions.size()));
+                if (probes >= LOCATION_PROBE_LIMIT
+                        || ticker.getAsLong() - began >= LOCATION_PROBE_NANOS)
+                    return new LocationAvailability(true, false, true);
+                probes++;
+                if (eligible.test(group)) return new LocationAvailability(true, true);
+                if (group.size() > 1)
+                    for (var item : group) {
+                        if (probes >= LOCATION_PROBE_LIMIT
+                                || ticker.getAsLong() - began >= LOCATION_PROBE_NANOS)
+                            return new LocationAvailability(true, false, true);
+                        probes++;
+                        if (eligible.test(List.of(item)))
+                            return new LocationAvailability(true, true);
+                    }
+            }
+            return new LocationAvailability(true, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityService.class,
+                    "probeLocationProducts(List<CreateOrderItemRequest>,Predicate<List<CreateOrderItemRequest>>,LongSupplier)");
+        }
+    }
+
     /** Confirmed map point and selected branch; independent of the shopping cart. */
     public record LocationRequest(
             @Positive long branchId,
             @NotBlank @Pattern(regexp = "[0-9]{6}") String postalCode,
             @NotNull Double latitude,
-            @NotNull Double longitude) {}
+            @NotNull Double longitude,
+            LocalDate serviceDate,
+            LocalTime preferredArrival) {
+        public LocationRequest(long branchId, String postalCode, Double latitude, Double longitude) {
+            this(branchId, postalCode, latitude, longitude, null, null);
+        }
+    }
 
-    /** Coverage and current capacity are separate; individual dishes are checked when browsing. */
-    public record LocationAvailability(boolean covered, boolean availableNow) {}
+    /** Menu-check-required is not a promise of stock; the catalogue performs the remaining checks. */
+    public record LocationAvailability(
+            boolean covered, boolean availableNow, boolean menuCheckRequired) {
+        public LocationAvailability(boolean covered, boolean availableNow) {
+            this(covered, availableNow, false);
+        }
+    }
 
     /**
      * Read-only, bounded menu preview. Evaluate the route once per batch, then use the same

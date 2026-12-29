@@ -87,3 +87,21 @@ test('delivery date range honours independent planned-delivery flag without chan
  assert.equal(deliverySchedulingDays({futureOrderingDays:7,plannedDeliveryProduction:true}),7);
  assert.equal(deliverySchedulingDays({futureOrderingDays:7}),7,'older backend compatibility');
 });
+
+test('signed price cannot extend the earlier capacity payment initiation deadline',()=>{
+ const {displayedDeliveryArrival,deliveryWindowIsFuture}=exportsObject;
+ const original={...windows[0],paymentDeadline:'2026-12-23T12:11:40'};
+ const confirmed={windowId:original.id,serviceDate:original.serviceDate,startsAt:original.startsAt,endsAt:original.endsAt,expiresAt:'2026-12-23T06:46:00Z'};
+ const now=Date.parse('2026-12-23T06:43:00Z');
+ assert.equal(deliveryWindowIsFuture(original,now),false);
+ assert.equal(deliveryWindowIsFuture(displayedDeliveryArrival(original,confirmed,true),now),false);
+ assert.equal(deliveryWindowIsFuture(displayedDeliveryArrival(original,{...confirmed,expiresAt:'2026-12-23T06:40:00Z'},true),now),false);
+});
+
+test('changing a delivery address retains the date and time only within the same account',()=>{
+ const {rebindDeliveryPreference}=exportsObject;
+ const previous={owner:'+919999999999',arrivalPreference:{branchId:1,date:'2026-12-30',time:'18:30'}};
+ assert.deepEqual({...rebindDeliveryPreference(previous,previous.owner,2)},{branchId:2,date:'2026-12-30',time:'18:30'});
+ assert.equal(rebindDeliveryPreference(previous,'+918888888888',2),undefined);
+ assert.equal(rebindDeliveryPreference(previous,previous.owner,undefined),undefined);
+});

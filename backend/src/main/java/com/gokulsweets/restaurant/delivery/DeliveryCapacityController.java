@@ -121,6 +121,10 @@ public class DeliveryCapacityController {
     private final java.util.concurrent.Semaphore menuPreviewPermits =
             new java.util.concurrent.Semaphore(2);
 
+    // Location checks cannot occupy the catalogue preview's two permits.
+    private final java.util.concurrent.Semaphore locationCheckPermits =
+            new java.util.concurrent.Semaphore(1);
+
     /** Checks a confirmed location before the customer browses or builds a cart. */
     @PostMapping("/api/storefront/delivery/location-check")
     public ResponseEntity<DeliveryCapacityService.LocationAvailability> locationCheck(
@@ -131,12 +135,12 @@ public class DeliveryCapacityController {
                         "locationCheck(DeliveryCapacityService.LocationRequest)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
-            if (!menuPreviewPermits.tryAcquire())
+            if (!locationCheckPermits.tryAcquire())
                 return ResponseEntity.status(429).header("Retry-After", "5").build();
             try {
                 return ResponseEntity.ok(capacity.locationAvailability(request));
             } finally {
-                menuPreviewPermits.release();
+                locationCheckPermits.release();
             }
         } finally {
             MethodTiming.finish(
