@@ -177,7 +177,18 @@ public class DeliveryAcceptedQuoteService {
      */
     @Transactional(readOnly = true)
     public Quote preview(DeliveryOrderCreationService.CreateRequest request) {
-        return preview(request, false);
+        final long started =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class,
+                        "preview(DeliveryOrderCreationService.CreateRequest)");
+        try {
+            return preview(request, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "preview(DeliveryOrderCreationService.CreateRequest)");
+        }
     }
 
     /** Bind the reviewed checkout to its verified or guest identity mode. */
@@ -186,7 +197,7 @@ public class DeliveryAcceptedQuoteService {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
-                        "preview(DeliveryOrderCreationService.CreateRequest)");
+                        "preview(DeliveryOrderCreationService.CreateRequest,boolean)");
         try {
             requireEnabled();
             DeliveryOrderCreationService.validate(request);
@@ -261,7 +272,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "preview(DeliveryOrderCreationService.CreateRequest)");
+                    "preview(DeliveryOrderCreationService.CreateRequest,boolean)");
         }
     }
 
@@ -292,7 +303,18 @@ public class DeliveryAcceptedQuoteService {
             DeliveryEconomicsService.Assessment economics,
             DeliveryCapacityService.Window window,
             ZoneLookupService.Offer road) {
-        accept(request, price, economics, window, road, false);
+        final long started =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class,
+                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+        try {
+            accept(request, price, economics, window, road, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+        }
     }
 
     /** A verified quote cannot become a guest order, or vice versa. */
@@ -306,7 +328,7 @@ public class DeliveryAcceptedQuoteService {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
-                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer,boolean)");
         try {
             requireEnabled();
             String token = request.acceptedQuoteToken();
@@ -346,7 +368,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer,boolean)");
         }
     }
 
