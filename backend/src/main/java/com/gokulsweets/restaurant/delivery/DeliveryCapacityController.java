@@ -165,7 +165,7 @@ public class DeliveryCapacityController {
         long started =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
-                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
+                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime,boolean)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             if (!menuPreviewPermits.tryAcquire())
@@ -182,7 +182,7 @@ public class DeliveryCapacityController {
             MethodTiming.finish(
                     started,
                     DeliveryCapacityController.class,
-                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
+                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime,boolean)");
         }
     }
 

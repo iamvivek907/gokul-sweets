@@ -301,20 +301,40 @@ WHERE own.order_id=? AND own.environment=? AND s.token_digest=?
      * @param token the token
      */
     public void bindNewOrder(Long orderId, String checkoutPhone, String token) {
-        bindNewOrder(orderId, checkoutPhone, token, false);
+        long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String)");
+        try {
+            bindNewOrder(orderId, checkoutPhone, token, false);
+        } finally {
+            MethodTiming.finish(
+                    started, VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String)");
+        }
     }
 
     /** Require the live identity checked at delivery creation to remain bound at commit. */
     public void bindNewDeliveryOrder(
             Long orderId, String checkoutPhone, String token, boolean verified) {
-        bindNewOrder(orderId, checkoutPhone, token, verified);
+        long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class,
+                        "bindNewDeliveryOrder(Long,String,String,boolean)");
+        try {
+            bindNewOrder(orderId, checkoutPhone, token, verified);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    VerifiedOrderOwnership.class,
+                    "bindNewDeliveryOrder(Long,String,String,boolean)");
+        }
     }
 
+    /** Bind a matching live subject; require a successful write when verification is mandatory. */
     private void bindNewOrder(
             Long orderId, String checkoutPhone, String token, boolean requireBinding) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
-                        VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String)");
+                        VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String,boolean)");
         try {
             requireCheckoutIdentity(checkoutPhone, token);
             if (!canBind(checkoutPhone, token)) {
@@ -356,7 +376,7 @@ WHERE own.order_id=? AND own.environment=? AND s.token_digest=?
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     VerifiedOrderOwnership.class,
-                    "bindNewOrder(Long,String,String)");
+                    "bindNewOrder(Long,String,String,boolean)");
         }
     }
 

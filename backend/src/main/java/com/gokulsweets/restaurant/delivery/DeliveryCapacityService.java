@@ -545,14 +545,24 @@ WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
      * product, stock, service-hours and rider checks as checkout for each minimum portion.
      */
     public MenuPreview menuPreview(QuoteRequest request, LocalTime preferredArrival) {
-        return menuPreview(request, preferredArrival, false);
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+        try {
+            return menuPreview(request, preferredArrival, false);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+        }
     }
 
+    /** Return a bounded progressive result or a complete menu preview for the requested scope. */
     public MenuPreview menuPreview(
             QuoteRequest request, LocalTime preferredArrival, boolean progressive) {
         long started =
                 MethodTiming.start(
-                        DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+                        DeliveryCapacityService.class,
+                        "menuPreview(QuoteRequest,LocalTime,boolean)");
         try {
             requireEnabled();
             var today = LocalDate.now(inventoryClock);
@@ -609,7 +619,9 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
                     System::nanoTime);
         } finally {
             MethodTiming.finish(
-                    started, DeliveryCapacityService.class, "menuPreview(QuoteRequest,LocalTime)");
+                    started,
+                    DeliveryCapacityService.class,
+                    "menuPreview(QuoteRequest,LocalTime,boolean)");
         }
     }
 
@@ -622,42 +634,54 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             java.util.function.Predicate<List<CreateOrderItemRequest>> eligible,
             boolean progressive,
             java.util.function.LongSupplier ticker) {
-        long started = ticker.getAsLong();
-        int checks = 0;
-        var available = new ArrayList<Long>();
-        var checked = new java.util.HashSet<Long>();
-        for (int i = 0; i < candidates.size(); i += 10) {
-            if (progressive
-                    && !checked.isEmpty()
-                    && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L)) break;
-            var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
-            checks++;
-            if (eligible.test(group)) {
-                group.forEach(
-                        item -> {
-                            available.add(item.productId());
-                            checked.add(item.productId());
-                        });
-            } else if (group.size() == 1) {
-                checked.add(group.getFirst().productId());
-            } else {
-                for (var item : group) {
-                    if (progressive
-                            && !checked.isEmpty()
-                            && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L))
-                        break;
-                    checks++;
-                    if (eligible.test(List.of(item))) available.add(item.productId());
-                    checked.add(item.productId());
+        long timing =
+                MethodTiming.start(
+                        DeliveryCapacityService.class,
+                        "probeMenuProducts(List<CreateOrderItemRequest>,java.util.function.Predicate<List<CreateOrderItemRequest>>,boolean,java.util.function.LongSupplier)");
+        try {
+            long started = ticker.getAsLong();
+            int checks = 0;
+            var available = new ArrayList<Long>();
+            var checked = new java.util.HashSet<Long>();
+            for (int i = 0; i < candidates.size(); i += 10) {
+                if (progressive
+                        && !checked.isEmpty()
+                        && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L))
+                    break;
+                var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
+                checks++;
+                if (eligible.test(group)) {
+                    group.forEach(
+                            item -> {
+                                available.add(item.productId());
+                                checked.add(item.productId());
+                            });
+                } else if (group.size() == 1) {
+                    checked.add(group.getFirst().productId());
+                } else {
+                    for (var item : group) {
+                        if (progressive
+                                && !checked.isEmpty()
+                                && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L))
+                            break;
+                        checks++;
+                        if (eligible.test(List.of(item))) available.add(item.productId());
+                        checked.add(item.productId());
+                    }
                 }
             }
+            return new MenuPreview(
+                    List.copyOf(available),
+                    candidates.stream()
+                            .map(CreateOrderItemRequest::productId)
+                            .filter(id -> !checked.contains(id))
+                            .toList());
+        } finally {
+            MethodTiming.finish(
+                    timing,
+                    DeliveryCapacityService.class,
+                    "probeMenuProducts(List<CreateOrderItemRequest>,java.util.function.Predicate<List<CreateOrderItemRequest>>,boolean,java.util.function.LongSupplier)");
         }
-        return new MenuPreview(
-                List.copyOf(available),
-                candidates.stream()
-                        .map(CreateOrderItemRequest::productId)
-                        .filter(id -> !checked.contains(id))
-                        .toList());
     }
 
     /** A shared valid interval proves eligibility for every constituent minimum portion. */
