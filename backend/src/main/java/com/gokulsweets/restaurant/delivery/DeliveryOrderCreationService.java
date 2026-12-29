@@ -97,7 +97,8 @@ public class DeliveryOrderCreationService {
                 throw new IllegalStateException("Delivery order creation is disabled.");
             validate(request);
             boolean verified =
-                    ownership.requireDeliveryCheckoutIdentity(request.customerPhone(), identityToken);
+                    ownership.requireDeliveryCheckoutIdentity(
+                            request.customerPhone(), identityToken);
             if (request.reservationReleaseKey() != null) lockAttempt(idempotencyKey);
             long attemptDeadline =
                     request.reservationReleaseKey() == null

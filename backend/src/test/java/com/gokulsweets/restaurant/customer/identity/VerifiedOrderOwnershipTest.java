@@ -136,14 +136,12 @@ class VerifiedOrderOwnershipTest {
         String token = "a".repeat(64);
         assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", null)).isFalse();
         verifyNoInteractions(jdbc);
-        when(jdbc.queryForList(
-                        anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
+        when(jdbc.queryForList(anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
                 .thenReturn(java.util.List.of("+919876543210"));
         assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", token)).isTrue();
         assertThatThrownBy(() -> ownership.requireDeliveryCheckoutIdentity("9123456789", token))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        when(jdbc.queryForList(
-                        anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
+        when(jdbc.queryForList(anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
                 .thenReturn(java.util.List.of());
         assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", token)).isFalse();
     }
