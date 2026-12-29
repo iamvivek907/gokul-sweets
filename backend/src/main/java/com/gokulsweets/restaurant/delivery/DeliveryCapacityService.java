@@ -758,6 +758,9 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
         }
     }
 
+    /** Branch opening time and whether both branch and zone are currently open. */
+    private record OperatingHours(LocalTime branchOpens, boolean openNow) {}
+
     /** Product identifiers with an eligible, unreserved delivery interval. */
     public record MenuPreview(List<Long> availableProductIds, List<Long> uncheckedProductIds) {
         public MenuPreview(List<Long> availableProductIds) {
@@ -942,8 +945,6 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             boolean modernStorefront =
                     flags.isFuturisticStorefrontV2() || flags.isCheckoutExperienceV2();
             boolean modernCurrentMenu = pinned && modernStorefront;
-            /** Branch opening time and whether both branch and zone are currently open. */
-            record OperatingHours(LocalTime branchOpens, boolean openNow) {}
             var openingTimes =
                     jdbc.query(
                             """
