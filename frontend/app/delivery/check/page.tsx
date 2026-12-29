@@ -28,6 +28,7 @@ import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {getActiveBranches, getBranch} from "@/services/branchApi";
 import type {Branch} from "@/types/branch";
 import {apiClient, ApiError} from "@/services/apiClient";
+import {readDeliveryAvailability} from "@/services/deliveryAvailabilityRead";
 import {prospectiveDeliveryCart} from "@/lib/deliveryCartChange";
 import {createCartFingerprint} from "@/lib/cartFingerprint";
 import {getStoredBranchSnapshot, parseStoredBranch, saveBranch} from "@/lib/branchStorage";
@@ -113,6 +114,7 @@ function DeliveryFlow() {
     const lastAutoQuoteKey = useRef("");
     const [pending, setPending] = useState(false);
     const [quote, setQuote] = useState<Quote | null>(null);
+    const [asapBrowseOffered, setAsapBrowseOffered] = useState(false);
     const [alternative, setAlternative] = useState<{option: DeliveryOption; request: CapacityCheckRequest; fingerprint: string}>();
     const [switching, setSwitching] = useState(false);
     const [message, setMessage] = useState("");
@@ -195,7 +197,7 @@ function DeliveryFlow() {
         autoPriceKey.current = "";
         revision.current++;
         setLocationSaveFailure(null);
-        setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
+        setQuote(null); setAsapBrowseOffered(false); setChecked(null); setSelectedWindowId(null); setAccepted(null);
         setCheckoutMessage(""); checkoutAttempt.current = null;
     }, [forgetAreaRequest]);
 
@@ -333,7 +335,7 @@ function DeliveryFlow() {
             setLocationSaveFailure(null);
             setLocationAvailability(null);
             setPending(false);
-            setQuote(null); setChecked(null); setSelectedWindowId(null); setAccepted(null);
+            setQuote(null); setAsapBrowseOffered(false); setChecked(null); setSelectedWindowId(null); setAccepted(null);
             setMessage("Your branch or cart changed. Check delivery availability again.");
         });
     }, [activeCartKey]);
@@ -773,20 +775,12 @@ function DeliveryFlow() {
                         // consume the entire shared deadline before its neighbour is queried.
                         const checkCandidate = async (candidate: Branch, wave: AbortSignal) => {
                             const branchSignal = AbortSignal.any([signal, wave, AbortSignal.timeout(candidates.length === 1 ? 20_000 : 10_000)]);
-                            const check = () => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
-                                method:"POST", credentials:"omit", signal:AbortSignal.any([branchSignal,AbortSignal.timeout(8000)]),
+                            const checked = await readDeliveryAvailability(attemptSignal => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
+                                method:"POST", credentials:"omit", signal:attemptSignal,
                                 body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point,
                                     serviceDate:previousPreference?.date, preferredArrival:previousPreference?.time})
-                            });
-                            for (let attempt = 0; ; attempt++) {
-                                try {return {...await check(),branch:candidate};}
-                                catch(error) {
-                                    if (attempt >= 2 || !(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || branchSignal.aborted) throw error;
-                                    const wait = Math.min(5000, Math.max(1000, error.retryAfterMs ?? 1500)) + Math.random() * 400;
-                                    await new Promise<void>(resolve=>window.setTimeout(resolve,wait));
-                                    if (!current() || branchSignal.aborted) throw error;
-                                }
-                            }
+                            }), branchSignal, current);
+                            return {...checked,branch:candidate};
                         };
                         let examined = 0;
                         for(let index=0; index<candidates.length && !signal.aborted; index+=2) {
@@ -881,7 +875,10 @@ function DeliveryFlow() {
         };
         if (scheduleOnly && modernDeliveryEnabled(features)) {
             const branchId = branch?.id;
-            const asap = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "asap";
+            const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+            const browseAsap = action === "browse-asap";
+            const asap = action === "asap" || browseAsap;
+            if (browseAsap && !asapBrowseOffered) return;
             const date = asap ? businessDateOffset(0) : serviceDate || features.today;
             const preference = {date, time: arrivalTime, branchId: branchId ?? 0};
             if (!branchId || !point || !identityChecked || recheckingAccount || recheckOnForeground.current
@@ -893,7 +890,7 @@ function DeliveryFlow() {
             }
             // Check the whole existing cart before committing a new time. Keep every item even
             // when unavailable; an explicit browse action lets the customer review alternatives.
-            const browseAnyway = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "browse-anyway";
+            const browseAnyway = action === "browse-anyway" || browseAsap;
             // Every valid selection supersedes any earlier asynchronous schedule request.
             forgetAreaRequest();
             const selectionRevision = ++revision.current;
@@ -904,21 +901,25 @@ function DeliveryFlow() {
                 const generation=identityGeneration.current, selectedBranch=getStoredBranchSnapshot();
                 const previousDraft=getDeliveryLocationDraft();
                 setQuote(null);setMessage("");
+                if (!browseAsap) setAsapBrowseOffered(false);
                 try {
                     const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version
                         && identityGeneration.current === generation && getCartSnapshot() === snapshot
                         && getStoredBranchSnapshot() === selectedBranch && getDeliveryLocationDraft() === previousDraft;
                     const request = {branchId, locality:area, postalCode, serviceDate:date, preferredArrival:asap ? undefined : preference.time, ...point};
-                    const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(cart.items.length && !browseAnyway ? 8000 : 20000)]);
+                    const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]);
                     if (cart.items.length && !browseAnyway) {
-                        const result = await apiClient<Quote>("/api/storefront/delivery/quote", {
-                            method:"POST", credentials:"omit", signal,
+                        const result = await readDeliveryAvailability(attemptSignal => apiClient<Quote>("/api/storefront/delivery/quote", {
+                            method:"POST", credentials:"omit", signal:attemptSignal,
                             body:JSON.stringify({...request,items:cart.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})
-                        });
+                        }), signal, current);
                         if (!current()) return;
                         if (!chooseLiveDeliveryWindow(result,asap ? undefined : preference)) {
-                            if (!asap) setQuote(result);
-                            setMessage(result.notice || (asap ? "Your cart cannot be delivered right now. Choose another time or pickup." : "Your cart cannot be delivered at this time."));return;
+                            if (asap) setAsapBrowseOffered(true);
+                            else setQuote(result);
+                            const fallback = asap ? "Your cart cannot be delivered right now. Choose another time or review available items." : "Your cart cannot be delivered at this time.";
+                            setMessage(result.provisionalWindows.length ? fallback : result.notice || fallback);
+                            return;
                         }
                     } else {
                         // An empty cart (or explicit browse-alternatives action) still needs a
@@ -935,11 +936,11 @@ function DeliveryFlow() {
                         for (let index=0; index<candidates.length && current() && !signal.aborted; index+=2) {
                             const wave = new AbortController();
                             const reads = candidates.slice(index,index+2).map(async candidate => {
-                                const candidateSignal = AbortSignal.any([signal,wave.signal,AbortSignal.timeout(8000)]);
-                                const result = await apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
-                                    method:"POST", credentials:"omit", signal:candidateSignal,
+                                const candidateSignal = AbortSignal.any([signal,wave.signal,AbortSignal.timeout(candidates.length === 1 ? 20_000 : 10_000)]);
+                                const result = await readDeliveryAvailability(attemptSignal => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
+                                    method:"POST", credentials:"omit", signal:attemptSignal,
                                     body:JSON.stringify({...request,branchId:candidate.id})
-                                });
+                                }), candidateSignal, current);
                                 return {candidate,result};
                             });
                             const firstAvailable = new Promise<Branch>(resolve => {
@@ -975,7 +976,9 @@ function DeliveryFlow() {
                         }
                     }
                 } catch {
-                    if(!controller.signal.aborted)setMessage(asap ? "Could not check delivery right now. Please try again." : "Could not check delivery for that time. Please try again.");
+                    if(!controller.signal.aborted && !leftPage.current && revision.current === version && identityGeneration.current === generation
+                        && getCartSnapshot() === snapshot && getStoredBranchSnapshot() === selectedBranch && getDeliveryLocationDraft() === previousDraft)
+                        setMessage(asap ? "Could not check delivery right now. Please try again." : "Could not check delivery for that time. Please try again.");
                     return;
                 } finally {finishAreaRequest(controller);}
             }
@@ -1659,6 +1662,11 @@ function DeliveryFlow() {
                             <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action} aria-busy={savingPin || pending}>{savingPin ? "Saving location…" : pending ? "Checking delivery availability…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true" className={pending || savingPin ? styles.locationSpinner : undefined}>{pending || savingPin ? "" : "→"}</span></button>
                             {chooseLocationFirst && pending && <p role="status" className={styles.hint}>Checking delivery availability for your address…</p>}
                             {scheduleOnly && modernDelivery && quote && !chooseLiveDeliveryWindow(quote,{date:serviceDate||features.today,time:arrivalTime,branchId:branch?.id??0}) && <button type="submit" value="browse-anyway" disabled={pending} className={styles.outline}>Browse available dishes instead</button>}
+                            {scheduleOnly && modernDelivery && asapBrowseOffered && <div className={styles.recoveryLinks}>
+                                <p className={styles.hint}>Browse items available for immediate delivery. Your existing cart will be kept for review.</p>
+                                <button type="submit" value="browse-asap" formNoValidate disabled={pending || savingPin || pinNeedsConfirmation || !identityChecked || recheckingAccount || locationState === "locating"} className={styles.action}>Browse available items</button>
+                                {getDeliveryLocationDraft()?.arrivalPreference && <Link href="/menu" className={styles.back}>Keep scheduled delivery</Link>}
+                            </div>}
                             {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
                                 <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
                                 <button type="submit" value="skip-location-save" disabled={pending || locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>

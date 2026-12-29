@@ -182,6 +182,32 @@ class DeliveryCapacityServiceIntegrationTest {
                 new DeliveryCapacityService.LocationRequest(
                         branch, "226001", 26.85, 80.94, TODAY, LocalTime.of(11, 30));
         assertThat(openService.locationAvailability(scheduledLocation).availableNow()).isTrue();
+        // Modern cart, menu preview and location admission must agree at 09:45, even
+        // when the branch is open and the 10:00 zone window still has stock and capacity.
+        flags.setDeliveryAddressBoundaries(true);
+        flags.setFuturisticStorefrontV2(true);
+        var currentCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Hazratganj", "226001", TODAY, items, 26.85, 80.94);
+        assertThat(openService.quote(currentCart).provisionalWindows()).isEmpty();
+        assertThat(openService.quote(currentCart).notice()).contains("currently closed");
+        assertThat(openService.menuPreview(currentCart, null).availableProductIds()).isEmpty();
+        var scheduledCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "Hazratganj",
+                        "226001",
+                        TODAY,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(11, 30));
+        assertThat(openService.quote(scheduledCart).provisionalWindows()).isNotEmpty();
+        assertThat(openService.menuPreview(scheduledCart, LocalTime.of(11, 30)).availableProductIds())
+                .containsExactly(product);
+        assertThat(duringService.quote(currentCart).provisionalWindows()).isNotEmpty();
+        flags.setDeliveryAddressBoundaries(false);
+        flags.setFuturisticStorefrontV2(false);
         assertThat(
                         openService
                                 .locationAvailability(

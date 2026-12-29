@@ -937,16 +937,38 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             Long zoneId = zoneIds.getFirst();
             if (requiresBoundary && !pinned)
                 return unavailable("Choose your delivery location on the map.");
+            // Modern ASAP browsing and checkout use the same current operating-hours rule as
+            // the location check. Scheduled arrivals and the legacy flow retain their window rules.
+            boolean modernStorefront =
+                    flags.isFuturisticStorefrontV2() || flags.isCheckoutExperienceV2();
+            boolean modernCurrentMenu = pinned && modernStorefront;
+            record OperatingHours(LocalTime branchOpens, boolean openNow) {}
             var openingTimes =
                     jdbc.query(
-                            "SELECT opening_time FROM branches WHERE id=?"
-                                    + " AND opening_time IS NOT NULL AND closing_time IS NOT NULL",
-                            (rs, row) -> rs.getTime(1).toLocalTime(),
-                            request.branchId());
+                            """
+SELECT b.opening_time, (?::time >= b.opening_time AND ?::time < b.closing_time
+ AND ?::time >= z.opens_at AND ?::time < z.closes_at)
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
+WHERE b.id=? AND z.id=? AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+""",
+                            (rs, row) ->
+                                    new OperatingHours(rs.getTime(1).toLocalTime(), rs.getBoolean(2)),
+                            Time.valueOf(businessNow.toLocalTime()),
+                            Time.valueOf(businessNow.toLocalTime()),
+                            Time.valueOf(businessNow.toLocalTime()),
+                            Time.valueOf(businessNow.toLocalTime()),
+                            request.branchId(),
+                            zoneId);
             if (openingTimes.isEmpty())
                 return unavailable(
                         "Delivery is not set up for this branch yet. Choose pickup or try later.");
-            var opensAt = request.serviceDate().atTime(openingTimes.getFirst());
+            var hours = openingTimes.getFirst();
+            if (modernCurrentMenu
+                    && !future
+                    && request.preferredArrival() == null
+                    && !hours.openNow())
+                return unavailable("Delivery is currently closed. Choose another time or pickup.");
+            var opensAt = request.serviceDate().atTime(hours.branchOpens());
             var eligibleProducts =
                     jdbc.queryForList(
                             """
@@ -990,11 +1012,7 @@ WHERE zp.zone_id = ? AND zp.product_id IN (%s)
                         null);
             // ASAP is a current-menu request, not an implicit preorder for a dish whose
             // service hours have not begun. Explicit scheduled arrivals use their own interval.
-            boolean currentMenuRequest =
-                    road != null
-                            || (pinned
-                                    && (flags.isFuturisticStorefrontV2()
-                                            || flags.isCheckoutExperienceV2()));
+            boolean currentMenuRequest = road != null || modernCurrentMenu;
             if (currentMenuRequest
                     && stockQuote.serviceIntervals() != null
                     && !future

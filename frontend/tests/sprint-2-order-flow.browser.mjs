@@ -58,6 +58,7 @@ try {
     let locationPaused = false;
     let locationChecks = 0;
     let locationThrottleResponses = 0;
+    let quoteThrottleResponses = 0;
     let heldLocationCheck;
     let holdPrimaryLocation;
     let alternateLocationStarted;
@@ -238,6 +239,10 @@ try {
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
         } else if (path === "/api/storefront/delivery/quote") {
             quotes++;
+            if (quoteThrottleResponses > 0) {
+                quoteThrottleResponses--;
+                return route.fulfill({status:503,headers:{...headers,"Retry-After":"1","Access-Control-Expose-Headers":"X-Staff-CSRF, Retry-After"},json:{}});
+            }
             if (heldAreaQuote) {
                 const {gate, staleResponse} = heldAreaQuote;
                 heldAreaQuote = undefined;
@@ -1200,6 +1205,8 @@ try {
     // The mocked same-day quote closes at 18:50 IST; use a deterministic live window.
     await page.clock.setFixedTime(new Date(today+"T18:00:00+05:30"));
     allWindowsHeld=true;
+    quoteThrottleResponses=1;
+    const beforeAsapQuotes=quotes;
     const unavailableAsap=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
     const asapRequest=(await unavailableAsap).postDataJSON();
@@ -1208,7 +1215,35 @@ try {
     await page.getByText("No delivery windows are currently available.",{exact:true}).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-cart")).items.length),1);
+    assert.equal(quotes,beforeAsapQuotes+2,"schedule quote retries a transient 503");
+    await page.getByRole("link",{name:"Keep scheduled delivery"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    await fulfilment.getByRole("link",{name:"Change time"}).click();
+    await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    await page.getByRole("button",{name:"Browse available items"}).waitFor();
+    locationCovered=false;
+    await page.getByRole("button",{name:"Browse available items"}).click();
+    await page.getByText("Delivery is not available right now. Choose another time or pickup.",{exact:true}).waitFor();
+    assert.equal(lastLocationRequest.serviceDate,today);
+    assert.equal(lastLocationRequest.preferredArrival,undefined);
+    assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-cart")).items.length),1);
+    locationCovered=true;
+    locationThrottleResponses=1;
+    const beforeBrowseChecks=locationChecks;
+    await page.getByRole("button",{name:"Browse available items"}).click();
+    await page.waitForURL("**/menu");
+    await fulfilment.getByText("As soon as possible",{exact:true}).waitFor();
+    assert.equal(locationChecks,beforeBrowseChecks+2,"ASAP location check retries a transient 429");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-cart")).items.length),1);
     allWindowsHeld=false;
+    await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    await fulfilment.getByRole("link",{name:"Change time"}).click();
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:40");
     const finishSupersededSchedule = delayNextAreaQuote(false);
     const pendingSchedule = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.getByRole("button",{name:"Show menu"}).click();
