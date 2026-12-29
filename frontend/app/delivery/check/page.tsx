@@ -744,8 +744,8 @@ function DeliveryFlow() {
                         let failed=false;
                         // Keep at most two independent checks in flight. A slow branch cannot
                         // consume the entire shared deadline before its neighbour is queried.
-                        const checkCandidate = async (candidate: Branch) => {
-                            const branchSignal = AbortSignal.any([signal, AbortSignal.timeout(candidates.length === 1 ? 20_000 : 10_000)]);
+                        const checkCandidate = async (candidate: Branch, wave: AbortSignal) => {
+                            const branchSignal = AbortSignal.any([signal, wave, AbortSignal.timeout(candidates.length === 1 ? 20_000 : 10_000)]);
                             const check = () => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
                                 method:"POST", credentials:"omit", signal:AbortSignal.any([branchSignal,AbortSignal.timeout(8000)]),
                                 body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point,
@@ -761,25 +761,43 @@ function DeliveryFlow() {
                                 }
                             }
                         };
+                        let examined = 0;
                         for(let index=0; index<candidates.length && !signal.aborted; index+=2) {
                             if (!current()) return;
-                            const outcomes = await Promise.allSettled(candidates.slice(index,index+2).map(checkCandidate));
-                            for (const outcome of outcomes) {
-                                if (outcome.status === "rejected") {failed=true; continue;}
-                                const checked = outcome.value;
+                            const wave = new AbortController();
+                            const reads = candidates.slice(index,index+2).map(candidate => checkCandidate(candidate, wave.signal));
+                            // Empty carts can use the first confirmed immediately available branch.
+                            // A populated cart has exactly one candidate; never move it silently.
+                            const firstEligible = new Promise<Awaited<ReturnType<typeof checkCandidate>>>(resolve => {
+                                for (const read of reads) void read.then(checked => {
+                                    if (checked.covered && checked.availableNow) resolve(checked);
+                                }, () => {});
+                            });
+                            const outcome = await Promise.race([
+                                firstEligible.then(winner => ({winner})),
+                                Promise.allSettled(reads).then(outcomes => ({outcomes}))
+                            ]);
+                            wave.abort();
+                            if (!current()) return;
+                            if ("winner" in outcome) {result=outcome.winner; break;}
+                            examined += outcome.outcomes.length;
+                            for (const settled of outcome.outcomes) {
+                                if (settled.status === "rejected") {failed=true; continue;}
+                                const checked = settled.value;
                                 if (checked.availableNow && checked.covered) {result=checked; break;}
                                 if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired)) result=checked;
                             }
                             if (result.availableNow) break;
                         }
+                        if (!result.availableNow && examined < candidates.length) failed=true;
                         if (!current()) return;
                         if (failed && !result.covered) throw new Error("Incomplete coverage check");
                         setLocationAvailability(result);
                         if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
                         if (!result.availableNow && !result.menuCheckRequired) {
-                            setMessage(previousPreference
-                                ? "Your requested delivery time is not available at this address. Choose another time or pickup."
-                                : failed ? "We couldn't confirm current delivery. You can check another date or choose pickup."
+                            setMessage(failed
+                                ? "We couldn't confirm current delivery. You can check another date or choose pickup."
+                                : previousPreference ? "Your requested delivery time is not available at this address. Choose another time or pickup."
                                 : "Delivery is not available right now. You can schedule for later or choose pickup.");
                             return;
                         }

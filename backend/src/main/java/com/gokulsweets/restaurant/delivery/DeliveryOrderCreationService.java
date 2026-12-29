@@ -96,7 +96,8 @@ public class DeliveryOrderCreationService {
             if (!flags.deliveryCheckoutReady())
                 throw new IllegalStateException("Delivery order creation is disabled.");
             validate(request);
-            ownership.requireCheckoutIdentity(request.customerPhone(), identityToken);
+            boolean verified =
+                    ownership.requireDeliveryCheckoutIdentity(request.customerPhone(), identityToken);
             if (request.reservationReleaseKey() != null) lockAttempt(idempotencyKey);
             long attemptDeadline =
                     request.reservationReleaseKey() == null
@@ -254,7 +255,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         e.fee(),
                         e.contribution());
             }
-            ownership.bindNewOrder(saved.getId(), request.customerPhone(), identityToken);
+            ownership.bindNewDeliveryOrder(
+                    saved.getId(), request.customerPhone(), identityToken, verified);
             loyalty.reserve(saved, null);
             inventory.synchronizePendingDeliveryOrder(saved, prepared.validated());
             idempotency.linkOrder(idempotencyKey, saved);

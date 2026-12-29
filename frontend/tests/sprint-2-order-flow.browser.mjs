@@ -1229,12 +1229,13 @@ try {
     await page.getByRole("button",{name:"Use this location"}).click();
     try {
         await Promise.race([alternateStarted,new Promise((_,reject)=>setTimeout(()=>reject(new Error("Alternate branch waited for the slow primary")),4000))]);
+        // The eligible branch must actually open the menu while the primary request is held.
+        await page.waitForURL("**/menu",{timeout:4000});
     } finally {
         releasePrimaryLocation();
         holdPrimaryLocation=undefined;
         alternateLocationStarted=undefined;
     }
-    await page.waitForURL("**/menu");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
     deferLocationMenu=true;
     plannedDeliveryProduction=false;

@@ -98,7 +98,7 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  }).outputText;
  const timers=new Map(),reads=[],hooks=[];
  let now=0,index=0,view,dirty=false;
- const location={locality:'Main Road',postalCode:'226001',point:{latitude:26.85,longitude:80.94}};
+ let location={locality:'Main Road',postalCode:'226001',point:{latitude:26.85,longitude:80.94}};
  const products=Array.from({length:200},(_,i)=>({id:i+1,available:true,saleMode:'UNIT'}));
  const equal=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
  const fakeReact={
@@ -124,8 +124,8 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
    if(path.endsWith('/datedMenuAvailability'))return moduleFor('lib/datedMenuAvailability.ts');
    if(path.endsWith('/menuPreviewRefresh'))return moduleFor('lib/menuPreviewRefresh.ts');
    if(path.endsWith('/businessTime'))return {businessDateOffset:()=> '2026-12-28'};
-   return {ApiError:class extends Error{},apiClient:(_url,opts)=>new Promise(resolve=>reads.push({
-    signal:opts.signal,resolve:(partial)=>resolve(partial??{availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
+   return {ApiError:class extends Error{},apiClient:(_url,opts)=>new Promise((resolve,reject)=>reads.push({
+    items:JSON.parse(opts.body).items, reject, signal:opts.signal,resolve:(partial)=>resolve(partial??{availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
    }))};
   }};
  vm.runInNewContext(source,box);
@@ -148,12 +148,38 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  assert.equal(view.ids.size,200);assert.equal(view.pending,false);
  await advance(64300);assert.equal(reads.length,5,'only one queued refresh begins');
  assert.equal(view.ids.size,200,'valid previous result remains visible during refresh');
+ const oldAllows=view.allows;
  reads[4].resolve({availableProductIds:[1],uncheckedProductIds:[2,3]});await flush();
  assert.equal(reads.length,6,"the server-deferred subset is retried");
  assert.equal(view.ids.has(1),true);
- assert.equal(view.complete,false);
- reads[5].resolve({availableProductIds:[2],uncheckedProductIds:[]});await flush();
+ assert.equal(view.ids.has(200),true,"still-fresh dishes survive partial background refresh");
+ assert.equal(view.ids.has(4),false,"explicitly unavailable dishes disappear immediately");
+ assert.equal(oldAllows(4),false,"an in-flight cart action cannot reuse a superseded result");
+ assert.equal(view.complete,true,"all products still have a fresh decision");
+ assert.equal(reads[5].items[0].productId,2);
+ reads[5].reject(Error("network timeout"));await flush();
+ assert.equal(view.error,false,"background failure is silent while every decision is still fresh");
+ view.retry();await flush();await advance(64450);
+ assert.equal(reads.length,7);
+ assert.equal(reads[6].items[0].productId,2,"retry resumes the unfinished batch rather than starting with product 1");
+ assert.equal(view.ids.has(200),true);
+ reads[6].resolve({availableProductIds:reads[6].items.filter(item=>item.productId!==3).map(item=>item.productId)});await flush();
  assert.equal(view.ids.has(2),true);
  assert.equal(view.ids.has(3),false);
+ const stale=reads[7];
+ location={...location,point:{latitude:26.86,longitude:80.95}};
+ render();await advance(64600);
+ assert.equal(stale.signal.aborted,true);
+ assert.equal(view.ids,null,"new address never inherits previous decisions");
+ stale.resolve();await flush();
+ assert.equal(view.ids,null,"late previous-address response is ignored");
+ assert.equal(reads.at(-1).items[0].productId,1,"new address has a fresh sweep");
+ reads.at(-1).resolve();await flush();
+ assert.equal(view.ids.size,50);
+ reads.at(-1).reject(Error("initial sweep interrupted"));await flush();
+ assert.equal(view.error,true,"incomplete initial sweep offers retry");
+ view.retry();await flush();await advance(64750);
+ assert.equal(reads.at(-1).items[0].productId,51);
+ assert.equal(view.ids.size,50,"verified first batch stays accessible");
  for(const hook of hooks)hook.cleanup?.();
 });

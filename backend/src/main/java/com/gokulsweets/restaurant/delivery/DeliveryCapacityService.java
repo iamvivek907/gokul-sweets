@@ -614,8 +614,8 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
     }
 
     /**
-     * Bound expensive speculative checks between calls. Always make progress, even if the
-     * first group took longer than the budget; unchecked products are not unavailable.
+     * Bound expensive speculative checks between calls. Always make progress, even if the first
+     * group took longer than the budget; unchecked products are not unavailable.
      */
     static MenuPreview probeMenuProducts(
             List<CreateOrderItemRequest> candidates,
@@ -629,8 +629,7 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
         for (int i = 0; i < candidates.size(); i += 10) {
             if (progressive
                     && !checked.isEmpty()
-                    && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L))
-                break;
+                    && (checks >= 12 || ticker.getAsLong() - started >= 2_000_000_000L)) break;
             var group = candidates.subList(i, Math.min(i + 10, candidates.size()));
             checks++;
             if (eligible.test(group)) {

@@ -39,8 +39,7 @@ class DeliveryMenuProbeTest {
                         new CreateOrderItemRequest(1L, 1, null),
                         new CreateOrderItemRequest(2L, 1, null));
         var result =
-                DeliveryCapacityService.probeMenuProducts(
-                        portions, group -> true, false, () -> 0L);
+                DeliveryCapacityService.probeMenuProducts(portions, group -> true, false, () -> 0L);
         assertThat(result.availableProductIds()).containsExactly(1L, 2L);
         assertThat(result.uncheckedProductIds()).isEmpty();
     }
