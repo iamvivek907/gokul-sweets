@@ -41,8 +41,12 @@ export async function readDeliveryAvailability<T>(
             return result;
         } catch (error) {
             requireCurrent();
-            if (!(error instanceof ApiError) || ![429,502,503,504].includes(error.status)) throw error;
-            const delay = Math.max(1000, error.retryAfterMs ?? 1500);
+            const retryableApiError = error instanceof ApiError && (
+                [429,502,503,504].includes(error.status) || (error.status === 0 && error.code === "CONNECTION_FAILED")
+            );
+            const attemptTimedOut = attemptSignal.aborted && attemptSignal.reason?.name === "TimeoutError";
+            if (!retryableApiError && !attemptTimedOut) throw error;
+            const delay = Math.max(1000, (error instanceof ApiError ? error.retryAfterMs : null) ?? 1500);
             if (cooldown) cooldown.notBeforeMs = Math.max(cooldown.notBeforeMs, Date.now() + delay);
             // Never retry ahead of Retry-After. The caller's overall deadline bounds waiting.
             if (attempt >= maxRetries || delay > maxWaitMs) throw error;

@@ -59,6 +59,7 @@ try {
     let locationChecks = 0;
     let locationThrottleResponses = 0;
     let quoteThrottleResponses = 0;
+    let quoteConnectionFailures = 0;
     let heldLocationCheck;
     let holdPrimaryLocation;
     let alternateLocationStarted;
@@ -239,6 +240,10 @@ try {
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
         } else if (path === "/api/storefront/delivery/quote") {
             quotes++;
+            if (quoteConnectionFailures > 0) {
+                quoteConnectionFailures--;
+                return route.abort("failed");
+            }
             if (quoteThrottleResponses > 0) {
                 quoteThrottleResponses--;
                 return route.fulfill({status:503,headers:{...headers,"Retry-After":"1","Access-Control-Expose-Headers":"X-Staff-CSRF, Retry-After"},json:{}});
@@ -616,7 +621,10 @@ try {
     const foregroundIdentity = page.waitForRequest(privateSessionRequest);
     await setVisibility("visible");
     await foregroundIdentity;
-    finishForegroundQuote();
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.request().method() === "POST"),
+        Promise.resolve().then(finishForegroundQuote)
+    ]);
     assert.equal(await review.count(), 0);
     finishForegroundIdentity();
     await review.and(page.locator("button:enabled")).waitFor();
@@ -1158,11 +1166,11 @@ try {
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
-    quoteThrottleResponses=1;
+    quoteConnectionFailures=1;
     const beforeIncrease=quotes;
     await page.getByRole("button",{name:"Increase "+product.name}).click();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
-    assert.ok(quotes>=beforeIncrease+2,"quantity increase retries the advisory quote");
+    assert.ok(quotes>=beforeIncrease+2,"quantity increase retries a transient connection failure");
     await page.getByRole("button",{name:"Reduce "+product.name}).click();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();

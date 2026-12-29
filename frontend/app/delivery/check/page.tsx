@@ -556,16 +556,18 @@ function DeliveryFlow() {
         const controller = startAreaRequest();
         autoPriceKey.current = "";
         setAlternative(undefined);
-        const checkedAt = revision.current;
         const cartSnapshot = getCartSnapshot(), location = getDeliveryLocationDraft();
-        const generation = identityGeneration.current, branchSnapshot = getStoredBranchSnapshot();
-        const current = () => !controller.signal.aborted && !leftPage.current && revision.current === checkedAt
-            && identityGeneration.current === generation && getCartSnapshot() === cartSnapshot
+        const branchSnapshot = getStoredBranchSnapshot();
+        const check = {request, fingerprint};
+        // A foreground identity refresh suspends private checkout but preserves an unchanged public
+        // quote. Actual account changes, history navigation and address edits forget the request.
+        const current = () => !controller.signal.aborted && !leftPage.current
+            && lastCapacityCheck.current === check && getCartSnapshot() === cartSnapshot
             && getStoredBranchSnapshot() === branchSnapshot && getDeliveryLocationDraft() === location
             && matchesCurrentCart(request, fingerprint);
         // Save the submitted request before awaiting it so a release can restart even an in-flight
         // check. Location stays in page memory and is discarded on checkout identity changes.
-        lastCapacityCheck.current = {request, fingerprint};
+        lastCapacityCheck.current = check;
         try {
             const response = await readDeliveryAvailability(signal => apiClient<Quote>(modernDeliveryEnabled(features) && !scheduleOnly ? "/api/storefront/delivery/quote?includePrice=true" : "/api/storefront/delivery/quote", {
                 method: "POST", credentials: "omit", body: JSON.stringify(request), signal
@@ -581,9 +583,8 @@ function DeliveryFlow() {
                     method: "POST", credentials: "omit", body: JSON.stringify(request),
                     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
                 }).then(option => {
-                    if (option && option.branchId !== request.branchId && !leftPage.current &&
-                        revision.current === checkedAt && lastCapacityCheck.current?.request === request &&
-                        matchesCurrentCart(request, fingerprint)) setAlternative({option, request, fingerprint});
+                    if (option && option.branchId !== request.branchId && current())
+                        setAlternative({option, request, fingerprint});
                 }).catch(() => { /* The selected branch result and pickup remain available. */ });
             }
             const {latitude, longitude} = request;

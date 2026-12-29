@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const ts=require('typescript'),fs=require('node:fs'),vm=require('node:vm');
 class ApiError extends Error {
-    constructor(status,retryAfterMs){super('Request failed');this.status=status;this.retryAfterMs=retryAfterMs;}
+    constructor(status,retryAfterMs,code){super('Request failed');this.status=status;this.retryAfterMs=retryAfterMs;this.code=code;}
 }
 function setup(schedule=(callback)=>queueMicrotask(callback)){
     const delays=[],exportsObject={};
@@ -61,4 +61,37 @@ test('menu policy honors longer Retry-After and does not retry before a retained
     assert.equal(result,'available');
     assert.equal(delays[1],12000);
     assert.equal(attempts,3);
+});
+
+test('advisory reads recover a transient connection failure but not a caller abort',async()=>{
+    const {read,delays}=setup();let attempts=0;
+    const result=await read(async()=>{
+        if(++attempts===1)throw new ApiError(0,null,'CONNECTION_FAILED');
+        return 'available';
+    },new AbortController().signal,()=>true);
+    assert.equal(result,'available');
+    assert.deepEqual(delays,[1500]);
+    for(const error of [new ApiError(0,null,'UNKNOWN'),new DOMException('Cancelled','AbortError')]){
+        attempts=0;
+        await assert.rejects(read(async()=>{attempts++;throw error;},new AbortController().signal,()=>true));
+        assert.equal(attempts,1);
+    }
+    const controller=new AbortController();attempts=0;
+    await assert.rejects(read(async()=>{
+        attempts++;controller.abort();throw new ApiError(0,null,'CONNECTION_FAILED');
+    },controller.signal,()=>true),{name:'AbortError'});
+    assert.equal(attempts,1);
+});
+test('an individual attempt timing out can recover within the outer deadline',async()=>{
+    const {read,delays}=setup();let attempts=0;
+    const result=await read(async signal=>{
+        if(++attempts===1){
+            // Keep Node alive because AbortSignal.timeout uses an unrefed timer.
+            await new Promise(resolve=>setTimeout(resolve,20));
+            signal.throwIfAborted();
+        }
+        return 'available';
+    },new AbortController().signal,()=>true,{attemptTimeoutMs:5});
+    assert.equal(result,'available');
+    assert.deepEqual(delays,[1500]);
 });
