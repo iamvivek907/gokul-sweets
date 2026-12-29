@@ -115,6 +115,12 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  const cancel=id=>timers.delete(id);
  const window={setTimeout:(fn,delay)=>schedule(fn,delay),clearTimeout:cancel,
   setInterval:(fn,delay)=>schedule(fn,delay,true),clearInterval:cancel,addEventListener(){},removeEventListener(){}};
+ class ApiError extends Error {constructor(status,retryAfterMs){super('temporarily unavailable');this.status=status;this.retryAfterMs=retryAfterMs;}}
+ const retryBox={exports:{},AbortController,AbortSignal,DOMException,Date:class extends Date{static now(){return now;}},
+  setTimeout:window.setTimeout,clearTimeout:window.clearTimeout,require:()=>({ApiError})};
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('services/deliveryAvailabilityRead.ts','utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+ }).outputText,retryBox);
  const box={exports:{},AbortController,AbortSignal,Date:class extends Date{static now(){return now;}},
   performance:{now:()=>now},window,document:{visibilityState:'visible'},
   require(path){
@@ -124,7 +130,8 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
    if(path.endsWith('/datedMenuAvailability'))return moduleFor('lib/datedMenuAvailability.ts');
    if(path.endsWith('/menuPreviewRefresh'))return moduleFor('lib/menuPreviewRefresh.ts');
    if(path.endsWith('/businessTime'))return {businessDateOffset:()=> '2026-12-28'};
-   return {ApiError:class extends Error{},apiClient:(_url,opts)=>new Promise((resolve,reject)=>reads.push({
+   if(path.endsWith('/deliveryAvailabilityRead'))return retryBox.exports;
+   return {ApiError,apiClient:(_url,opts)=>new Promise((resolve,reject)=>reads.push({
     items:JSON.parse(opts.body).items, reject, signal:opts.signal,resolve:(partial)=>resolve(partial??{availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
    }))};
   }};
@@ -204,5 +211,23 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  assert.equal(view.error,false);
  assert.equal(view.complete,true);
  assert.equal(view.ids.size,0);
+ // A Retry-After of 12 seconds must not be shortened to the former five-second cap.
+ view.retry();await flush();await advance(66451);
+ const beforeRateLimit=reads.length;
+ reads.at(-1).reject(new ApiError(429,12000));await flush();
+ await advance(71451);
+ assert.equal(reads.length,beforeRateLimit);
+ await advance(78450);
+ assert.equal(reads.length,beforeRateLimit);
+ await advance(78451);
+ assert.equal(reads.length,beforeRateLimit+1);
+ reads.at(-1).reject(new ApiError(429,12000));await flush();
+ // Even a manual retry must respect the server cooldown left by an exhausted read.
+ view.retry();await flush();await advance(78601);
+ assert.equal(reads.length,beforeRateLimit+1);
+ await advance(90451);
+ assert.equal(reads.length,beforeRateLimit+2);
+ reads.at(-1).resolve({availableProductIds:[]});await flush();
+ assert.equal(view.complete,true);
  for(const hook of hooks)hook.cleanup?.();
 });

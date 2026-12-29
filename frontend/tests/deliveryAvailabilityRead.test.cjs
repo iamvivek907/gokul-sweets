@@ -8,7 +8,7 @@ function setup(schedule=(callback)=>queueMicrotask(callback)){
     const delays=[],exportsObject={};
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('services/deliveryAvailabilityRead.ts','utf8'),
         {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports:exportsObject,require:()=>({ApiError}),AbortSignal,DOMException,
+    {exports:exportsObject,require:()=>({ApiError}),AbortSignal,DOMException,Date:class extends Date{static now(){return 1000000;}},
         setTimeout:(callback,ms)=>{delays.push(ms);schedule(callback);return 1;},clearTimeout:()=>{}});
     return {read:exportsObject.readDeliveryAvailability,delays};
 }
@@ -45,4 +45,20 @@ test('abort cancels a pending retry without starting another request',async()=>{
     await scheduled;controller.abort();
     await assert.rejects(result,{name:'AbortError'});
     assert.equal(attempts,1);
+});
+
+
+test('menu policy honors longer Retry-After and does not retry before a retained cooldown',async()=>{
+    const {read,delays}=setup();let attempts=0;
+    const cooldown={notBeforeMs:0};
+    const options={maxRetries:1,attemptTimeoutMs:20000,maxWaitMs:110000,cooldown};
+    const signal=new AbortController().signal;
+    await assert.rejects(read(async()=>{attempts++;throw new ApiError(429,12000);},signal,()=>true,options));
+    assert.equal(attempts,2);
+    assert.deepEqual(delays,[12000]);
+    assert.equal(cooldown.notBeforeMs,1012000);
+    const result=await read(async()=>{attempts++;return 'available';},signal,()=>true,options);
+    assert.equal(result,'available');
+    assert.equal(delays[1],12000);
+    assert.equal(attempts,3);
 });

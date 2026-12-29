@@ -203,7 +203,10 @@ class DeliveryCapacityServiceIntegrationTest {
                         80.94,
                         LocalTime.of(11, 30));
         assertThat(openService.quote(scheduledCart).provisionalWindows()).isNotEmpty();
-        assertThat(openService.menuPreview(scheduledCart, LocalTime.of(11, 30)).availableProductIds())
+        assertThat(
+                        openService
+                                .menuPreview(scheduledCart, LocalTime.of(11, 30))
+                                .availableProductIds())
                 .containsExactly(product);
         assertThat(duringService.quote(currentCart).provisionalWindows()).isNotEmpty();
         flags.setDeliveryAddressBoundaries(false);

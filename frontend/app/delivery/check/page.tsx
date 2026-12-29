@@ -557,15 +557,20 @@ function DeliveryFlow() {
         autoPriceKey.current = "";
         setAlternative(undefined);
         const checkedAt = revision.current;
+        const cartSnapshot = getCartSnapshot(), location = getDeliveryLocationDraft();
+        const generation = identityGeneration.current, branchSnapshot = getStoredBranchSnapshot();
+        const current = () => !controller.signal.aborted && !leftPage.current && revision.current === checkedAt
+            && identityGeneration.current === generation && getCartSnapshot() === cartSnapshot
+            && getStoredBranchSnapshot() === branchSnapshot && getDeliveryLocationDraft() === location
+            && matchesCurrentCart(request, fingerprint);
         // Save the submitted request before awaiting it so a release can restart even an in-flight
         // check. Location stays in page memory and is discarded on checkout identity changes.
         lastCapacityCheck.current = {request, fingerprint};
         try {
-            const response = await apiClient<Quote>(modernDeliveryEnabled(features) && !scheduleOnly ? "/api/storefront/delivery/quote?includePrice=true" : "/api/storefront/delivery/quote", {
-                method: "POST", credentials: "omit", body: JSON.stringify(request),
-                signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
-            });
-            if (controller.signal.aborted || !matchesCurrentCart(request, fingerprint)) return;
+            const response = await readDeliveryAvailability(signal => apiClient<Quote>(modernDeliveryEnabled(features) && !scheduleOnly ? "/api/storefront/delivery/quote?includePrice=true" : "/api/storefront/delivery/quote", {
+                method: "POST", credentials: "omit", body: JSON.stringify(request), signal
+            }), AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]), current);
+            if (!current()) return;
             const result = {...response, provisionalWindows: response.provisionalWindows.map(window => ({
                 ...window, paymentDeadline: response.paymentDeadlines?.[String(window.id)]
             }))};
@@ -607,7 +612,7 @@ function DeliveryFlow() {
                 setMessage(result.notice);
             }
         } catch {
-            if (!controller.signal.aborted) setMessage(failureMessage);
+            if (current()) setMessage(failureMessage);
         } finally {
             finishAreaRequest(controller);
         }
@@ -667,6 +672,14 @@ function DeliveryFlow() {
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+        const checkoutAsap = !scheduleOnly && !locationOnly && modernDeliveryEnabled(features)
+            && (action === "asap" || action === "browse-asap");
+        if (checkoutAsap) {
+            const saved = getDeliveryLocationDraft();
+            if (!saved || saved.owner !== (observedPhone.current ?? undefined) || pending || cartEditPending
+                || checkoutBusy.current || checkoutAttempt.current || recovery || checkoutPending) return;
+        }
         if (locationState === "locating") return;
         if (features?.deliveryAddressBoundaries && pinNeedsConfirmation) {
             setMapOpen(true);
@@ -848,7 +861,7 @@ function DeliveryFlow() {
             return;
         }
         if(cart.meals?.length){setMessage("App-exclusive meals currently support pickup only. Keep your meal and choose pickup from the menu.");return;}
-        if (!scheduleOnly && modernDeliveryEnabled(features)) {
+        if (!scheduleOnly && !checkoutAsap && modernDeliveryEnabled(features)) {
             const preference = getDeliveryLocationDraft()?.arrivalPreference;
             if (preference && !arrivalPreferenceIsFuture(preference)) {
                 setMessage("Your scheduled time has passed. Choose another time from the menu.");
@@ -873,9 +886,8 @@ function DeliveryFlow() {
             ...confirmedAddress.current, locality: area, postalCode,
             ...(addressLine.trim() ? {addressLine: addressLine.trim()} : {})
         };
-        if (scheduleOnly && modernDeliveryEnabled(features)) {
+        if ((scheduleOnly || checkoutAsap) && modernDeliveryEnabled(features)) {
             const branchId = branch?.id;
-            const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
             const browseAsap = action === "browse-asap";
             const asap = action === "asap" || browseAsap;
             if (browseAsap && !asapBrowseOffered) return;
@@ -900,7 +912,8 @@ function DeliveryFlow() {
                 const version=revision.current, snapshot=getCartSnapshot();
                 const generation=identityGeneration.current, selectedBranch=getStoredBranchSnapshot();
                 const previousDraft=getDeliveryLocationDraft();
-                setQuote(null);setMessage("");
+                if (scheduleOnly) setQuote(null);
+                setMessage(checkoutAsap ? "Checking immediate delivery availability…" : "");
                 if (!browseAsap) setAsapBrowseOffered(false);
                 try {
                     const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version
@@ -967,7 +980,7 @@ function DeliveryFlow() {
                         scheduledBranch ??= deferred;
                         if (!scheduledBranch) {
                             if (failed || signal.aborted) throw new Error("Incomplete scheduled delivery check");
-                            setQuote(null);
+                            if (scheduleOnly) setQuote(null);
                             setMessage(!openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
                                 : !openButUnavailable && unavailableReason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
                                 : asap ? "Delivery is not available right now. Choose another time or pickup."
@@ -985,9 +998,15 @@ function DeliveryFlow() {
             if (revision.current !== selectionRevision || leftPage.current) return;
             if(!asap && !arrivalPreferenceIsFuture(preference)){setMessage("This time has passed. Choose another delivery time.");return;}
             if (scheduledBranch && scheduledBranch.id !== branchId) saveBranch(scheduledBranch);
+            if (checkoutAsap && !browseAsap) {
+                invalidateArea();
+                lastAutoQuoteKey.current = "";
+                setServiceDate(date);
+                setQuoteRefresh(value => value + 1);
+            }
             setDeliveryLocationDraft({owner: observedPhone.current ?? undefined, locality: area, postalCode,
                 addressLine: addressLine.trim(), point, arrivalPreference: asap ? undefined : {...preference,branchId:scheduledBranch?.id ?? branchId}});
-            router.push("/menu");
+            if (!checkoutAsap || browseAsap) router.push("/menu");
             return;
         }
         invalidateArea();
@@ -1387,15 +1406,6 @@ function DeliveryFlow() {
         hasWindows && !scheduleOnly && !dateOutOfRange && !windowExpired && !priceExpired);
     const deliveryRecovery = modernDelivery && !locationOnly && !scheduleOnly && locationConfirmed && !recovery
         && deliveryRecoveryRequired(dateOutOfRange, !!quote, !!selectedArrival);
-    function switchToAsap() {
-        const draft = getDeliveryLocationDraft();
-        if (!draft || draft.owner !== (observedPhone.current ?? undefined) || !identityChecked || recheckingAccount || recheckOnForeground.current || checkoutBusy.current || checkoutAttempt.current) return;
-        invalidateArea();
-        setDeliveryLocationDraft({...draft, arrivalPreference: undefined, schedule: undefined});
-        setServiceDate(businessDateOffset(0));
-        setMessage("");
-        lastAutoQuoteKey.current = "";
-    }
     const [cartEditPending,setCartEditPending]=useState(false);
     const [failedCartPhotos,setFailedCartPhotos]=useState<string[]>([]);
     async function increaseDeliveryItem(productId:number) {
@@ -1403,16 +1413,20 @@ function DeliveryFlow() {
         const product=cart.items.find(item=>item.product.id===productId)?.product;
         if(!product)return;
         const snapshot=getCartSnapshot(), location=getDeliveryLocationDraft(), version=revision.current;
+        const generation=identityGeneration.current, branchSnapshot=getStoredBranchSnapshot();
+        const current = () => !leftPage.current && revision.current===version && identityGeneration.current===generation
+            && getCartSnapshot()===snapshot && getDeliveryLocationDraft()===location && getStoredBranchSnapshot()===branchSnapshot
+            && matchesCurrentCart(checked.request,checked.fingerprint) && !checkoutBusy.current && !checkoutAttempt.current;
         const next=prospectiveDeliveryCart(parseCart(snapshot),cart.branchId,product,undefined,true);
         if(!next)return;
         setCartEditPending(true);
         try {
-            const result=await apiClient<Quote>("/api/storefront/delivery/quote",{method:"POST",credentials:"omit",signal:AbortSignal.timeout(8000),
-                body:JSON.stringify({...checked.request,items:next.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})});
-            if(leftPage.current||revision.current!==version||getCartSnapshot()!==snapshot||getDeliveryLocationDraft()!==location||!matchesCurrentCart(checked.request,checked.fingerprint)||checkoutBusy.current||checkoutAttempt.current)return;
+            const result=await readDeliveryAvailability(signal=>apiClient<Quote>("/api/storefront/delivery/quote",{method:"POST",credentials:"omit",signal,
+                body:JSON.stringify({...checked.request,items:next.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})}),AbortSignal.timeout(20_000),current);
+            if(!current())return;
             if(!chooseLiveDeliveryWindow(result,location?.arrivalPreference)){setMessage(result.notice||"This quantity cannot be delivered together.");return;}
             saveCart(next);
-        } catch {if(!leftPage.current&&revision.current===version)setMessage("Could not update your cart. Try again.");}
+        } catch {if(current())setMessage("Could not update your cart. Try again.");}
         finally {if(!leftPage.current)setCartEditPending(false);}
     }
 
@@ -1611,7 +1625,7 @@ function DeliveryFlow() {
                             }}>{chooseLocationFirst ? "Enter address manually" : "Enter address details"}</button>}
                         </div>}
                         </>}
-                        <form ref={dateForm} onSubmit={submit} hidden={features.deliveryAddressBoundaries && (!detailsOpen || (chooseLocationFirst && mapOpen))}>
+                        <form id="delivery-availability-form" ref={dateForm} onSubmit={submit} hidden={features.deliveryAddressBoundaries && (!detailsOpen || (chooseLocationFirst && mapOpen))}>
                             {hideSavedFields && !locationConfirmed && <div className={styles.addressSummary}>
                                 <div><strong>{addressLine}</strong><span>{locality} · {postalCode}</span></div>
                                 <button type="button" className={styles.outline} onClick={() => setEditSavedDetails(true)}>Edit details</button>
@@ -1691,7 +1705,10 @@ function DeliveryFlow() {
                                 <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>
                             </div>}
                             {deliveryRecovery && <div className={styles.recoveryLinks}>
-                                {preference && <button type="button" className={styles.action} disabled={!identityChecked || checkoutPending} onClick={switchToAsap}>Deliver as soon as possible</button>}
+                                {preference && <button type="submit" form="delivery-availability-form" value="asap" formNoValidate className={styles.action} disabled={!identityChecked || pending || checkoutPending || recheckingAccount || pinNeedsConfirmation}>Deliver as soon as possible</button>}
+                                {asapBrowseOffered && <><p className={styles.hint}>Browse items available for immediate delivery. Your existing cart will be kept for review.</p>
+                                    <button type="submit" form="delivery-availability-form" value="browse-asap" formNoValidate className={styles.outline} disabled={pending || checkoutPending || !identityChecked || recheckingAccount || pinNeedsConfirmation}>Browse available items</button>
+                                    <Link href="/menu" className={styles.back}>Keep scheduled delivery</Link></>}
                                 {features.deliveryCapacity && cart.items.length>0 && <Link className={styles.outline} href="/delivery/check?schedule=1">Try another time</Link>}
                                 <Link className={styles.back} href="/delivery/check?location=1">Change delivery address</Link>
                                 <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>

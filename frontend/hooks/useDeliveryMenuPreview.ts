@@ -6,7 +6,8 @@ import {arrivalPreferenceIsFuture, chooseLiveDeliveryWindow, type ArrivalWindow}
 import {datedMenuAvailable, menuServiceDeadline, deliveryVisibleProductIds} from "@/lib/datedMenuAvailability";
 import {createMenuPreviewRefresh} from "@/lib/menuPreviewRefresh";
 import {businessDateOffset} from "@/lib/businessTime";
-import {apiClient, ApiError} from "@/services/apiClient";
+import {apiClient} from "@/services/apiClient";
+import {readDeliveryAvailability} from "@/services/deliveryAvailabilityRead";
 import type {MenuProduct} from "@/types/menu";
 
 export type DeliveryPreviewItem = {productId: number; quantity: number | null; weightGrams: number | null};
@@ -34,6 +35,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
     const [result, setResult] = useState<Progress>();
     const [failure, setFailure] = useState<Scope>();
     const lastRefresh = useRef(0);
+    const retryCooldown = useRef({notBeforeMs: 0});
     const refreshGate = useMemo(() => createMenuPreviewRefresh(() => setRevision(value => value + 1)), []);
     useEffect(() => {
         if (!enabled) return;
@@ -78,21 +80,12 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                     const remaining = remainingIds.slice(0, 50).map(id => byId.get(id)!);
                     const checkedAt = Date.now();
                     const url = "/api/storefront/delivery/menu-preview?progressive=true" + (preference ? "&preferredArrival=" + encodeURIComponent(preference.time) : "");
-                    const fetchBatch = () => apiClient<{availableProductIds: number[]; uncheckedProductIds?: number[]}>(url, {
+                    const response = await readDeliveryAvailability(signal => apiClient<{availableProductIds: number[]; uncheckedProductIds?: number[]}>(url, {
                         method: "POST", credentials: "omit",
                         body: JSON.stringify({branchId, locality: location.locality, postalCode: location.postalCode,
-                            serviceDate: date, ...location.point, items: remaining}),
-                        signal: AbortSignal.any([controller.signal, deadline, AbortSignal.timeout(20_000)])
-                    });
-                    let response;
-                    try {response=await fetchBatch();}
-                    catch (error) {
-                        if (!(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || controller.signal.aborted || deadline.aborted) throw error;
-                        await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(5000,Math.max(1000,error.retryAfterMs??1500))));
-                        if(controller.signal.aborted)return;
-                        if(deadline.aborted)throw new Error("Delivery availability check timed out.");
-                        response=await fetchBatch();
-                    }
+                            serviceDate: date, ...location.point, items: remaining}), signal
+                    }), AbortSignal.any([controller.signal, deadline]), () => getDeliveryLocationDraft() === location,
+                    {maxRetries: 1, attemptTimeoutMs: 20_000, maxWaitMs: 110_000, cooldown: retryCooldown.current});
                     if (controller.signal.aborted) return;
                     if (deadline.aborted) throw new Error("Delivery availability check timed out.");
                     const available = new Set(response.availableProductIds);
@@ -107,7 +100,7 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                 }
                 if (!controller.signal.aborted) {publish(); setFailure(undefined);}
             } catch {
-                if (!controller.signal.aborted) {publish(); setFailure(scope);}
+                if (!controller.signal.aborted && getDeliveryLocationDraft() === location) {publish(); setFailure(scope);}
             } finally {release(!controller.signal.aborted);}
         };
         const timer=window.setTimeout(()=>void check(),150);

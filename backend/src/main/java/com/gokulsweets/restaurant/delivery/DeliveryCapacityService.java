@@ -952,7 +952,8 @@ FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
 WHERE b.id=? AND z.id=? AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
 """,
                             (rs, row) ->
-                                    new OperatingHours(rs.getTime(1).toLocalTime(), rs.getBoolean(2)),
+                                    new OperatingHours(
+                                            rs.getTime(1).toLocalTime(), rs.getBoolean(2)),
                             Time.valueOf(businessNow.toLocalTime()),
                             Time.valueOf(businessNow.toLocalTime()),
                             Time.valueOf(businessNow.toLocalTime()),

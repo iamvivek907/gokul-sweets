@@ -1140,6 +1140,8 @@ try {
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
     rejectDeliveryPrice = true;
+    quoteThrottleResponses=1;
+    const beforeCheckoutQuotes=quotes;
     const modernQuote = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
     const modernRequest = (await modernQuote).postDataJSON();
@@ -1147,6 +1149,7 @@ try {
     assert.equal(modernRequest.longitude,80.94);
     assert.equal(modernRequest.preferredArrival,"18:30");
     await page.getByText(/Add items to reach the ₹500 minimum order/).waitFor();
+    assert.equal(quotes,beforeCheckoutQuotes+2,"checkout estimate retries a transient 503");
     assert.equal(await page.getByRole("button",{name:"Review delivery price"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isEnabled(),true);
     rejectDeliveryPrice = false;
@@ -1155,6 +1158,14 @@ try {
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
+    quoteThrottleResponses=1;
+    const beforeIncrease=quotes;
+    await page.getByRole("button",{name:"Increase "+product.name}).click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
+    assert.ok(quotes>=beforeIncrease+2,"quantity increase retries the advisory quote");
+    await page.getByRole("button",{name:"Reduce "+product.name}).click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     await page.getByRole("heading",{name:"Bill details"}).waitFor();
     await page.getByText("₹30.00",{exact:true}).first().waitFor();
     await page.getByText("₹350.00",{exact:true}).first().waitFor();
@@ -1200,6 +1211,39 @@ try {
     await page.getByText("Updated delivery address",{exact:true}).first().waitFor();
     await page.getByRole("link",{name:"Back to menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
+    // A temporary loss of the scheduled window must not discard the saved preference
+    // when immediate delivery is also impossible at checkout.
+    allWindowsHeld=true;
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByRole("button",{name:"Deliver as soon as possible"}).click();
+    await page.getByRole("button",{name:"Browse available items"}).waitFor();
+    locationCovered=false;
+    await page.getByRole("button",{name:"Browse available items"}).click();
+    await page.getByText("Delivery is not available right now. Choose another time or pickup.",{exact:true}).waitFor();
+    assert.equal(lastLocationRequest.preferredArrival,undefined);
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity),1);
+    await page.getByRole("link",{name:"Keep scheduled delivery"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    locationCovered=true;
+    // A successful explicit switch keeps the customer at checkout and obtains a new total.
+    await page.clock.setFixedTime(new Date(today+"T18:00:00+05:30"));
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByRole("button",{name:"Deliver as soon as possible"}).waitFor();
+    allWindowsHeld=false;
+    const immediateCheckoutQuote=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
+    await page.getByRole("button",{name:"Deliver as soon as possible"}).click();
+    const immediateCheckoutRequest=(await immediateCheckoutQuote).postDataJSON();
+    assert.equal(immediateCheckoutRequest.serviceDate,today);
+    assert.equal(immediateCheckoutRequest.preferredArrival,undefined);
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    assert.equal(new URL(page.url()).pathname,"/delivery/check");
+    await page.getByRole("link",{name:"Back to menu"}).click();
+    await fulfilment.getByText("As soon as possible",{exact:true}).waitFor();
+    await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
     await fulfilment.getByRole("link",{name:"Change time"}).click();
     await page.getByLabel("Preferred arrival time (IST)").fill("18:40");
     // The mocked same-day quote closes at 18:50 IST; use a deterministic live window.
