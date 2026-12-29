@@ -53,6 +53,8 @@ public class DeliveryAcceptedQuoteService {
     /**
      * Immutable line data contract.
      *
+     * @param productId the stable product identifier
+     * @param subtotal the line amount before food tax
      * @param productName the product name
      * @param unitPrice the unit price
      * @param taxRate the tax rate
@@ -60,6 +62,8 @@ public class DeliveryAcceptedQuoteService {
      * @param totalAmount the total amount
      */
     public record Line(
+            Long productId,
+            String subtotal,
             String productName,
             String unitPrice,
             String taxRate,
@@ -221,6 +225,10 @@ public class DeliveryAcceptedQuoteService {
                             .map(
                                     item ->
                                             new Line(
+                                                    item.product().getId(),
+                                                    item.lineTotal()
+                                                            .subtract(item.taxAmount())
+                                                            .toPlainString(),
                                                     item.product().getName(),
                                                     item.unitPrice().toPlainString(),
                                                     item.taxRate().toPlainString(),

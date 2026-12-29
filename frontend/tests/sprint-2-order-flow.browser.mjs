@@ -66,6 +66,7 @@ try {
     let onlyAlternateCovered = false;
     let acceptedPriceRequests = 0;
     let rejectDeliveryPrice = false;
+    let changedDeliveryPrice = false;
     let nextAsapWindow = false;
     let customerSignedIn = true;
     let customerPhone = "+919876543210";
@@ -138,7 +139,7 @@ try {
         let json = [];
         if (path === "/api/storefront/features") json = {
             today, futureOrderingDays: 30, plannedDeliveryProduction, futuristicStorefrontV2: modernDelivery, deliveryLocalityCheck: true, deliveryCheckout: true,
-            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true
+            deliveryZones: true, deliveryAddressBoundaries: true, deliveryCapacity: true, adminPreparationBoard: true, customerAccountHub: true, pickupAddOns: modernDelivery
         };
         else if (path === "/api/branches") json = [branch, alternate];
         else if (path === "/api/branches/1") json = branch;
@@ -228,7 +229,8 @@ try {
             if (locationRequest.branchId===branch.id) await holdPrimaryLocation;
             if (locationRequest.branchId===alternate.id) alternateLocationStarted?.();
             const covered=locationCovered&&(!onlyAlternateCovered||locationRequest.branchId===alternate.id);
-            json = {covered,availableNow:covered&&!deferLocationMenu,menuCheckRequired:covered&&deferLocationMenu};
+            const timeOpen=locationRequest.preferredArrival!=="03:00";
+            json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu,menuCheckRequired:covered&&timeOpen&&deferLocationMenu};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
@@ -257,12 +259,13 @@ try {
                 ? {provisionalWindows: [], orderable: false, notice: "These products are not offered for delivery in this area.",
                     unavailableProductIds: [product.id]}
                 : {provisionalWindows: [window],
-                    orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:rejectDeliveryPrice?500:0,fee:10},paymentDeadlines:{[window.id]:requestedDate+(nextAsapWindow?"T19:50:00":"T18:50:00")},priceEstimate:rejectDeliveryPrice?null:{subtotal:300,deliveryFee:30},priceStatus:rejectDeliveryPrice?"MINIMUM_NOT_MET":"AVAILABLE"} : {})};
+                    orderable: false, notice: "Provisional delivery window", ...(modernDelivery ? {road:{branchName:"Main branch",minimum:rejectDeliveryPrice?500:0,fee:10},paymentDeadlines:{[window.id]:requestedDate+(nextAsapWindow?"T19:50:00":"T18:50:00")},priceEstimate:rejectDeliveryPrice?null:{subtotal:changedDeliveryPrice?320:300,deliveryFee:30},priceStatus:rejectDeliveryPrice?"MINIMUM_NOT_MET":"AVAILABLE"} : {})};
         } else if (path === "/api/storefront/delivery/accepted-quote") {
             acceptedPriceRequests++;
             json = {windowId: request.postDataJSON().windowId, serviceDate: request.postDataJSON().quote.serviceDate, startsAt: modernDelivery && nextAsapWindow ? "19:00" : "18:00", endsAt: modernDelivery ? nextAsapWindow ? "20:00" : request.postDataJSON().quote.preferredArrival ? "18:40" : "19:00" : "19:00",
-                items: [{productName: product.name, totalAmount: "300.00"}], currency: "INR",
-                subtotal: "300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: "330.00",
+                items: [{productId:product.id, productName: product.name, subtotal:changedDeliveryPrice?"320.00":"300.00",
+                    totalAmount: changedDeliveryPrice?"320.00":"300.00"}], currency: "INR",
+                subtotal: changedDeliveryPrice?"320.00":"300.00", taxAmount: "0.00", deliveryFee: "30.00", totalAmount: changedDeliveryPrice?"350.00":"330.00",
                 ...(modernDelivery ? {earliestArrivalAt:request.postDataJSON().quote.serviceDate+(nextAsapWindow?"T19:25:00":"T18:25:00")} : {}),
                 expiresAt: new Date(await page.evaluate(()=>Date.now()) + 600000).toISOString(), token: "test-quote",
                 attempt: {idempotencyKey: randomUUID(), releaseKey: randomUUID(), proof: "server-issued-test-proof"}};
@@ -1102,6 +1105,7 @@ try {
     assert.equal(await page.getByText(/You'll select a convenient pickup time/).isVisible(),false);
     await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
     await page.locator(".delivery-menu-skeleton").waitFor({state:"hidden"});
+    assert.equal(await page.locator("#menu-offers-open").count(),0,"pickup-only offers cannot appear in delivery mode when the flag is on");
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-menu-390.png"});
     await fulfilment.getByRole("link", {name:"Schedule for later"}).click();
     await page.getByRole("heading", {name:"Schedule delivery"}).waitFor();
@@ -1128,13 +1132,18 @@ try {
     assert.equal(await page.getByRole("button",{name:"Review delivery price"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isEnabled(),true);
     rejectDeliveryPrice = false;
+    changedDeliveryPrice = true;
     await page.getByRole("button",{name:"Check delivery estimate"}).click();
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
     await page.getByRole("heading",{name:"Bill details"}).waitFor();
     await page.getByText("₹30.00",{exact:true}).first().waitFor();
-    await page.getByText("₹330.00",{exact:true}).first().waitFor();
+    await page.getByText("₹350.00",{exact:true}).first().waitFor();
+    const confirmedCartLine=page.getByRole("region",{name:"Your cart"}).getByText(/₹320.00.*Price updated/);
+    await confirmedCartLine.waitFor();
+    assert.equal(await page.getByRole("region",{name:"Your cart"}).getByText(/₹300.00/).count(),0,"cached price must not be shown once the backend confirms a new price");
+    changedDeliveryPrice = false;
     assert.equal(await page.getByText("₹10.00",{exact:true}).count(),0,"routing fee is not the customer fee");
     assert.equal(await page.getByRole("button",{name:"Review delivery price"}).count(),0);
     await page.getByText("Confirmed estimate",{exact:true}).waitFor();
@@ -1157,6 +1166,11 @@ try {
     await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
     await page.getByRole("button",{name:"Edit details",exact:true}).click();
     await page.getByLabel("House, street or landmark").fill("Updated delivery address");
+    assert.equal(await page.getByRole("button",{name:"Use this location"}).isDisabled(),true,"editing a saved destination revokes its confirmation");
+    const locationChecksBeforePin=locationChecks;
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
+    assert.equal(locationChecks,locationChecksBeforePin,"no location check was made before explicit pin confirmation");
     const addressChangeQuote=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote"&&request.method()==="POST");
     await page.getByRole("button",{name:"Use this location"}).click();
     const changedAddressRequest=(await addressChangeQuote).postDataJSON();
@@ -1237,6 +1251,23 @@ try {
         alternateLocationStarted=undefined;
     }
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
+    // Empty carts also need a feasible scheduled delivery time, before entering the menu.
+    await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
+    await page.getByLabel("Preferred arrival time (IST)").fill("03:00");
+    const beforeEmptySchedule=locationChecks;
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await page.getByText("Delivery is not available at your selected time. Choose another time or pickup.",{exact:true}).waitFor();
+    assert.equal(locationChecks,beforeEmptySchedule+1);
+    assert.equal(lastLocationRequest.preferredArrival,"03:00");
+    assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await page.waitForURL("**/menu");
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    await fulfilment.getByRole("link",{name:"Change time"}).click();
+    await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    await page.waitForURL("**/menu");
     deferLocationMenu=true;
     plannedDeliveryProduction=false;
     await page.evaluate(()=>sessionStorage.removeItem("gokul-storefront-settings"));

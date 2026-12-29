@@ -86,6 +86,9 @@ function DeliveryFlow() {
     const browseHref = search.get("from") === "home" ? "/" : search.get("from") === "checkout" ? "/delivery/check" : "/menu";
     // Restore the browse draft once, unless the customer has already chosen how to locate.
     const locationRestoreHandled = useRef(false);
+    // A saved or previously completed address is associated with its confirmed point.
+    // Initial address entry after placing a new pin does not require a second confirmation.
+    const confirmedAddress = useRef<{addressLine: string; locality: string; postalCode: string} | null>(null);
     const gpsRequest = useRef(0);
     const dateForm = useRef<HTMLFormElement>(null);
     const [locationConfirmed, setLocationConfirmed] = useState(false);
@@ -199,6 +202,7 @@ function DeliveryFlow() {
     const clearCustomerAddress = useCallback(() => {
         gpsRequest.current++;
         selectedSavedAddress.current = false;
+        confirmedAddress.current = null;
         invalidateArea();
         setAddressLine(""); setLocality(""); setPostalCode(""); setMapOpen(null);
         setLocationConfirmed(false);
@@ -374,6 +378,7 @@ function DeliveryFlow() {
         setDeliveryLocationDraft(promoted);
         locationRestoreHandled.current = true;
         selectedSavedAddress.current = true;
+        confirmedAddress.current = promoted;
         setLocality(promoted.locality); setPostalCode(promoted.postalCode); setAddressLine(promoted.addressLine);
         setDevicePoint(promoted.point); setPinNeedsConfirmation(false); setMapOpen(false);
         setLocationState("received"); setDetailsOpen(true); setLocationConfirmed(true);
@@ -403,6 +408,7 @@ function DeliveryFlow() {
                 setRecovery(phone ? readDeliveryCheckoutAttempt(scope) : readDeliveryCheckoutAttempt());
                 const draft = getDeliveryLocationDraft();
                 if (!locationRestoreHandled.current && draft && draft.owner === phone) {
+                    confirmedAddress.current = draft;
                     setLocality(draft.locality);
                     setPostalCode(draft.postalCode);
                     setAddressLine(draft.addressLine);
@@ -462,6 +468,7 @@ function DeliveryFlow() {
         setAddressLine(address.addressLine);
         const point = savedDeliveryPoint(address);
         const reuse = !!point && modernDeliveryEnabled(features);
+        confirmedAddress.current = reuse ? address : null;
         setSavedId(id);
         setAddressLabel("");
         setEditSavedDetails(false);
@@ -474,6 +481,20 @@ function DeliveryFlow() {
         setPinFeedback("");
         setMessage(point || !features?.deliveryAddressBoundaries ? ""
             : "Confirm the spot on the map for this saved address.");
+    }
+
+    function editDestination(field: "addressLine" | "locality" | "postalCode", value: string) {
+        locationRestoreHandled.current = true;
+        // Cancel a GPS fix that started before the customer began editing the destination.
+        gpsRequest.current++;
+        if (locationState === "locating") setLocationState(devicePoint ? "received" : "idle");
+        if (modernDeliveryEnabled(features) && devicePoint && confirmedAddress.current
+            && confirmedAddress.current[field].trim() !== value.trim()) {
+            setPinNeedsConfirmation(true);
+            setMessage("Address changed. Review the map pin before continuing.");
+        } else setMessage("");
+        setSavedId(null);
+        invalidateArea();
     }
 
     async function savePinForAddress() {
@@ -863,23 +884,40 @@ function DeliveryFlow() {
             // Every valid selection supersedes any earlier asynchronous schedule request.
             forgetAreaRequest();
             const selectionRevision = ++revision.current;
-            if (!asap && !browseAnyway && cart.items.length) {
+            if (!asap) {
                 const controller=startAreaRequest();
                 const version=revision.current, snapshot=getCartSnapshot();
                 const generation=identityGeneration.current, selectedBranch=getStoredBranchSnapshot();
                 try {
-                    const result=await apiClient<Quote>("/api/storefront/delivery/quote",{
-                        method:"POST",credentials:"omit",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]),
-                        body:JSON.stringify({branchId,locality:area,postalCode,serviceDate:date,preferredArrival:preference.time,...point,
-                            items:cart.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})
-                    });
-                    if(controller.signal.aborted||leftPage.current||revision.current!==version||identityGeneration.current!==generation
-                        ||getCartSnapshot()!==snapshot||getStoredBranchSnapshot()!==selectedBranch)return;
-                    if(!chooseLiveDeliveryWindow(result,preference)){
-                        setQuote(result);setMessage(result.notice||"Your cart cannot be delivered at this time.");return;
+                    const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version
+                        && identityGeneration.current === generation && getCartSnapshot() === snapshot
+                        && getStoredBranchSnapshot() === selectedBranch;
+                    const request = {branchId, locality:area, postalCode, serviceDate:date, preferredArrival:preference.time, ...point};
+                    const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
+                    if (cart.items.length && !browseAnyway) {
+                        const result = await apiClient<Quote>("/api/storefront/delivery/quote", {
+                            method:"POST", credentials:"omit", signal,
+                            body:JSON.stringify({...request,items:cart.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})
+                        });
+                        if (!current()) return;
+                        if (!chooseLiveDeliveryWindow(result,preference)) {
+                            setQuote(result);setMessage(result.notice||"Your cart cannot be delivered at this time.");return;
+                        }
+                    } else {
+                        // An empty cart (or explicit browse-alternatives action) still needs a
+                        // valid delivery area, operational hours and rider capacity for that time.
+                        const result = await apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
+                            method:"POST", credentials:"omit", signal, body:JSON.stringify(request)
+                        });
+                        if (!current()) return;
+                        if (!result.covered || (!result.availableNow && !result.menuCheckRequired)) {
+                            setQuote(null);
+                            setMessage("Delivery is not available at your selected time. Choose another time or pickup.");
+                            return;
+                        }
                     }
                 } catch {
-                    if(!controller.signal.aborted)setMessage("Could not check your cart for that time. Please try again.");
+                    if(!controller.signal.aborted)setMessage("Could not check delivery for that time. Please try again.");
                     return;
                 } finally {finishAreaRequest(controller);}
             }
@@ -1208,6 +1246,13 @@ function DeliveryFlow() {
     const windowExpired = !!selectedArrival && arrivalDeadline <= arrivalClock;
     const priceExpired = !!accepted && acceptedDeadline <= arrivalClock;
     const pricingRejection = deliveryPriceRejection(quote?.priceStatus, quote?.road?.minimum);
+    const confirmedLines = accepted && !priceExpired ? accepted.quote.items : undefined;
+    const confirmedByProduct = new Map(confirmedLines?.filter(line => line.productId != null)
+        .map(line => [line.productId, line]));
+    const cartLineEstimate = (item: typeof cart.items[number]) => Math.round(item.product.price *
+        (item.product.saleMode === "WEIGHT" ? (item.weightGrams ?? 0) / 1000 : item.quantity) * 100) / 100;
+    const needsLegacyPriceBreakdown = !!confirmedLines && cart.items.some(item =>
+        confirmedByProduct.get(item.product.id)?.subtotal == null);
     useEffect(() => {
         if (scheduleOnly || locationOnly) return;
         const refreshClock = () => setArrivalClock(Date.now());
@@ -1404,8 +1449,14 @@ function DeliveryFlow() {
                             <Link href="/delivery/check?location=1&from=checkout">Change address</Link>
                         </div>}
                         <h2>Items in your cart</h2>
-                        <ul className={styles.cartLines}>{cart.items.map(item=><li key={item.product.id}>
-                            <div className={styles.cartItemInfo}>{item.product.imageUrl && !failedCartPhotos.includes(item.product.imageUrl) && <span className={styles.cartPhoto}><Image src={item.product.imageUrl} alt="" fill sizes="56px" onError={()=>setFailedCartPhotos(current=>[...current,item.product.imageUrl!])}/></span>}<div><strong>{item.product.name}</strong><p>{item.product.saleMode === "WEIGHT" ? `${item.weightGrams} g` : `${item.quantity} ×`} · ₹{(item.product.price*(item.product.saleMode==="WEIGHT"?(item.weightGrams??0)/1000:item.quantity)).toFixed(2)}
+                        <ul className={styles.cartLines}>{cart.items.map(item=>{
+                            const line = confirmedByProduct.get(item.product.id);
+                            const estimate = cartLineEstimate(item);
+                            const amount = line?.subtotal;
+                            const changed = amount != null && Math.round(Number(amount)*100) !== Math.round(estimate*100);
+                            return <li key={item.product.id}>
+                            <div className={styles.cartItemInfo}>{item.product.imageUrl && !failedCartPhotos.includes(item.product.imageUrl) && <span className={styles.cartPhoto}><Image src={item.product.imageUrl} alt="" fill sizes="56px" onError={()=>setFailedCartPhotos(current=>[...current,item.product.imageUrl!])}/></span>}<div><strong>{item.product.name}</strong><p>{item.product.saleMode === "WEIGHT" ? `${item.weightGrams} g` : `${item.quantity} ×`}{amount != null ? ` · ₹${amount}` : !confirmedLines ? ` · ₹${estimate.toFixed(2)} (est.)` : ""}
+                                {changed && <span> · Price updated</span>}
                                 {quote?.unavailableProductIds?.includes(item.product.id) && " · Unavailable for delivery"}</p></div></div>
                             <div className={styles.cartActions}>
                                 <button type="button" className={styles.outline} disabled={checkoutPending || !!recovery || !!cart.meals?.length}
@@ -1415,7 +1466,7 @@ function DeliveryFlow() {
                                 <button type="button" className={styles.outline} disabled={checkoutPending || !!recovery || !!cart.meals?.length}
                                     aria-label={`Remove ${item.product.name}`} onClick={()=>{if(!checkoutBusy.current && !checkoutAttempt.current)cart.removeItem(item.product.id,cart.snapshot);}}>Remove</button>
                             </div>
-                        </li>)}</ul>
+                        </li>;})}</ul>
                         <Link className={styles.back} href="/menu">Add more items</Link>
                         {!accepted && <div className={styles.bill}>
                             <h3>Bill details</h3><div><span>Items (estimated)</span><strong>₹{(quote?.priceEstimate?.subtotal ?? cart.subtotal).toFixed(2)}</strong></div>
@@ -1458,7 +1509,7 @@ function DeliveryFlow() {
                         {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
                             <div className={styles.actions}>
                                 <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || pending || (mapOpen && pinNeedsConfirmation)}
-                                    onClick={() => setMapOpen(!mapOpen)}>{mapOpen ? "Close map" : "Choose on map"}</button>
+                                    onClick={() => setMapOpen(!mapOpen)}>{mapOpen ? "Close map" : pinNeedsConfirmation ? "Review map pin" : "Choose on map"}</button>
                                 <button type="button" className={styles.outline} disabled={savingPin || pending || checkoutPending || switching || locationState === "locating"} onClick={useLocation}>
                                     {locationState === "locating" ? "Finding location..." : "Use my location"}
                                 </button>
@@ -1467,13 +1518,14 @@ function DeliveryFlow() {
                             {mapOpen && (!chooseLocationFirst || modernDelivery) && <div className={chooseLocationFirst ? styles.inlinePickerMap : undefined}>{locationMap}</div>}
                             {mapOpen && devicePoint && <button type="button" className={chooseLocationFirst ? `${styles.action} ${styles.confirmPin}` : styles.outline}
                                 disabled={savingPin || locationState === "locating" || !canConfirmPin}
-                                onClick={() => {if (!canConfirmPin) return; setPinRevision(value=>value+1);setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
+                                onClick={() => {if (!canConfirmPin) return; confirmedAddress.current = addressLine.trim() && locality.trim() && /^\d{6}$/.test(postalCode)
+                                    ? {addressLine, locality, postalCode} : null; setPinRevision(value=>value+1);setPinNeedsConfirmation(false); setMapOpen(false); setDetailsOpen(true); setLocationState("received"); setMessage("");}}>Confirm delivery location</button>}
                             {devicePoint && <p role="status" className={styles.locationStatus}>{pinNeedsConfirmation ? "Delivery pin placed. Confirm its position." : "Delivery location selected."}</p>}
                             {pinNeedsConfirmation && gpsAccuracy !== null && <p role="status" className={styles.hint}>
                                 GPS accuracy: approximately {gpsAccuracy} m. {gpsAccuracy > 50 ? "This location may be inaccurate. Zoom in and move the pin to the exact entrance." : "Check the pin is at the correct entrance."}
                             </p>}
-                            {pinNeedsConfirmation && locationState !== "locating" && <p className={styles.hint}>{canConfirmPin
-                                ? "Check the pin on the map and confirm your delivery location."
+                            {pinNeedsConfirmation && locationState !== "locating" && <p className={styles.hint}>{!mapOpen ? "Review the map pin to confirm the updated address."
+                                : canConfirmPin ? "Check the pin on the map and confirm your delivery location."
                                 : "Wait for the street map to load and keep the pin in view before confirming."}</p>}
                             {devicePoint && savedId !== null && savedAddresses.some(address => address.id === savedId
                                 && address.addressLine === addressLine && address.locality === locality && address.postalCode === postalCode
@@ -1502,7 +1554,7 @@ function DeliveryFlow() {
                             {chooseLocationFirst && <div className={styles.addressFields} hidden={hideSavedFields}>
                                 <label htmlFor="browse-delivery-address">House, street or landmark</label>
                                 <input id="browse-delivery-address" autoComplete="street-address" value={addressLine} disabled={savingPin}
-                                       onChange={event => {locationRestoreHandled.current = true; setAddressLine(event.target.value); setSavedId(null); invalidateArea();}}
+                                       onChange={event => {setAddressLine(event.target.value); editDestination("addressLine",event.target.value);}}
                                        minLength={2} maxLength={300} required />
                                 {currentAddressOwner && features.customerAccountHub && savedId === null && <>
                                     <label htmlFor="browse-address-label">Save for next time (optional)</label>
@@ -1513,11 +1565,11 @@ function DeliveryFlow() {
                             <div className={styles.addressFields} hidden={locationConfirmed || hideSavedFields}>
                             <label htmlFor="delivery-locality">Locality or neighbourhood</label>
                             <input id="delivery-locality" name="locality" autoComplete="address-level3" value={locality} disabled={savingPin}
-                                   onChange={event => {locationRestoreHandled.current = true; setLocality(event.target.value); setSavedId(null); setMessage(""); invalidateArea();}}
+                                   onChange={event => {setLocality(event.target.value); editDestination("locality",event.target.value);}}
                                    minLength={2} maxLength={120} required placeholder="e.g. Hazratganj" />
                             {features.deliveryZones && <><label htmlFor="delivery-postal-code">Six-digit PIN code</label>
                                 <input id="delivery-postal-code" name="postalCode" inputMode="numeric" autoComplete="postal-code"
-                                       value={postalCode} disabled={savingPin} onChange={event => {locationRestoreHandled.current = true; setPostalCode(event.target.value); setSavedId(null); invalidateArea();}}
+                                       value={postalCode} disabled={savingPin} onChange={event => {setPostalCode(event.target.value); editDestination("postalCode",event.target.value);}}
                                        pattern="[0-9]{6}" required placeholder="e.g. 226001" /></>}
                             </div>
                             {!chooseLocationFirst && (scheduleOnly || (!modernDelivery && (!locationConfirmed || dateOutOfRange))) && features.deliveryCapacity && (cart.items.length > 0 || (modernDelivery && scheduleOnly)) && <><label htmlFor="delivery-service-date">Delivery date (IST)</label>
@@ -1661,7 +1713,7 @@ function DeliveryFlow() {
                             {checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                             {accepted && !priceExpired && <div className={styles.price} aria-live="polite">
                                 {modernDelivery?<h3 className={styles.priceHeading}>Bill details</h3>:<p className={styles.step}>YOUR PRICE / {accepted.quote.currency}</p>}
-                                {!modernDelivery && <ul>{accepted.quote.items.map((item, index) => <li key={index}>
+                                {(!modernDelivery || needsLegacyPriceBreakdown) && <ul aria-label="Confirmed item totals including food tax">{accepted.quote.items.map((item, index) => <li key={index}>
                                     <span>{item.productName}</span><strong>₹{item.totalAmount}</strong>
                                 </li>)}</ul>}
                                 <div className={styles.total}><span>Food before tax</span><strong>₹{accepted.quote.subtotal}</strong></div>

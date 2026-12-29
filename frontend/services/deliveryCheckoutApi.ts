@@ -31,7 +31,7 @@ export interface DeliveryAcceptedQuote {
     startsAt: string;
     endsAt: string;
     earliestArrivalAt?: string | null;
-    items: {productName: string; unitPrice: string; taxRate: string; taxAmount: string; totalAmount: string}[];
+    items: {productId?: number; subtotal?: string; productName: string; unitPrice: string; taxRate: string; taxAmount: string; totalAmount: string}[];
     subtotal: string;
     taxAmount: string;
     priorityCharge: string;

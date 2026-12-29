@@ -84,7 +84,11 @@ class DeliveryAcceptedQuoteServiceTest {
                 .thenReturn(
                         new DeliveryOrderPreparationService.Prepared(
                                 null, price, window, legacy()));
-        String token = service.preview(draft).token();
+        var presented = service.preview(draft);
+        assertThat(presented.items()).hasSize(1);
+        assertThat(presented.items().getFirst().productId()).isEqualTo(42L);
+        assertThat(presented.items().getFirst().subtotal()).isEqualTo("100.00");
+        String token = presented.token();
         var accepted =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, 2L, "Customer", "9999999999", "12 Main Road", token);
