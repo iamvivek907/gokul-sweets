@@ -140,10 +140,11 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
         const timer = window.setTimeout(() => {
             setClock(Date.now());
             setMonotonicClock(performance.now());
+            if (!preference && cutoff <= expires) refreshGate.request();
         }, Math.max(0, next) + 1);
         return () => window.clearTimeout(timer);
-    }, [current, clock, products, preference, visibleIds]);
-    const error = matches(failure) && !allFresh;
+    }, [current, clock, products, preference, visibleIds, refreshGate]);
+    const error = matches(failure) && (!allFresh || waitingForServiceRefresh);
     return {ids: waitingForServiceRefresh ? null : visibleIds,
         allows: (productId: number) => {
             // Re-read progress after an asynchronous cart quote, not the render's old decision.

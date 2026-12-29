@@ -66,7 +66,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     priceStatus?: DeliveryPriceStatus | null;
     paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
-type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; branch?: Branch};
+type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED"; branch?: Branch};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
 
@@ -812,7 +812,8 @@ function DeliveryFlow() {
                                 if (settled.status === "rejected") {failed=true; continue;}
                                 const checked = settled.value;
                                 if (checked.availableNow && checked.covered) {result=checked; break;}
-                                if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired)) result=checked;
+                                if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired
+                                    || !result.menuCheckRequired && result.reason === "PAUSED" && checked.reason !== "PAUSED")) result=checked;
                             }
                             if (result.availableNow) break;
                         }
@@ -824,6 +825,8 @@ function DeliveryFlow() {
                         if (!result.availableNow && !result.menuCheckRequired) {
                             setMessage(failed
                                 ? "We couldn't confirm current delivery. You can check another date or choose pickup."
+                                : result.reason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
+                                : result.reason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
                                 : previousPreference ? "Your requested delivery time is not available at this address. Choose another time or pickup."
                                 : "Delivery is not available right now. You can schedule for later or choose pickup.");
                             return;
@@ -878,8 +881,8 @@ function DeliveryFlow() {
         };
         if (scheduleOnly && modernDeliveryEnabled(features)) {
             const branchId = branch?.id;
-            const date = serviceDate || features.today;
             const asap = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "asap";
+            const date = asap ? businessDateOffset(0) : serviceDate || features.today;
             const preference = {date, time: arrivalTime, branchId: branchId ?? 0};
             if (!branchId || !point || !identityChecked || recheckingAccount || recheckOnForeground.current
                 || !/^\d{6}$/.test(postalCode) || addressLine.trim().length < 2 || addressLine.trim().length > 300
@@ -895,15 +898,17 @@ function DeliveryFlow() {
             forgetAreaRequest();
             const selectionRevision = ++revision.current;
             let scheduledBranch: Branch | undefined;
-            if (!asap) {
+            {
                 const controller=startAreaRequest();
                 const version=revision.current, snapshot=getCartSnapshot();
                 const generation=identityGeneration.current, selectedBranch=getStoredBranchSnapshot();
+                const previousDraft=getDeliveryLocationDraft();
+                setQuote(null);setMessage("");
                 try {
                     const current = () => !controller.signal.aborted && !leftPage.current && revision.current === version
                         && identityGeneration.current === generation && getCartSnapshot() === snapshot
-                        && getStoredBranchSnapshot() === selectedBranch;
-                    const request = {branchId, locality:area, postalCode, serviceDate:date, preferredArrival:preference.time, ...point};
+                        && getStoredBranchSnapshot() === selectedBranch && getDeliveryLocationDraft() === previousDraft;
+                    const request = {branchId, locality:area, postalCode, serviceDate:date, preferredArrival:asap ? undefined : preference.time, ...point};
                     const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(cart.items.length && !browseAnyway ? 8000 : 20000)]);
                     if (cart.items.length && !browseAnyway) {
                         const result = await apiClient<Quote>("/api/storefront/delivery/quote", {
@@ -911,8 +916,9 @@ function DeliveryFlow() {
                             body:JSON.stringify({...request,items:cart.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})
                         });
                         if (!current()) return;
-                        if (!chooseLiveDeliveryWindow(result,preference)) {
-                            setQuote(result);setMessage(result.notice||"Your cart cannot be delivered at this time.");return;
+                        if (!chooseLiveDeliveryWindow(result,asap ? undefined : preference)) {
+                            if (!asap) setQuote(result);
+                            setMessage(result.notice || (asap ? "Your cart cannot be delivered right now. Choose another time or pickup." : "Your cart cannot be delivered at this time."));return;
                         }
                     } else {
                         // An empty cart (or explicit browse-alternatives action) still needs a
@@ -924,6 +930,8 @@ function DeliveryFlow() {
                         if (!current()) return;
                         let failed = false;
                         let deferred: Branch | undefined;
+                        let unavailableReason: LocationAvailability["reason"];
+                        let openButUnavailable = false;
                         for (let index=0; index<candidates.length && current() && !signal.aborted; index+=2) {
                             const wave = new AbortController();
                             const reads = candidates.slice(index,index+2).map(async candidate => {
@@ -949,6 +957,8 @@ function DeliveryFlow() {
                                 const {candidate,result}=read.value;
                                 if (result.covered && result.availableNow) {scheduledBranch=candidate;break;}
                                 if (result.covered && result.menuCheckRequired && !deferred) deferred=candidate;
+                                if (result.covered && !result.reason) openButUnavailable=true;
+                                if (result.covered && result.reason && (!unavailableReason || result.reason === "CLOSED")) unavailableReason=result.reason;
                             }
                             if (scheduledBranch) break;
                         }
@@ -957,12 +967,15 @@ function DeliveryFlow() {
                         if (!scheduledBranch) {
                             if (failed || signal.aborted) throw new Error("Incomplete scheduled delivery check");
                             setQuote(null);
-                            setMessage("Delivery is not available at your selected time. Choose another time or pickup.");
+                            setMessage(!openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
+                                : !openButUnavailable && unavailableReason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
+                                : asap ? "Delivery is not available right now. Choose another time or pickup."
+                                : "Delivery is not available at your selected time. Choose another time or pickup.");
                             return;
                         }
                     }
                 } catch {
-                    if(!controller.signal.aborted)setMessage("Could not check delivery for that time. Please try again.");
+                    if(!controller.signal.aborted)setMessage(asap ? "Could not check delivery right now. Please try again." : "Could not check delivery for that time. Please try again.");
                     return;
                 } finally {finishAreaRequest(controller);}
             }
@@ -1652,7 +1665,7 @@ function DeliveryFlow() {
                             </>}
                         </form>
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
-                            {locationAvailability.covered && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
+                            {locationAvailability.covered && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired && locationAvailability.reason !== "PAUSED" && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
                                 if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
                                 if (locationAvailability.branch && locationAvailability.branch.id !== branch?.id) saveBranch(locationAvailability.branch);
                                 const owner=observedPhone.current ?? undefined;
@@ -1664,6 +1677,7 @@ function DeliveryFlow() {
                         </div>}
                         {(message || deliveryRecovery) && <div className={deliveryRecovery ? styles.unavailable : styles.result}>
                             <p role="status">{dateOutOfRange && deliveryRecovery ? "Your scheduled delivery time is no longer available." : message}</p>
+                            {scheduleOnly && modernDelivery && message && <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>}
                             {pricingRejection && !deliveryRecovery && <div className={styles.recoveryLinks}>
                                 <Link className={styles.back} href="/menu">Add more items</Link>
                                 <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>

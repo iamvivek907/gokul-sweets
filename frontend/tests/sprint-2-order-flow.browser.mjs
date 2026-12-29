@@ -55,6 +55,7 @@ try {
     let signedIn = true;
     let modernDelivery = false;
     let locationCovered = true;
+    let locationPaused = false;
     let locationChecks = 0;
     let locationThrottleResponses = 0;
     let heldLocationCheck;
@@ -231,7 +232,7 @@ try {
             if (locationRequest.branchId===alternate.id) alternateLocationStarted?.();
             const covered=locationCovered&&(!onlyAlternateCovered||locationRequest.branchId===alternate.id);
             const timeOpen=locationRequest.preferredArrival!=="03:00" && (!scheduledOnlyBranch || !locationRequest.preferredArrival || locationRequest.branchId===scheduledOnlyBranch);
-            json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu,menuCheckRequired:covered&&timeOpen&&deferLocationMenu};
+            json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu&&!locationPaused,menuCheckRequired:covered&&timeOpen&&deferLocationMenu&&!locationPaused,reason:locationPaused?"PAUSED":undefined};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
@@ -1097,9 +1098,14 @@ try {
     await page.getByText("Delivery is not available at this address. Choose another location or pickup.").waitFor();
     assert.equal(locationChecks,1);
     locationCovered=true;
+    locationPaused=true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.getByText("Delivery is temporarily paused. Please try again later or choose pickup.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Schedule for later",exact:true}).count(),0);
+    locationPaused=false;
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
-    assert.equal(locationChecks,2);
+    assert.equal(locationChecks,3);
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();
@@ -1191,6 +1197,18 @@ try {
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByRole("link",{name:"Change time"}).click();
     await page.getByLabel("Preferred arrival time (IST)").fill("18:40");
+    // The mocked same-day quote closes at 18:50 IST; use a deterministic live window.
+    await page.clock.setFixedTime(new Date(today+"T18:00:00+05:30"));
+    allWindowsHeld=true;
+    const unavailableAsap=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
+    await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    const asapRequest=(await unavailableAsap).postDataJSON();
+    assert.equal(asapRequest.serviceDate,today);
+    assert.equal(asapRequest.preferredArrival,undefined);
+    await page.getByText("No delivery windows are currently available.",{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-cart")).items.length),1);
+    allWindowsHeld=false;
     const finishSupersededSchedule = delayNextAreaQuote(false);
     const pendingSchedule = page.waitForRequest(request=>new URL(request.url()).pathname==="/api/storefront/delivery/quote" && request.method()==="POST");
     await page.getByRole("button",{name:"Show menu"}).click();
@@ -1279,8 +1297,16 @@ try {
     scheduledOnlyBranch=undefined;
     onlyAlternateCovered=true;
     await fulfilment.getByRole("link",{name:"Change time"}).click();
+    locationCovered=false;
+    await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
+    await page.getByText("Delivery is not available right now. Choose another time or pickup.",{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
+    assert.equal(lastLocationRequest.preferredArrival,undefined);
+    assert.equal(lastLocationRequest.serviceDate,today);
+    locationCovered=true;
     await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
     await page.waitForURL("**/menu");
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
     deferLocationMenu=true;
     plannedDeliveryProduction=false;
     await page.evaluate(()=>sessionStorage.removeItem("gokul-storefront-settings"));

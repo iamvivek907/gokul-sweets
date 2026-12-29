@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -120,7 +121,9 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(service.locationAvailability(location).covered()).isFalse();
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         assertThat(service.locationAvailability(location))
-                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "CLOSED"));
         // A reviewed location is distinct from an open window; this fixed clock is before opening.
         var openService =
                 new DeliveryCapacityService(
@@ -153,6 +156,27 @@ class DeliveryCapacityServiceIntegrationTest {
                         mock(PaymentRoutingService.class),
                         new PhonePeProperties());
         assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        var roadLookup = mock(ZoneLookupService.class);
+        ReflectionTestUtils.setField(duringService, "topology", roadLookup);
+        when(roadLookup.pilot(branch)).thenReturn(true);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "CLOSED"));
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=true WHERE id=?", zone.id());
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "PAUSED"));
+        verifyNoInteractions(roadLookup);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
+        when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
+                .thenReturn(new ZoneLookupService.Result("UNVERIFIED_COVERAGE", List.of(), null));
+        assertThatThrownBy(() -> duringService.locationAvailability(location))
+                .hasMessageContaining("Could not verify delivery coverage");
+        ReflectionTestUtils.setField(duringService, "topology", null);
         // A scheduled request can be checked before today's delivery hours open.
         var scheduledLocation =
                 new DeliveryCapacityService.LocationRequest(

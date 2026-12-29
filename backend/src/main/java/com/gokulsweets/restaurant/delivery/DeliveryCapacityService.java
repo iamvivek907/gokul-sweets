@@ -331,18 +331,6 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                     || Math.abs(longitude) > 180)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid delivery pin.");
-            var roadResult =
-                    topology != null && topology.pilot(request.branchId())
-                            ? topology.check(
-                                    latitude, longitude, null, request.branchId(), List.of())
-                            : null;
-            if (roadResult != null && roadResult.candidates().isEmpty()) {
-                if ("ROUTING_UNAVAILABLE".equals(roadResult.status())
-                        || "UNVERIFIED_COVERAGE".equals(roadResult.status()))
-                    throw new ResponseStatusException(
-                            HttpStatus.SERVICE_UNAVAILABLE, "Could not verify delivery coverage.");
-                return new LocationAvailability(false, false);
-            }
             var ids =
                     jdbc.queryForList(
                             """
@@ -362,7 +350,32 @@ ORDER BY z.id
                             longitude);
             // A paused or closed area is still geographic coverage; it must not mask an
             // overlapping operational area, and ambiguous operational policies remain unavailable.
+            if (matches.isEmpty()) {
+                // A reviewed legacy boundary establishes geographic context only. Temporarily
+                // closed or paused branches must never reach the operational routing lookup,
+                // which intentionally excludes them. No road eligibility or capacity is promised.
+                boolean operational =
+                        Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        "SELECT operational FROM branches WHERE id=?",
+                                        Boolean.class,
+                                        request.branchId()));
+                return new LocationAvailability(
+                        true, false, false, operational ? "PAUSED" : "CLOSED");
+            }
             if (matches.size() != 1) return new LocationAvailability(true, false);
+            var roadResult =
+                    topology != null && topology.pilot(request.branchId())
+                            ? topology.check(
+                                    latitude, longitude, null, request.branchId(), List.of())
+                            : null;
+            if (roadResult != null && roadResult.candidates().isEmpty()) {
+                if ("ROUTING_UNAVAILABLE".equals(roadResult.status())
+                        || "UNVERIFIED_COVERAGE".equals(roadResult.status()))
+                    throw new ResponseStatusException(
+                            HttpStatus.SERVICE_UNAVAILABLE, "Could not verify delivery coverage.");
+                return new LocationAvailability(false, false);
+            }
             var now = LocalDateTime.now(inventoryClock);
             boolean scheduled = request.preferredArrival() != null;
             LocalDate date = scheduled ? request.serviceDate() : now.toLocalDate();
@@ -426,7 +439,24 @@ SELECT EXISTS (
                                     road != null,
                                     now.plusSeconds(paymentLead),
                                     flags.isDeliveryDispatchPilot()));
-            if (!available) return new LocationAvailability(true, false);
+            if (!available) {
+                LocalTime time = scheduled ? request.preferredArrival() : now.toLocalTime();
+                boolean withinHours =
+                        Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        """
+SELECT ?::time >= b.opening_time AND ?::time < b.closing_time
+ AND ?::time >= z.opens_at AND ?::time < z.closes_at
+FROM delivery_zones z JOIN branches b ON b.id=z.branch_id WHERE z.id=?
+""",
+                                        Boolean.class,
+                                        Time.valueOf(time),
+                                        Time.valueOf(time),
+                                        Time.valueOf(time),
+                                        Time.valueOf(time),
+                                        matches.getFirst()));
+                return new LocationAvailability(true, false, false, withinHours ? null : "CLOSED");
+            }
             long zoneId = matches.getFirst();
             var locality =
                     jdbc.queryForObject(
@@ -534,9 +564,14 @@ WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
      * Menu-check-required is not a promise of stock; the catalogue performs the remaining checks.
      */
     public record LocationAvailability(
-            boolean covered, boolean availableNow, boolean menuCheckRequired) {
+            boolean covered, boolean availableNow, boolean menuCheckRequired, String reason) {
         public LocationAvailability(boolean covered, boolean availableNow) {
-            this(covered, availableNow, false);
+            this(covered, availableNow, false, null);
+        }
+
+        public LocationAvailability(
+                boolean covered, boolean availableNow, boolean menuCheckRequired) {
+            this(covered, availableNow, menuCheckRequired, null);
         }
     }
 

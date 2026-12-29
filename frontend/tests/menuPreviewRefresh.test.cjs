@@ -99,7 +99,7 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  const timers=new Map(),reads=[],hooks=[];
  let now=0,index=0,view,dirty=false;
  let location={locality:'Main Road',postalCode:'226001',point:{latitude:26.85,longitude:80.94}};
- const products=Array.from({length:200},(_,i)=>({id:i+1,available:true,saleMode:'UNIT'}));
+ let products=Array.from({length:200},(_,i)=>({id:i+1,available:true,saleMode:'UNIT'}));
  const equal=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
  const fakeReact={
   useSyncExternalStore:()=>location,
@@ -181,5 +181,28 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  view.retry();await flush();await advance(64750);
  assert.equal(reads.at(-1).items[0].productId,51);
  assert.equal(view.ids.size,50,"verified first batch stays accessible");
+ // A service boundary invalidates even fresh positive decisions. Trigger a refresh
+ // immediately, and expose a retry if the last visible dish disappears during an outage.
+ location={...location,point:{latitude:26.87,longitude:80.95}};
+ products=[{id:1,available:true,saleMode:'UNIT',serviceAvailability:{
+  evaluatedAt:new Date(now).toISOString(),nextChangeAt:new Date(66000).toISOString(),
+  requestStartedMonotonic:now,receivedMonotonic:now
+ }}];
+ render();await advance(64900);reads.at(-1).resolve();await flush();
+ assert.equal(view.ids.size,1);
+ const beforeCutoff=reads.length;
+ await advance(66001);
+ assert.equal(view.ids,null);
+ assert.equal(view.pending,true);
+ await advance(66151);
+ assert.equal(reads.length,beforeCutoff+1,'cutoff triggers a read without waiting for periodic polling');
+ reads.at(-1).reject(Error('cutoff refresh failed'));await flush();
+ assert.equal(view.error,true,'expired visible dishes cannot hide a refresh failure');
+ assert.equal(view.pending,false);
+ view.retry();await flush();await advance(66301);
+ reads.at(-1).resolve({availableProductIds:[]});await flush();
+ assert.equal(view.error,false);
+ assert.equal(view.complete,true);
+ assert.equal(view.ids.size,0);
  for(const hook of hooks)hook.cleanup?.();
 });
