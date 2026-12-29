@@ -64,6 +64,7 @@ try {
     let deferLocationMenu = false;
     let lastLocationRequest;
     let onlyAlternateCovered = false;
+    let scheduledOnlyBranch;
     let acceptedPriceRequests = 0;
     let rejectDeliveryPrice = false;
     let changedDeliveryPrice = false;
@@ -229,7 +230,7 @@ try {
             if (locationRequest.branchId===branch.id) await holdPrimaryLocation;
             if (locationRequest.branchId===alternate.id) alternateLocationStarted?.();
             const covered=locationCovered&&(!onlyAlternateCovered||locationRequest.branchId===alternate.id);
-            const timeOpen=locationRequest.preferredArrival!=="03:00";
+            const timeOpen=locationRequest.preferredArrival!=="03:00" && (!scheduledOnlyBranch || !locationRequest.preferredArrival || locationRequest.branchId===scheduledOnlyBranch);
             json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu,menuCheckRequired:covered&&timeOpen&&deferLocationMenu};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
@@ -476,10 +477,16 @@ try {
     await page.getByText("Unable to connect to the restaurant server.", {exact: true}).waitFor();
     const address = page.getByLabel("Full delivery address");
     await address.fill("House 21 Main Road");
+    assert.equal(await review.isDisabled(),true,"legacy street edits require explicit pin reconfirmation");
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
     await review.click();
     await reserve.click();
     await page.getByText("Check or release the previous delivery reservation before changing these details.", {exact: true}).waitFor();
     await address.fill("House 20 Main Road");
+    assert.equal(await review.isDisabled(),true,"legacy street edits require explicit pin reconfirmation");
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
     await review.click();
     await reserve.click();
     await page.getByText("That delivery reservation is closed. Review the delivery price to continue.").waitFor();
@@ -1258,13 +1265,19 @@ try {
     const beforeEmptySchedule=locationChecks;
     await page.getByRole("button",{name:"Show menu"}).click();
     await page.getByText("Delivery is not available at your selected time. Choose another time or pickup.",{exact:true}).waitFor();
-    assert.equal(locationChecks,beforeEmptySchedule+1);
+    assert.equal(locationChecks,beforeEmptySchedule+2);
     assert.equal(lastLocationRequest.preferredArrival,"03:00");
     assert.equal(new URL(page.url()).searchParams.get("schedule"),"1");
+    // The selected branch has no capacity at this time, but another covering branch does.
+    onlyAlternateCovered=false;
+    scheduledOnlyBranch=branch.id;
     await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
     await page.getByRole("button",{name:"Show menu"}).click();
     await page.waitForURL("**/menu");
     await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),branch.id);
+    scheduledOnlyBranch=undefined;
+    onlyAlternateCovered=true;
     await fulfilment.getByRole("link",{name:"Change time"}).click();
     await page.getByRole("button",{name:"As soon as possible",exact:true}).click();
     await page.waitForURL("**/menu");
@@ -1349,6 +1362,40 @@ try {
     await page.evaluate(()=>window.dispatchEvent(new Event("gokul-customer-identity-changed")));
     await fulfilment.getByRole("link",{name:"Delivery",exact:true}).waitFor();
     assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);
+    // A newly saved address must retain its pin/text binding even if coverage fails.
+    customerPhone="+919876543210";
+    locationCovered=false;
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button",{name:/Home House 10 Main Road/}).waitFor();
+    await page.getByRole("button",{name:"Add new address",exact:true}).click();
+    await chooseLocation();
+    await confirmCurrentPin();
+    await page.getByLabel("House, street or landmark").fill("New regression address");
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+    await page.getByLabel("Six-digit PIN code").fill("226001");
+    await page.getByLabel("Save for next time (optional)").fill("Regression home");
+    const savePostsBefore=newAddressPosts;
+    const useLocationButton=page.getByRole("button",{name:"Use this location"});
+    await useLocationButton.click();
+    await page.getByText("Delivery is not available at this address. Choose another location or pickup.").waitFor();
+    assert.equal(newAddressPosts,savePostsBefore+1);
+    await page.getByRole("button",{name:"Edit details",exact:true}).click();
+    const zip=page.getByLabel("Six-digit PIN code");
+    await zip.fill("");
+    assert.equal(await useLocationButton.isDisabled(),true);
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
+    await zip.fill("226001");
+    assert.equal(await useLocationButton.isDisabled(),true,"filling a previously cleared PIN requires reconfirmation even after an incomplete confirmation");
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
+    await page.getByLabel("House, street or landmark").fill("Edited regression address");
+    assert.equal(await useLocationButton.isDisabled(),true,"a failed coverage check must not erase the confirmed address baseline");
+    await page.getByRole("button",{name:"Review map pin",exact:true}).click();
+    await confirmCurrentPin();
+    locationCovered=true;
+    await useLocationButton.click();
+    await page.waitForURL("**/menu");
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

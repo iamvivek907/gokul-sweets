@@ -46,8 +46,12 @@ public class DeliveryAcceptedQuoteController {
                     || !flags.isDeliveryAddressBoundaries()
                     || !flags.isDeliveryRiderHolds()) return ResponseEntity.notFound().build();
             if (flags.deliveryCheckoutReady() && request != null) {
-                ownership.requireDeliveryCheckoutIdentity(
-                        request.customerPhone(), identity.token(servletRequest));
+                boolean verified =
+                        ownership.requireDeliveryCheckoutIdentity(
+                                request.customerPhone(), identity.token(servletRequest));
+                return ResponseEntity.ok()
+                        .cacheControl(CacheControl.noStore())
+                        .body(quotes.preview(request, verified));
             }
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())

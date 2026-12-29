@@ -94,6 +94,18 @@ class DeliveryAcceptedQuoteServiceTest {
                         quote, 2L, "Customer", "9999999999", "12 Main Road", token);
         service.accept(accepted, price, legacy(), window);
 
+        var verified = service.preview(draft, true);
+        var verifiedRequest =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote, 2L, "Customer", "9999999999", "12 Main Road", verified.token());
+        service.accept(verifiedRequest, price, legacy(), window, null, true);
+        assertThatThrownBy(
+                        () -> service.accept(verifiedRequest, price, legacy(), window, null, false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("checkout sign-in changed");
+        assertThatThrownBy(() -> service.accept(accepted, price, legacy(), window, null, true))
+                .isInstanceOf(IllegalStateException.class);
+
         assertThatThrownBy(
                         () ->
                                 service.accept(

@@ -177,6 +177,12 @@ public class DeliveryAcceptedQuoteService {
      */
     @Transactional(readOnly = true)
     public Quote preview(DeliveryOrderCreationService.CreateRequest request) {
+        return preview(request, false);
+    }
+
+    /** Bind the reviewed checkout to its verified or guest identity mode. */
+    @Transactional(readOnly = true)
+    public Quote preview(DeliveryOrderCreationService.CreateRequest request, boolean verified) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
@@ -209,6 +215,7 @@ public class DeliveryAcceptedQuoteService {
                             + sign(
                                     expiry
                                             + ":"
+                                            + (verified ? "verified:" : "guest:")
                                             + payload(
                                                     request,
                                                     prepared.price(),
@@ -285,6 +292,17 @@ public class DeliveryAcceptedQuoteService {
             DeliveryEconomicsService.Assessment economics,
             DeliveryCapacityService.Window window,
             ZoneLookupService.Offer road) {
+        accept(request, price, economics, window, road, false);
+    }
+
+    /** A verified quote cannot become a guest order, or vice versa. */
+    public void accept(
+            DeliveryOrderCreationService.CreateRequest request,
+            OrderCalculationResult price,
+            DeliveryEconomicsService.Assessment economics,
+            DeliveryCapacityService.Window window,
+            ZoneLookupService.Offer road,
+            boolean verified) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
@@ -302,12 +320,28 @@ public class DeliveryAcceptedQuoteService {
                 throw new IllegalStateException(
                         "This delivery price expired. Review the current price again.");
             String expected =
-                    sign(parts[0] + ":" + payload(request, price, economics, window, road));
+                    sign(
+                            parts[0]
+                                    + ":"
+                                    + (verified ? "verified:" : "guest:")
+                                    + payload(request, price, economics, window, road));
             if (!MessageDigest.isEqual(
                     expected.getBytes(StandardCharsets.US_ASCII),
-                    parts[1].getBytes(StandardCharsets.US_ASCII)))
+                    parts[1].getBytes(StandardCharsets.US_ASCII))) {
+                String otherMode =
+                        sign(
+                                parts[0]
+                                        + ":"
+                                        + (verified ? "guest:" : "verified:")
+                                        + payload(request, price, economics, window, road));
+                if (MessageDigest.isEqual(
+                        otherMode.getBytes(StandardCharsets.US_ASCII),
+                        parts[1].getBytes(StandardCharsets.US_ASCII)))
+                    throw new IllegalStateException(
+                            "Your checkout sign-in changed. Sign in again or review a new price.");
                 throw new IllegalStateException(
                         "Your delivery details or price changed. Review the updated quote.");
+            }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,

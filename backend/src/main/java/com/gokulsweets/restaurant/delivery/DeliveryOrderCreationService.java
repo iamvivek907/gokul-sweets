@@ -142,17 +142,13 @@ public class DeliveryOrderCreationService {
                                     request.windowId(),
                                     capacity.reservationQuote(request.quote(), road))
                             : preparation.prepare(request.quote(), request.windowId());
-            if (prepared.road() == null) {
-                acceptedQuotes.accept(
-                        request, prepared.price(), prepared.economics(), prepared.window());
-            } else {
-                acceptedQuotes.accept(
-                        request,
-                        prepared.price(),
-                        prepared.economics(),
-                        prepared.window(),
-                        prepared.road());
-            }
+            acceptedQuotes.accept(
+                    request,
+                    prepared.price(),
+                    prepared.economics(),
+                    prepared.window(),
+                    prepared.road(),
+                    verified);
             String holdKey = "delivery-" + digest(idempotencyKey);
             // Preserve the selected promise, including time for preparation and the routed ride.
             // The checkout deadline also fits within the rider hold's 15-minute lifetime.
