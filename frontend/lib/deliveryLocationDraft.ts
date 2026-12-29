@@ -54,3 +54,9 @@ export function subscribeDeliveryLocationDraft(listener: () => void) {
     listeners.add(listener);
     return () => {listeners.delete(listener);};
 }
+
+/** Only an explicit, server-confirmed sign-in in the active guest checkout may claim its draft. */
+export function verifiedGuestDeliveryDraft(previous: DeliveryLocationDraft | undefined, observedOwner: string | null | undefined, verifiedOwner: string | undefined): DeliveryLocationDraft | undefined {
+    if (observedOwner !== undefined || !verifiedOwner || !previous || previous.owner !== undefined) return undefined;
+    return {...previous, owner: verifiedOwner, schedule: undefined};
+}

@@ -33,6 +33,7 @@ try {
     }));
     await context.addInitScript(({branch, product}) => {
         Object.defineProperty(window, "BroadcastChannel", {value: undefined});
+        window.initSendOTP = config => config.success({accessToken:"synthetic-delivery-otp"});
         if (!localStorage.getItem("gokul-selected-branch")) {
             localStorage.setItem("gokul-selected-branch", JSON.stringify(branch));
             localStorage.setItem("gokul-cart", JSON.stringify({branchId: branch.id, items: [{product, quantity: 1}]}));
@@ -55,6 +56,9 @@ try {
     let modernDelivery = false;
     let locationCovered = true;
     let locationChecks = 0;
+    let locationThrottleResponses = 0;
+    let heldLocationCheck;
+    let otpExchanges = 0;
     let deferLocationMenu = false;
     let lastLocationRequest;
     let onlyAlternateCovered = false;
@@ -139,6 +143,8 @@ try {
         else if (path === "/api/branches/2") json = alternate;
         else if (modernDelivery && path === "/api/menu") json = [{id:1,name:"Sweets",products:[{...product,categoryId:1,categoryName:"Sweets",imageUrl:null}]}];
         else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
+        else if (path === "/api/customer/identity/start") json = {};
+        else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
             await heldIdentityResponses;
             if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
@@ -211,6 +217,11 @@ try {
         } else if (path === "/api/storefront/delivery/location-check") {
             locationChecks++;
             lastLocationRequest=request.postDataJSON();
+            if (locationThrottleResponses > 0) {
+                locationThrottleResponses--;
+                return route.fulfill({status:429,headers:{...headers,"Retry-After":"1","Access-Control-Expose-Headers":"X-Staff-CSRF, Retry-After"},json:{}});
+            }
+            await heldLocationCheck;
             const covered=locationCovered&&(!onlyAlternateCovered||lastLocationRequest.branchId===alternate.id);
             json = {covered,availableNow:covered&&!deferLocationMenu,menuCheckRequired:covered&&deferLocationMenu};
         } else if (path === "/api/storefront/delivery/menu-preview") {
@@ -342,11 +353,11 @@ try {
             assert.equal(await centre.isEnabled(),false,"partial recovery must not unlock retained failed map tiles");
             await page.getByRole("button",{name:"Retry map",exact:true}).click();
             await page.waitForFunction(() => [...document.querySelectorAll("button")].some(b=>b.textContent==="Use map centre"&&!b.disabled));
-            // The original pin must be visible again before the customer confirms it.
-            await page.mouse.move(mapBounds.x+mapBounds.width/2,mapBounds.y+mapBounds.height/2);
-            await page.mouse.down();
-            await page.mouse.move(mapBounds.x+mapBounds.width/2-180,mapBounds.y+mapBounds.height/2,{steps:12});
-            await page.mouse.up();
+            // Re-select a point and obtain the original GPS fix again. This re-centres
+            // deterministically, unlike reversing a drag after Leaflet's inertial panning.
+            await centre.click();
+            await page.getByRole("button",{name:"Use my location",exact:true}).click();
+            await page.getByText(/GPS accuracy: approximately 180 m/).waitFor();
             await page.waitForFunction(() => [...document.querySelectorAll("button")].some(b=>b.textContent==="Confirm delivery location"&&!b.disabled));
             testedTileFailure=true;
         }
@@ -1224,6 +1235,68 @@ try {
     await page.getByRole("button",{name:"Today",exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"Tomorrow",exact:true}).count(),0);
     assert.equal(await page.getByLabel("Delivery date (IST)").getAttribute("max"),today);
+    // A first-time customer confirms a destination, schedules, then verifies their phone in checkout.
+    // Capacity contention must be visible and retry without losing their address.
+    plannedDeliveryProduction=true;
+    onlyAlternateCovered=false;
+    nextAsapWindow=false;
+    customerSignedIn=false;
+    await page.evaluate(({branch,product})=>{
+        localStorage.setItem("gokul-selected-branch",JSON.stringify(branch));
+        localStorage.setItem("gokul-cart",JSON.stringify({branchId:branch.id,items:[{product,quantity:1}]}));
+        sessionStorage.removeItem("gokul-storefront-settings");
+    },{branch,product});
+    await page.goto(`${base}/delivery/check?location=1`);
+    await chooseLocation();
+    await confirmPin.click();
+    await page.getByLabel("House, street or landmark").fill("Guest House 42");
+    await page.getByLabel("Locality or neighbourhood").fill("Main Road");
+    await page.getByLabel("Six-digit PIN code").fill("226001");
+    locationThrottleResponses=2;
+    let unblockLocation;
+    heldLocationCheck=new Promise(resolve=>{unblockLocation=resolve;});
+    const beforeThrottle=locationChecks;
+    await page.getByRole("button",{name:"Use this location"}).click();
+    const checkingLocation=page.getByRole("button",{name:"Checking delivery availability…"});
+    await checkingLocation.waitFor();
+    assert.equal(await checkingLocation.isDisabled(),true);
+    assert.equal(await checkingLocation.getAttribute("aria-busy"),"true");
+    await page.getByRole("status").filter({hasText:"Checking delivery availability for your address"}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('button[aria-busy="true"]')?.disabled);
+    // The third request is held so that the busy state can be checked independent of server speed.
+    await new Promise((resolve,reject)=>{
+        const started=Date.now();
+        const timer=setInterval(()=>{if(locationChecks>=beforeThrottle+3){clearInterval(timer);resolve();}else if(Date.now()-started>8000){clearInterval(timer);reject(new Error("Location retry did not reach the third attempt"));}},50);
+    });
+    unblockLocation();
+    await page.waitForURL("**/menu");
+    await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
+    await page.getByLabel("Delivery date (IST)").fill(futureDeliveryDate);
+    await page.getByLabel("Preferred arrival time (IST)").fill("18:30");
+    await page.getByRole("button",{name:"Show menu"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    await page.locator('a[data-ordering-target="cart"][href="/delivery/check"]').click();
+    await page.getByRole("button",{name:"Verify with SMS"}).waitFor();
+    const newPrice=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/accepted-quote");
+    await page.getByRole("button",{name:"Verify with SMS"}).click();
+    const promotedPrice=(await newPrice).postDataJSON();
+    assert.equal(otpExchanges,1);
+    assert.equal(promotedPrice.addressLine,"Guest House 42");
+    assert.equal(promotedPrice.quote.serviceDate,futureDeliveryDate);
+    assert.equal(promotedPrice.quote.preferredArrival,"18:30");
+    assert.equal(promotedPrice.quote.latitude,26.85);
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.getByRole("button",{name:"Edit",exact:true}).click();
+    assert.equal(await page.locator("#delivery-address").count(),0,"contact editing cannot change a confirmed destination");
+    await page.getByRole("link",{name:"Edit delivery address"}).waitFor();
+    await page.getByRole("button",{name:"Save details"}).click();
+    await page.getByRole("link",{name:"Back to menu"}).click();
+    await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    // An unrelated later account switch must still clear the previous account's promoted address.
+    customerPhone="+919000000001";
+    await page.evaluate(()=>window.dispatchEvent(new Event("gokul-customer-identity-changed")));
+    await fulfilment.getByRole("link",{name:"Delivery",exact:true}).waitFor();
+    assert.equal(await fulfilment.getByText("Main Road",{exact:true}).count(),0);
     await context.close();
     console.log("Sprint 2 delivery, verification recovery, acceptance retry, branch isolation, cross-tab logout and GPS confirmation races passed");
 } finally {

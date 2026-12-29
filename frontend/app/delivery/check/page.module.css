@@ -237,3 +237,11 @@
 .simpleCheckout .paymentDock strong {font-size:20px;font-variant-numeric:tabular-nums;}
 .simpleCheckout .paymentDock .action {width:auto;flex:1;justify-content:center;text-align:center;min-height:48px;margin:0;padding:10px 12px;line-height:1.25;}
 @media(max-width:360px){.simpleCheckout .paymentDock {gap:8px;padding-inline:12px;}.simpleCheckout .paymentDock strong{font-size:18px;}.simpleCheckout .paymentDock .action{font-size:14px;}}
+
+/* Location checks are visibly busy without changing the button's alignment or contrast. */
+.card .action[aria-busy="true"] { opacity: 1; cursor: wait; }
+.locationSpinner { width: 1em; height: 1em; flex: 0 0 1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
+@media (prefers-reduced-motion: no-preference) {
+    .locationSpinner { animation: delivery-location-spin .8s linear infinite; }
+}
+@keyframes delivery-location-spin { to { transform: rotate(360deg); } }

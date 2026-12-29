@@ -21,3 +21,22 @@ test('refresh retains ordering mode only; identity changes invalidate restored p
   assert.equal(second.hasDeliveryModePreference(),false);
   assert.equal(storage.size,0);
 });
+
+test('only explicit verified guest handoff can adopt an anonymous destination, without a reservation',()=>{
+  const exports={};
+  vm.runInNewContext(code,{exports,require:()=>({subscribeCustomerIdentityChanges:()=>()=>{}})});
+  const guest={owner:undefined,addressLine:'House 4',locality:'Main Road',postalCode:'226001',
+    point:{latitude:26.85,longitude:80.94},arrivalPreference:{date:'2026-12-30',time:'18:30',branchId:1},schedule:{windowId:5}};
+  const adopt=exports.verifiedGuestDeliveryDraft;
+  const result=adopt(guest,undefined,'+919876543210');
+  assert.equal(result.owner,'+919876543210');
+  assert.equal(result.addressLine,guest.addressLine);
+  assert.equal(result.point,guest.point);
+  assert.equal(result.arrivalPreference,guest.arrivalPreference);
+  assert.equal(result.schedule,undefined);
+  assert.equal(guest.owner,undefined);
+  assert.equal(adopt({...guest,owner:'previous'},undefined,'new'),undefined);
+  assert.equal(adopt(guest,'previous','new'),undefined);
+  assert.equal(adopt(guest,null,'new'),undefined);
+  assert.equal(adopt(guest,undefined,undefined),undefined);
+});

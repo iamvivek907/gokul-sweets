@@ -277,7 +277,9 @@ class DeliveryAcceptedQuoteServiceTest {
                         preparation,
                         Clock.fixed(cutoff.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
         ReflectionTestUtils.setField(
-                afterCutoff, "signingKey", "delivery-quote-test-signing-key-at-least-32-characters");
+                afterCutoff,
+                "signingKey",
+                "delivery-quote-test-signing-key-at-least-32-characters");
         assertThatThrownBy(() -> afterCutoff.preview(request))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("expired");

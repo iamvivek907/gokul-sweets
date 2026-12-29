@@ -16,10 +16,10 @@ import Image from "next/image";
 import {Suspense, useCallback, useEffect, useRef, useState, type FormEvent} from "react";
 import {useRouter, useSearchParams} from "next/navigation";
 import {modernDeliveryEnabled, savedDeliveryPoint} from "@/lib/storefrontFulfilment";
-import {getDeliveryLocationDraft, setDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {getDeliveryLocationDraft, setDeliveryLocationDraft, verifiedGuestDeliveryDraft} from "@/lib/deliveryLocationDraft";
 import {flushSync} from "react-dom";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
-import {subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
+import {notifyCustomerIdentityChanged, subscribeCustomerIdentityChanges} from "@/lib/customerIdentityEvents";
 import {verifiedCheckoutContact} from "@/lib/checkoutIdentity";
 import AppShell from "@/components/layout/AppShell";
 import {useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
@@ -341,6 +341,33 @@ function DeliveryFlow() {
         } catch { /* the checkout request still verifies the current identity */ }
     }, [observeCustomerPhone]);
 
+    function completeDeliveryVerification(session: CustomerSession) {
+        const promoted = session.authenticated && modernDeliveryEnabled(features) && !locationOnly && !scheduleOnly
+            && locationConfirmed && !leftPage.current && !recheckOnForeground.current && document.visibilityState === "visible"
+            ? verifiedGuestDeliveryDraft(getDeliveryLocationDraft(), observedPhone.current, session.phone)
+            : undefined;
+        if (!promoted) {
+            void onIdentity(session);
+            notifyCustomerIdentityChanged();
+            return;
+        }
+        // Invalidate all old account state first. Restore only the explicitly verified guest's
+        // anonymous destination, never a previous account's address, accepted price or hold.
+        notifyCustomerIdentityChanged();
+        void onIdentity(session);
+        if (observedPhone.current !== promoted.owner || leftPage.current) return;
+        setDeliveryLocationDraft(promoted);
+        locationRestoreHandled.current = true;
+        selectedSavedAddress.current = true;
+        setLocality(promoted.locality); setPostalCode(promoted.postalCode); setAddressLine(promoted.addressLine);
+        setDevicePoint(promoted.point); setPinNeedsConfirmation(false); setMapOpen(false);
+        setLocationState("received"); setDetailsOpen(true); setLocationConfirmed(true);
+        setServiceDate(promoted.arrivalPreference?.date ?? "");
+        setArrivalTime(promoted.arrivalPreference?.time ?? suggestedDeliveryTime(businessDateOffset(0)));
+        lastAutoQuoteKey.current = "";
+        setQuoteRefresh(value => value + 1);
+    }
+
     useEffect(() => {
         if (!features?.deliveryCheckout || leftPage.current) return;
         if (document.visibilityState === "hidden") {
@@ -609,7 +636,7 @@ function DeliveryFlow() {
                 setMessage("Wait for your account check, then try again.");
                 return;
             }
-            if (savingAddress.current || savingPin) return;
+            if (savingAddress.current || savingPin || areaRequest.current) return;
             const continueWithoutSaving = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip-location-save";
             const owner = observedPhone.current ?? undefined;
             const previousDraft = getDeliveryLocationDraft();
@@ -709,12 +736,14 @@ function DeliveryFlow() {
                                         serviceDate:previousPreference?.date, preferredArrival:previousPreference?.time})
                                 });
                                 let checked:LocationAvailability;
-                                try {checked=await check();}
-                                catch(error) {
-                                    if (!(error instanceof ApiError) || error.status !== 429 || signal.aborted) throw error;
-                                    await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(5000,Math.max(1000,error.retryAfterMs??1500))));
-                                    if (!current() || signal.aborted) throw error;
-                                    checked=await check();
+                                for (let attempt = 0; ; attempt++) {
+                                    try {checked=await check(); break;}
+                                    catch(error) {
+                                        if (attempt >= 2 || !(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || signal.aborted) throw error;
+                                        const wait = Math.min(5000, Math.max(1000, error.retryAfterMs ?? 1500)) + Math.random() * 400;
+                                        await new Promise<void>(resolve=>window.setTimeout(resolve,wait));
+                                        if (!current() || signal.aborted) throw error;
+                                    }
                                 }
                                 if (checked.availableNow && checked.covered) {result={...checked,branch:candidate}; break;}
                                 if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired))
@@ -1468,11 +1497,12 @@ function DeliveryFlow() {
                                     disabled={!identityChecked || recheckingAccount || savingPin || pinNeedsConfirmation || locationState === "locating"}>As soon as possible</button></>}
 
                             {scheduleOnly && !modernDelivery && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
-                            <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action}>{savingPin ? "Saving location…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : pending ? "Checking delivery…" : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true">&rarr;</span></button>
+                            <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action} aria-busy={savingPin || pending}>{savingPin ? "Saving location…" : pending ? "Checking delivery availability…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true" className={pending || savingPin ? styles.locationSpinner : undefined}>{pending || savingPin ? "" : "→"}</span></button>
+                            {chooseLocationFirst && pending && <p role="status" className={styles.hint}>Checking delivery availability for your address…</p>}
                             {scheduleOnly && modernDelivery && quote && !quote.provisionalWindows.some(window=>chooseDeliveryWindow([window],{date:serviceDate||features.today,time:arrivalTime,branchId:branch?.id??0})) && <button type="submit" value="browse-anyway" disabled={pending} className={styles.outline}>Browse available dishes instead</button>}
                             {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
                                 <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
-                                <button type="submit" value="skip-location-save" disabled={locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
+                                <button type="submit" value="skip-location-save" disabled={pending || locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
                             </>}
                         </form>
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
@@ -1542,7 +1572,7 @@ function DeliveryFlow() {
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
                             {!modernDelivery && <p>Rider windows remain provisional until your order is created. All times are IST.</p>}
                             {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout" compactVerified={modernDelivery}
-                                onSessionChange={onIdentity} onGuestCheckoutChange={setGuestAllowed} />}
+                                onSessionChange={onIdentity} onVerified={modernDelivery ? completeDeliveryVerification : undefined} onGuestCheckoutChange={setGuestAllowed} />}
                             {modernDelivery && identity?.authenticated && contactComplete && !contactEditing && <div className={styles.contactSummary}>
                                 <div><strong>{customerName}</strong><span>Phone verified · {customerPhone.slice(-4).padStart(10,"•")}</span></div>
                                 <button type="button" className={styles.outline} onClick={()=>setContactEditing(true)} disabled={checkoutPending || !!recovery}>Edit</button>
@@ -1559,11 +1589,15 @@ function DeliveryFlow() {
                                     </label>)}
                                 </fieldset>}
                                 <div className={styles.contactFields} hidden={modernDelivery && contactComplete && !contactEditing && !!identity?.authenticated}>
-                                <label htmlFor="delivery-address">Full delivery address</label>
-                                {modernDelivery && <p className={styles.hint}>Add house number, entrance or landmark so the rider can find your confirmed pin.</p>}
-                                <input id="delivery-address" autoComplete="street-address" value={addressLine} required minLength={2} maxLength={300}
-                                       onChange={event => {setAddressLine(event.target.value); invalidatePrice();}}
-                                       placeholder="House or flat number, street and landmark" />
+                                {modernDelivery ? <div className={styles.addressSummary}>
+                                    <div><strong>Delivery address</strong><span>{addressLine || "Choose your delivery address"}</span></div>
+                                    <Link className={styles.back} href="/delivery/check?location=1&from=checkout">Edit delivery address</Link>
+                                </div> : <>
+                                    <label htmlFor="delivery-address">Full delivery address</label>
+                                    <input id="delivery-address" autoComplete="street-address" value={addressLine} required minLength={2} maxLength={300}
+                                           onChange={event => {setAddressLine(event.target.value); invalidatePrice();}}
+                                           placeholder="House or flat number, street and landmark" />
+                                </>}
                                 <label htmlFor="delivery-name"><T text="Your name" /></label>
                                 <input id="delivery-name" autoComplete="name" value={customerName} required minLength={2} maxLength={150}
                                        onChange={event => {setCustomerName(event.target.value); invalidatePrice();}} />

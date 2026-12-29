@@ -47,13 +47,15 @@ async function loadWidget(): Promise<Msg91Window> {
     return widgetLoad;
 }
 
-export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
     compactVerified?: boolean;
     verificationRef?: Ref<PhoneVerificationAction>;
     onVerificationBusyChange?: (busy: boolean) => void;
     sessionRevision?: number;
     mode?: "profile" | "checkout" | "occasion" | "mobileCheckout";
     onSessionChange?: (session: CustomerSession) => void;
+    /** Optional explicit verification handoff; the caller must publish identity invalidation. */
+    onVerified?: (session: CustomerSession) => void;
     onGuestCheckoutChange?: (allowed: boolean) => void;
 }) {
     const translate = useTranslation();
@@ -154,7 +156,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
             // A previous exchange may have completed after a lost response. Reuse that session.
             const recovered=await apiClient<CustomerSession>("/api/customer/identity/me",{credentials:"include",signal});
             if(!current())return;
-            if(recovered.authenticated&&recovered.phone){setSession(recovered);setNameDraft(recovered.name??"");onSessionChange?.(recovered);notifyCustomerIdentityChanged();finish();return;}
+            if(recovered.authenticated&&recovered.phone){setSession(recovered);setNameDraft(recovered.name??"");if(onVerified)onVerified(recovered);else {onSessionChange?.(recovered);notifyCustomerIdentityChanged();}finish();return;}
             await apiClient<void>("/api/customer/identity/start", {
                 method: "POST", credentials: "include",signal
             });
@@ -183,9 +185,9 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
                             }
                             if (current()) {
                                 setSession(signedIn);
-                                onSessionChange?.(signedIn);
                                 setNameDraft(signedIn.name ?? "");
-                                notifyCustomerIdentityChanged();
+                                if (onVerified) onVerified(signedIn);
+                                else {onSessionChange?.(signedIn);notifyCustomerIdentityChanged();}
                             }
                         } catch (failure) {
                             if (current()) setError(failure instanceof ApiError && failure.status === 429

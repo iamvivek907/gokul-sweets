@@ -366,7 +366,8 @@ ORDER BY z.id
             var now = LocalDateTime.now(inventoryClock);
             boolean scheduled = request.preferredArrival() != null;
             LocalDate date = scheduled ? request.serviceDate() : now.toLocalDate();
-            if (date == null || date.isBefore(now.toLocalDate())
+            if (date == null
+                    || date.isBefore(now.toLocalDate())
                     || date.isAfter(now.toLocalDate().plusDays(30))
                     || date.isAfter(now.toLocalDate()) && !flags.isPlannedDeliveryProduction()
                     || scheduled && !date.atTime(request.preferredArrival()).isAfter(now))
@@ -475,8 +476,8 @@ WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
     }
 
     /**
-     * Bounded advisory catalogue scan. If the budget is exhausted, coverage and coarse
-     * capacity have been checked but the menu must establish individual availability.
+     * Bounded advisory catalogue scan. If the budget is exhausted, coverage and coarse capacity
+     * have been checked but the menu must establish individual availability.
      */
     static LocationAvailability probeLocationProducts(
             List<CreateOrderItemRequest> portions,
@@ -523,12 +524,15 @@ WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
             @NotNull Double longitude,
             LocalDate serviceDate,
             LocalTime preferredArrival) {
-        public LocationRequest(long branchId, String postalCode, Double latitude, Double longitude) {
+        public LocationRequest(
+                long branchId, String postalCode, Double latitude, Double longitude) {
             this(branchId, postalCode, latitude, longitude, null, null);
         }
     }
 
-    /** Menu-check-required is not a promise of stock; the catalogue performs the remaining checks. */
+    /**
+     * Menu-check-required is not a promise of stock; the catalogue performs the remaining checks.
+     */
     public record LocationAvailability(
             boolean covered, boolean availableNow, boolean menuCheckRequired) {
         public LocationAvailability(boolean covered, boolean availableNow) {
