@@ -125,7 +125,7 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
    if(path.endsWith('/menuPreviewRefresh'))return moduleFor('lib/menuPreviewRefresh.ts');
    if(path.endsWith('/businessTime'))return {businessDateOffset:()=> '2026-12-28'};
    return {ApiError:class extends Error{},apiClient:(_url,opts)=>new Promise(resolve=>reads.push({
-    signal:opts.signal,resolve:()=>resolve({availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
+    signal:opts.signal,resolve:(partial)=>resolve(partial??{availableProductIds:JSON.parse(opts.body).items.map(item=>item.productId)})
    }))};
   }};
  vm.runInNewContext(source,box);
@@ -139,6 +139,8 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
   await advance(at);reads.at(-1).resolve();await flush();
  }
  assert.equal(reads.length,4);
+ assert.equal(view.ids.size,150,"verified dishes appear before the entire catalogue finishes");
+ assert.equal(view.complete,false);
  await advance(60000);
  assert.equal(reads[3].signal.aborted,false,'periodic refresh must not abort active catalogue read');
  assert.equal(view.pending,true);
@@ -146,5 +148,12 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  assert.equal(view.ids.size,200);assert.equal(view.pending,false);
  await advance(64300);assert.equal(reads.length,5,'only one queued refresh begins');
  assert.equal(view.ids.size,200,'valid previous result remains visible during refresh');
+ reads[4].resolve({availableProductIds:[1],uncheckedProductIds:[2,3]});await flush();
+ assert.equal(reads.length,6,"the server-deferred subset is retried");
+ assert.equal(view.ids.has(1),true);
+ assert.equal(view.complete,false);
+ reads[5].resolve({availableProductIds:[2],uncheckedProductIds:[]});await flush();
+ assert.equal(view.ids.has(2),true);
+ assert.equal(view.ids.has(3),false);
  for(const hook of hooks)hook.cleanup?.();
 });

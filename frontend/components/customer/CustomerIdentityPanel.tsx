@@ -150,13 +150,25 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
             setError("Verification took too long. Close the verification window and try again. Your cart is saved.");
         },120000);
         const signal=AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)]);
+        const waitForForeground = () => new Promise<void>(resolve => {
+            if (document.visibilityState === "visible" || attempt.signal.aborted) {resolve();return;}
+            function finishWaiting() {
+                document.removeEventListener("visibilitychange", onVisibility);
+                attempt.signal.removeEventListener("abort", finishWaiting);
+                resolve();
+            }
+            function onVisibility() {if (document.visibilityState === "visible") finishWaiting();}
+            document.addEventListener("visibilitychange", onVisibility);
+            attempt.signal.addEventListener("abort", finishWaiting, {once:true});
+        });
+        onVerificationBusyChange?.(true);
         setBusy(true);
         setError(null);
         try {
             // A previous exchange may have completed after a lost response. Reuse that session.
             const recovered=await apiClient<CustomerSession>("/api/customer/identity/me",{credentials:"include",signal});
             if(!current())return;
-            if(recovered.authenticated&&recovered.phone){setSession(recovered);setNameDraft(recovered.name??"");if(onVerified)onVerified(recovered);else {onSessionChange?.(recovered);notifyCustomerIdentityChanged();}finish();return;}
+            if(recovered.authenticated&&recovered.phone){await waitForForeground();if(!current())return;setSession(recovered);setNameDraft(recovered.name??"");if(onVerified)onVerified(recovered);else {onSessionChange?.(recovered);notifyCustomerIdentityChanged();}finish();return;}
             await apiClient<void>("/api/customer/identity/start", {
                 method: "POST", credentials: "include",signal
             });
@@ -178,11 +190,14 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
                             await apiClient<CustomerSession>("/api/customer/identity/exchange", {
                                 method: "POST", credentials: "include", signal:AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)]), body: JSON.stringify({accessToken})
                             });
+                            await waitForForeground();
+                            if (!current()) return;
                             const signedIn = await apiClient<CustomerSession>(
                                 "/api/customer/identity/me", {credentials: "include",signal:AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)])});
                             if (!signedIn.authenticated || !signedIn.phone) {
                                 throw new Error("Customer session was not established");
                             }
+                            await waitForForeground();
                             if (current()) {
                                 setSession(signedIn);
                                 setNameDraft(signedIn.name ?? "");

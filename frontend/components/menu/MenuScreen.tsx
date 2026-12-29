@@ -1610,7 +1610,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 {groupedMenu&&!!appearance?.banners.length&&<div className="menu-leading-campaign"><MenuCampaignBanners {...campaignControls} banners={appearance.banners} categories={categories} onSelect={id => {jumpMenuCategory(id);setBrowseCategory({branchId:branch.id,id});}} compact={phoneMenu}/></div>}
                 <MenuToolbar enabled={phoneMenu}>
                 {!mobileFeatures?.smartAvailability&&(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)&&<button type="button" className="menu-pickup-help menu-standalone-help ordering-tour-replay" aria-label={translate("How to order")} onClick={()=>window.dispatchEvent(new Event(OPEN_ORDERING_TOUR))}><span aria-hidden="true">?</span><T text="How to order"/></button>}
-                {deliveryMode && deliveryPreview.ids && items.some(item=>!deliveryPreview.ids?.has(item.product.id)) && <div className="menu-delivery-status" role="status">
+                {deliveryMode && deliveryPreview.complete && deliveryPreview.ids && items.some(item=>!deliveryPreview.ids?.has(item.product.id)) && <div className="menu-delivery-status" role="status">
                     <T text="Some items in your cart are unavailable for this delivery."/>{" "}
                     <Link href="/delivery/check"><T text="Review cart"/></Link>
                 </div>}

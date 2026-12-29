@@ -44,7 +44,7 @@ class DeliveryLocationAdmissionTest {
                 var excess = controller.locationCheck(request);
                 assertThat(excess.getStatusCode().value()).isEqualTo(429);
                 assertThat(excess.getHeaders().getFirst("Retry-After")).isEqualTo("2");
-                assertThat(controller.menuPreview(null, null).getBody()).isEqualTo(menu);
+                assertThat(controller.menuPreview(null, null, false).getBody()).isEqualTo(menu);
             } finally {
                 release.countDown();
             }

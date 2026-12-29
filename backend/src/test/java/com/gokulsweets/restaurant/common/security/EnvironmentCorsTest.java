@@ -34,6 +34,7 @@ class EnvironmentCorsTest {
         assertThat(cors.checkOrigin("https://gokulsweets.in")).isNull();
         assertThat(cors.checkOrigin("https://api-dev.gokulsweets.in")).isNull();
         assertThat(cors.getAllowedMethods()).contains("GET", "OPTIONS");
+        assertThat(cors.getExposedHeaders()).contains("Retry-After");
     }
 
     @Test

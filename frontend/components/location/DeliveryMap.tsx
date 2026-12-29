@@ -24,6 +24,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const element = useRef<HTMLDivElement>(null);
     const picker = useRef(onPick);
     const startingCenter = useRef(center);
+    const [initializationAttempt, setInitializationAttempt] = useState(0);
     const [map, setMap] = useState<{map: LeafletMap; overlay: LayerGroup; leaflet: typeof import("leaflet")}>();
     const [unavailable, setUnavailable] = useState(false);
     const [canPick, setCanPick] = useState(false);
@@ -89,10 +90,10 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                 picker.current({latitude: point.lat, longitude: point.lng});
             });
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
-        }).catch(() => {if (!stopped) {setUnavailable(true);verify.current?.(null);}});
+        }).catch(() => {if (!stopped) {stopped=true; pickReady.current=false; retryTiles.current=null; refreshVerification.current=null; current?.remove(); current=undefined; setMap(undefined); setCanPick(false); setImageryReady(false); setUnavailable(true);verify.current?.(null);}});
         return () => {stopped = true; pickReady.current = false; retryTiles.current = null;
             refreshVerification.current = null; verify.current?.(null); current?.remove();};
-    }, [readOnly]);
+    }, [readOnly, initializationAttempt]);
 
     const centreLatitude = center?.latitude;
     const centreLongitude = center?.longitude;
@@ -170,7 +171,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
         {!readOnly && !unavailable && !imageryReady && <p role="status">Loading street map…</p>}
         {!readOnly && !unavailable && imageryReady && !canPick && <p>Zoom in to select a street or building.</p>}
         {unavailable && <><p role="status">Map imagery is unavailable. Try again or use your location when available.</p>
-            <button type="button" disabled={!map} className="min-h-11 rounded-lg border bg-white px-4 font-semibold" onClick={() => retryTiles.current?.()}>Retry map</button></>}
+            <button type="button" className="min-h-11 rounded-lg border bg-white px-4 font-semibold" onClick={() => {if (map) retryTiles.current?.(); else {setUnavailable(false);setInitializationAttempt(value=>value+1);}}}>Retry map</button></>}
         {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
             onClick={() => {
                 if (!pickReady.current) return;

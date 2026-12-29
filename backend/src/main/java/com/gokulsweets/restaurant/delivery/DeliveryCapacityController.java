@@ -159,7 +159,9 @@ public class DeliveryCapacityController {
                             required = false)
                     @org.springframework.format.annotation.DateTimeFormat(
                             iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
-                    java.time.LocalTime preferredArrival) {
+                    java.time.LocalTime preferredArrival,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false")
+                    boolean progressive) {
         long started =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
@@ -169,7 +171,10 @@ public class DeliveryCapacityController {
             if (!menuPreviewPermits.tryAcquire())
                 return ResponseEntity.status(429).header("Retry-After", "5").build();
             try {
-                return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+                return ResponseEntity.ok(
+                        progressive
+                                ? capacity.menuPreview(request, preferredArrival, true)
+                                : capacity.menuPreview(request, preferredArrival));
             } finally {
                 menuPreviewPermits.release();
             }

@@ -103,3 +103,10 @@ export function rebindDeliveryPreference(previous: {owner: string | undefined; a
     return previous?.owner === owner && previous?.arrivalPreference && branchId
         ? {...previous.arrivalPreference, branchId} : undefined;
 }
+
+
+/** A response may arrive after its last permissible payment initiation time. */
+export function chooseLiveDeliveryWindow<T extends ArrivalWindow>(quote: {provisionalWindows: T[]; paymentDeadlines?: Record<string,string>}, preference?: ArrivalPreference, now = Date.now()): T | undefined {
+    return chooseDeliveryWindow(quote.provisionalWindows.filter(window =>
+        deliveryWindowIsFuture({...window, paymentDeadline: quote.paymentDeadlines?.[String(window.id)] ?? window.paymentDeadline}, now)), preference);
+}

@@ -33,7 +33,7 @@ try {
     }));
     await context.addInitScript(({branch, product}) => {
         Object.defineProperty(window, "BroadcastChannel", {value: undefined});
-        window.initSendOTP = config => config.success({accessToken:"synthetic-delivery-otp"});
+        window.initSendOTP = config => { window.__testDeliveryOtp = config; };
         if (!localStorage.getItem("gokul-selected-branch")) {
             localStorage.setItem("gokul-selected-branch", JSON.stringify(branch));
             localStorage.setItem("gokul-cart", JSON.stringify({branchId: branch.id, items: [{product, quantity: 1}]}));
@@ -58,6 +58,8 @@ try {
     let locationChecks = 0;
     let locationThrottleResponses = 0;
     let heldLocationCheck;
+    let holdPrimaryLocation;
+    let alternateLocationStarted;
     let otpExchanges = 0;
     let deferLocationMenu = false;
     let lastLocationRequest;
@@ -142,7 +144,7 @@ try {
         else if (path === "/api/branches/1") json = branch;
         else if (path === "/api/branches/2") json = alternate;
         else if (modernDelivery && path === "/api/menu") json = [{id:1,name:"Sweets",products:[{...product,categoryId:1,categoryName:"Sweets",imageUrl:null}]}];
-        else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: false};
+        else if (path === "/api/storefront/customer-identity") json = {enabled: true, guestCheckoutEnabled: otpExchanges > 0};
         else if (path === "/api/customer/identity/start") json = {};
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
@@ -216,13 +218,16 @@ try {
             json = decision();
         } else if (path === "/api/storefront/delivery/location-check") {
             locationChecks++;
-            lastLocationRequest=request.postDataJSON();
+            const locationRequest=request.postDataJSON();
+            lastLocationRequest=locationRequest;
             if (locationThrottleResponses > 0) {
                 locationThrottleResponses--;
                 return route.fulfill({status:429,headers:{...headers,"Retry-After":"1","Access-Control-Expose-Headers":"X-Staff-CSRF, Retry-After"},json:{}});
             }
             await heldLocationCheck;
-            const covered=locationCovered&&(!onlyAlternateCovered||lastLocationRequest.branchId===alternate.id);
+            if (locationRequest.branchId===branch.id) await holdPrimaryLocation;
+            if (locationRequest.branchId===alternate.id) alternateLocationStarted?.();
+            const covered=locationCovered&&(!onlyAlternateCovered||locationRequest.branchId===alternate.id);
             json = {covered,availableNow:covered&&!deferLocationMenu,menuCheckRequired:covered&&deferLocationMenu};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
@@ -1218,7 +1223,17 @@ try {
     },branch);
     await page.goto(`${base}/delivery/check?location=1`);
     await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
+    let releasePrimaryLocation;
+    holdPrimaryLocation=new Promise(resolve=>{releasePrimaryLocation=resolve;});
+    const alternateStarted=new Promise(resolve=>{alternateLocationStarted=resolve;});
     await page.getByRole("button",{name:"Use this location"}).click();
+    try {
+        await Promise.race([alternateStarted,new Promise((_,reject)=>setTimeout(()=>reject(new Error("Alternate branch waited for the slow primary")),4000))]);
+    } finally {
+        releasePrimaryLocation();
+        holdPrimaryLocation=undefined;
+        alternateLocationStarted=undefined;
+    }
     await page.waitForURL("**/menu");
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("gokul-selected-branch")).id),alternate.id);
     deferLocationMenu=true;
@@ -1228,7 +1243,7 @@ try {
     await page.getByRole("button",{name:/Home House 10 Main Road/}).click();
     await page.getByRole("button",{name:"Use this location"}).click();
     await page.waitForURL("**/menu");
-    await page.locator(".menu-card-open").first().waitFor();
+    await page.locator("#gokul-product-101").waitFor();
     assert.equal(await page.getByText(/No items can be delivered at this time/).count(),0);
     deferLocationMenu=false;
     await fulfilment.getByRole("link",{name:"Schedule for later"}).click();
@@ -1279,6 +1294,10 @@ try {
     await page.getByRole("button",{name:"Verify with SMS"}).waitFor();
     const newPrice=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/accepted-quote");
     await page.getByRole("button",{name:"Verify with SMS"}).click();
+    await page.waitForFunction(()=>!!window.__testDeliveryOtp);
+    await setVisibility("hidden");
+    await setVisibility("visible");
+    await page.evaluate(()=>window.__testDeliveryOtp.success({accessToken:"synthetic-delivery-otp"}));
     const promotedPrice=(await newPrice).postDataJSON();
     assert.equal(otpExchanges,1);
     assert.equal(promotedPrice.addressLine,"Guest House 42");
@@ -1287,6 +1306,7 @@ try {
     assert.equal(promotedPrice.quote.latitude,26.85);
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     await page.getByRole("button",{name:"Edit",exact:true}).click();
+    assert.equal(await page.locator("#delivery-phone").evaluate(input=>input.readOnly),true,"verified phone is immutable even with guest checkout enabled");
     assert.equal(await page.locator("#delivery-address").count(),0,"contact editing cannot change a confirmed destination");
     await page.getByRole("link",{name:"Edit delivery address"}).waitFor();
     await page.getByRole("button",{name:"Save details"}).click();

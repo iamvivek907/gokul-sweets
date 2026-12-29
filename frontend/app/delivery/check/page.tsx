@@ -1,5 +1,5 @@
 "use client";
-import {chooseDeliveryWindow, deliverySchedulingDays, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, rebindDeliveryPreference, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
+import {chooseLiveDeliveryWindow, chooseDeliveryWindow, deliverySchedulingDays, arrivalPreferenceIsFuture, formatArrivalWindow, suggestedDeliveryTime, displayedDeliveryArrival, deliveryRecoveryRequired, deliveryWindowDeadline, deliveryWindowIsFuture, deliveryPriceRejection, rebindDeliveryPreference, type DeliveryPriceStatus} from "@/lib/deliveryArrival";
 import {isPendingOrderCurrent} from "@/lib/pendingOrderStorage";
 
 import DeliveryMap from "@/components/location/DeliveryMap";
@@ -156,6 +156,15 @@ function DeliveryFlow() {
     const leftPage = useRef(false);
     const pageSuspensionCount = useRef(0);
     const recheckOnForeground = useRef(false);
+    const verificationBusy = useRef(false);
+    const deferredVerificationRefresh = useRef(false);
+    const reportVerificationBusy = useCallback((busy: boolean) => {
+        verificationBusy.current = busy;
+        if (!busy && deferredVerificationRefresh.current && document.visibilityState === "visible") {
+            deferredVerificationRefresh.current = false;
+            setIdentityRevision(value => value + 1);
+        }
+    }, []);
     const router = useRouter();
     const cart = useCart();
     const {branch} = useSelectedBranch();
@@ -258,6 +267,8 @@ function DeliveryFlow() {
         }
         function recheckAccount(reason: "identity" | "history") {
             if (leftPage.current) return;
+            verificationBusy.current = false;
+            deferredVerificationRefresh.current = false;
             invalidateAccount(reason);
             setIdentityRevision(value => value + 1);
         }
@@ -273,6 +284,10 @@ function DeliveryFlow() {
                 }
             } else if (recheckOnForeground.current) {
                 recheckOnForeground.current = false;
+                if (observedPhone.current === undefined && verificationBusy.current) {
+                    deferredVerificationRefresh.current = true;
+                    return;
+                }
                 setIdentityRevision(value => value + 1);
             }
         }
@@ -727,28 +742,35 @@ function DeliveryFlow() {
                                 .sort((a,b)=>Number(b.id===branch?.id)-Number(a.id===branch?.id)||a.id-b.id);
                         let result:LocationAvailability={covered:false,availableNow:false};
                         let failed=false;
-                        for(const candidate of candidates) {
-                            if (!current()) return;
-                            try {
-                                const check = () => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
-                                    method:"POST", credentials:"omit", signal:AbortSignal.any([signal,AbortSignal.timeout(8000)]),
-                                    body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point,
-                                        serviceDate:previousPreference?.date, preferredArrival:previousPreference?.time})
-                                });
-                                let checked:LocationAvailability;
-                                for (let attempt = 0; ; attempt++) {
-                                    try {checked=await check(); break;}
-                                    catch(error) {
-                                        if (attempt >= 2 || !(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || signal.aborted) throw error;
-                                        const wait = Math.min(5000, Math.max(1000, error.retryAfterMs ?? 1500)) + Math.random() * 400;
-                                        await new Promise<void>(resolve=>window.setTimeout(resolve,wait));
-                                        if (!current() || signal.aborted) throw error;
-                                    }
+                        // Keep at most two independent checks in flight. A slow branch cannot
+                        // consume the entire shared deadline before its neighbour is queried.
+                        const checkCandidate = async (candidate: Branch) => {
+                            const branchSignal = AbortSignal.any([signal, AbortSignal.timeout(candidates.length === 1 ? 20_000 : 10_000)]);
+                            const check = () => apiClient<LocationAvailability>("/api/storefront/delivery/location-check", {
+                                method:"POST", credentials:"omit", signal:AbortSignal.any([branchSignal,AbortSignal.timeout(8000)]),
+                                body:JSON.stringify({branchId:candidate.id,postalCode:location.postalCode,...point,
+                                    serviceDate:previousPreference?.date, preferredArrival:previousPreference?.time})
+                            });
+                            for (let attempt = 0; ; attempt++) {
+                                try {return {...await check(),branch:candidate};}
+                                catch(error) {
+                                    if (attempt >= 2 || !(error instanceof ApiError) || ![429,502,503,504].includes(error.status) || branchSignal.aborted) throw error;
+                                    const wait = Math.min(5000, Math.max(1000, error.retryAfterMs ?? 1500)) + Math.random() * 400;
+                                    await new Promise<void>(resolve=>window.setTimeout(resolve,wait));
+                                    if (!current() || branchSignal.aborted) throw error;
                                 }
-                                if (checked.availableNow && checked.covered) {result={...checked,branch:candidate}; break;}
-                                if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired))
-                                    result={...checked,branch:candidate};
-                            } catch {failed=true; if(signal.aborted) break;}
+                            }
+                        };
+                        for(let index=0; index<candidates.length && !signal.aborted; index+=2) {
+                            if (!current()) return;
+                            const outcomes = await Promise.allSettled(candidates.slice(index,index+2).map(checkCandidate));
+                            for (const outcome of outcomes) {
+                                if (outcome.status === "rejected") {failed=true; continue;}
+                                const checked = outcome.value;
+                                if (checked.availableNow && checked.covered) {result=checked; break;}
+                                if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired)) result=checked;
+                            }
+                            if (result.availableNow) break;
                         }
                         if (!current()) return;
                         if (failed && !result.covered) throw new Error("Incomplete coverage check");
@@ -835,7 +857,7 @@ function DeliveryFlow() {
                     });
                     if(controller.signal.aborted||leftPage.current||revision.current!==version||identityGeneration.current!==generation
                         ||getCartSnapshot()!==snapshot||getStoredBranchSnapshot()!==selectedBranch)return;
-                    if(!chooseDeliveryWindow(result.provisionalWindows,preference)){
+                    if(!chooseLiveDeliveryWindow(result,preference)){
                         setQuote(result);setMessage(result.notice||"Your cart cannot be delivered at this time.");return;
                     }
                 } catch {
@@ -907,6 +929,9 @@ function DeliveryFlow() {
         }
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before continuing. Your cart is saved.");return;}
         const phone = customerPhone.replace(/\D/g, "");
+        if (modernDeliveryEnabled(features) && identity?.authenticated && verifiedCheckoutContact(identity)?.phone !== phone) {
+            setCheckoutMessage("Use your verified account phone number to continue."); return;
+        }
         if (!/^[6-9][0-9]{9}$/.test(phone) || customerName.trim().length < 2 ||
             addressLine.trim().length < 2 || addressLine.trim().length > 300) {
             setCheckoutMessage("Enter your full address, name and a valid 10-digit Indian mobile number."); return;
@@ -1257,7 +1282,7 @@ function DeliveryFlow() {
             const result=await apiClient<Quote>("/api/storefront/delivery/quote",{method:"POST",credentials:"omit",signal:AbortSignal.timeout(8000),
                 body:JSON.stringify({...checked.request,items:next.items.map(item=>({productId:item.product.id,quantity:item.product.saleMode==="WEIGHT"?null:item.quantity,weightGrams:item.product.saleMode==="WEIGHT"?item.weightGrams:null}))})});
             if(leftPage.current||revision.current!==version||getCartSnapshot()!==snapshot||getDeliveryLocationDraft()!==location||!matchesCurrentCart(checked.request,checked.fingerprint)||checkoutBusy.current||checkoutAttempt.current)return;
-            if(!chooseDeliveryWindow(result.provisionalWindows,location?.arrivalPreference)){setMessage(result.notice||"This quantity cannot be delivered together.");return;}
+            if(!chooseLiveDeliveryWindow(result,location?.arrivalPreference)){setMessage(result.notice||"This quantity cannot be delivered together.");return;}
             saveCart(next);
         } catch {if(!leftPage.current&&revision.current===version)setMessage("Could not update your cart. Try again.");}
         finally {if(!leftPage.current)setCartEditPending(false);}
@@ -1335,7 +1360,7 @@ function DeliveryFlow() {
                         </div>
                         {recoveryMessage && <p role="alert" className={styles.result}>{recoveryMessage}</p>}
                         {recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision}
-                            mode="checkout" onSessionChange={onIdentity} />}
+                            mode="checkout" onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} />}
                     </section>
                 )}
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
@@ -1499,7 +1524,7 @@ function DeliveryFlow() {
                             {scheduleOnly && !modernDelivery && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
                             <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action} aria-busy={savingPin || pending}>{savingPin ? "Saving location…" : pending ? "Checking delivery availability…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true" className={pending || savingPin ? styles.locationSpinner : undefined}>{pending || savingPin ? "" : "→"}</span></button>
                             {chooseLocationFirst && pending && <p role="status" className={styles.hint}>Checking delivery availability for your address…</p>}
-                            {scheduleOnly && modernDelivery && quote && !quote.provisionalWindows.some(window=>chooseDeliveryWindow([window],{date:serviceDate||features.today,time:arrivalTime,branchId:branch?.id??0})) && <button type="submit" value="browse-anyway" disabled={pending} className={styles.outline}>Browse available dishes instead</button>}
+                            {scheduleOnly && modernDelivery && quote && !chooseLiveDeliveryWindow(quote,{date:serviceDate||features.today,time:arrivalTime,branchId:branch?.id??0}) && <button type="submit" value="browse-anyway" disabled={pending} className={styles.outline}>Browse available dishes instead</button>}
                             {chooseLocationFirst && identityChecked && !savingPin && locationSaveFailure !== null && <>
                                 <p role="status" className={styles.hint}>We couldn’t save this location for next time. You can try again or use it for this order.</p>
                                 <button type="submit" value="skip-location-save" disabled={pending || locationState === "locating" || pinNeedsConfirmation} className={styles.outline}>Continue without saving</button>
@@ -1572,7 +1597,7 @@ function DeliveryFlow() {
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
                             {!modernDelivery && <p>Rider windows remain provisional until your order is created. All times are IST.</p>}
                             {!recoveryNeedsIdentity && <CustomerIdentityPanel key={identityRevision} mode="checkout" compactVerified={modernDelivery}
-                                onSessionChange={onIdentity} onVerified={modernDelivery ? completeDeliveryVerification : undefined} onGuestCheckoutChange={setGuestAllowed} />}
+                                onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} onVerified={modernDelivery ? completeDeliveryVerification : undefined} onGuestCheckoutChange={setGuestAllowed} />}
                             {modernDelivery && identity?.authenticated && contactComplete && !contactEditing && <div className={styles.contactSummary}>
                                 <div><strong>{customerName}</strong><span>Phone verified · {customerPhone.slice(-4).padStart(10,"•")}</span></div>
                                 <button type="button" className={styles.outline} onClick={()=>setContactEditing(true)} disabled={checkoutPending || !!recovery}>Edit</button>
@@ -1602,7 +1627,7 @@ function DeliveryFlow() {
                                 <input id="delivery-name" autoComplete="name" value={customerName} required minLength={2} maxLength={150}
                                        onChange={event => {setCustomerName(event.target.value); invalidatePrice();}} />
                                 <label htmlFor="delivery-phone">Indian mobile number</label>
-                                <input id="delivery-phone" type="tel" inputMode="tel" autoComplete="tel" value={customerPhone} readOnly={!guestAllowed}
+                                <input id="delivery-phone" type="tel" inputMode="tel" autoComplete="tel" value={customerPhone} readOnly={!guestAllowed || (modernDelivery && !!identity?.authenticated)}
                                        onChange={event => {setCustomerPhone(event.target.value); invalidatePrice();}}
                                        required placeholder="10-digit mobile number" />
                                 {modernDelivery && contactEditing && <button type="button" className={styles.outline} disabled={!contactComplete || checkoutPending} onClick={()=>setContactEditing(false)}>Save details</button>}

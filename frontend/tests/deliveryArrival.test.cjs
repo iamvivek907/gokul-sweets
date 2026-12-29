@@ -105,3 +105,10 @@ test('changing a delivery address retains the date and time only within the same
  assert.equal(rebindDeliveryPreference(previous,'+918888888888',2),undefined);
  assert.equal(rebindDeliveryPreference(previous,previous.owner,undefined),undefined);
 });
+
+test('a stale payment deadline cannot authorize schedule or cart changes',()=>{
+ const quote={provisionalWindows:windows,paymentDeadlines:{1:'2026-12-23T10:30:00',2:'2026-12-23T11:30:00'}};
+ const now=Date.parse('2026-12-23T05:00:00Z');
+ assert.equal(exportsObject.chooseLiveDeliveryWindow(quote,undefined,now).id,2);
+ assert.equal(exportsObject.chooseLiveDeliveryWindow(quote,{date:'2026-12-23',time:'11:15',branchId:1},now),undefined);
+});
