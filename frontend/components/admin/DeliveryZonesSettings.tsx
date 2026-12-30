@@ -106,7 +106,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
     const visible = choices.filter(product => product.productName.toLowerCase().includes(productSearch.trim().toLowerCase()));
     const retired = form.productIds.filter(id => !choices.some(product => product.productId === id));
     const selectedZone = zones.find(zone => zone.id === zoneId);
-    return <section className="mt-4 space-y-4 rounded-xl border border-stone-200 bg-white p-4 sm:p-5" aria-label="Delivery zones">
+    return <section id="delivery-zones" className="mt-4 scroll-mt-28 space-y-4 rounded-xl border border-stone-200 bg-white p-4 sm:p-5" aria-label="Delivery zones">
         <div className="flex flex-wrap items-start justify-between gap-3">
             <div><h3 className="text-xl font-bold text-stone-900">Delivery zones</h3>
                 <p className="mt-1 text-sm text-stone-700">Configure each service area once. Review its map, eligible products and recurring schedule.</p>
