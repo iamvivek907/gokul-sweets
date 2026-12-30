@@ -7,6 +7,7 @@ import com.gokulsweets.restaurant.order.service.PaymentFeePricing;
 import com.gokulsweets.restaurant.order.service.model.OrderCalculationResult;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -199,7 +200,7 @@ public class DeliveryEconomicsService {
     }
 
     /** Reads the exact configured customer payment fee, as used at checkout. */
-    public static BigDecimal branchSurcharge(org.springframework.jdbc.core.JdbcTemplate jdbc, long branch) {
+    public static BigDecimal branchSurcharge(JdbcTemplate jdbc, long branch) {
         long started = MethodTiming.start(DeliveryEconomicsService.class, "branchSurcharge(JdbcTemplate,long)");
         try {
             return jdbc.queryForObject("SELECT CASE WHEN online_payment_fee_enabled THEN online_payment_fee_rate ELSE 0 END FROM branches WHERE id=?", BigDecimal.class, branch);

@@ -273,6 +273,10 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         ["Upcoming capacity today",status.capacity_today,"No bookable windows"],
         ["Delivery pricing",status.pricing_ready,incompatiblePricingText ? "Tier fees exceed cap" : "Action required"],
     ];
+    const currentRolloutBaseline = rolloutBaseline(status);
+    const rolloutValues = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
+    const rolloutConflict = !!drafts.rollout && drafts.rollout.baseline !== currentRolloutBaseline;
+    const rolloutDisabled = busy || drawing || loadedRevision !== revision || !!loadError;
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header>
             <h2 className="text-2xl font-bold text-stone-900">Road-aware coverage</h2>
@@ -440,27 +444,20 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 </form>;
             })}
         </div>}
-        {status.published_id && (() => {
-            const baseline = rolloutBaseline(status);
-            const expectedRevision = status.pricing_revision;
-            const expectedPublished = status.published_id;
-            const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
-            const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
-            const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
-            return <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
-                onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
+        {status.published_id && <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
+                onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
-                        pilot: values.mode === "PILOT", rideMins: Number(values.rideMins), expectedRevision, expectedPublished,
+                        pilot: rolloutValues.mode === "PILOT", rideMins: Number(rolloutValues.rideMins),
+                        expectedRevision: status.pricing_revision, expectedPublished: status.published_id,
                     }, "rollout");}}>
-                <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={disabled} value={values.mode} onChange={e => editDraft("rollout", baseline, {...values, mode: e.target.value})}>
+                <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={rolloutDisabled} value={rolloutValues.mode} onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, mode: e.target.value})}>
                     <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
                 <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
-                    type="number" min="1" max="30" disabled={disabled} value={values.rideMins} onChange={e => editDraft("rollout", baseline, {...values, rideMins: e.target.value})} required /></label>
-                {conflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
-                {drafts.rollout && <button type="button" className={control} disabled={disabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
-                <button className={control} disabled={disabled || conflict}>Save checkout mode</button>
-            </form>;
-        })()}
+                    type="number" min="1" max="30" disabled={rolloutDisabled} value={rolloutValues.rideMins} onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, rideMins: e.target.value})} required /></label>
+                {rolloutConflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
+                {drafts.rollout && <button type="button" className={control} disabled={rolloutDisabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
+                <button className={control} disabled={rolloutDisabled || rolloutConflict}>Save checkout mode</button>
+            </form>}
         {products.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Product travel limits</summary>
             <form className="mt-3 flex flex-wrap items-end gap-2" onChange={() => setProductDirty(true)} onSubmit={event => {
