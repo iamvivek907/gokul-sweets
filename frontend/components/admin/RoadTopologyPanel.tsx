@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect, useRef, useState} from "react";
+import Link from "next/link";
 import type {FeatureCollection} from "geojson";
 import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap";
 import {adminFetch} from "@/services/adminApi";
@@ -8,22 +9,24 @@ import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/serv
 
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
-const tierBaseline = (item: Tier, publishedId?: string) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum]);
+const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
 const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
 const coverageLabels = {
-    REVIEW_ONLY: "Review only",
-    BRANCH_CLOSED: "Pilot configured · Branch closed",
-    PAUSED: "Pilot configured · Checkout paused",
-    EXPIRED: "Pilot configured · Coverage expired",
-    UNVERIFIED: "Pilot configured · Coverage unverified",
-    NO_ENABLED_TIERS: "Pilot configured · No open tiers",
-    ACTIVE: "Live pilot",
+    REVIEW_ONLY: "Road-based checkout in review mode",
+    BRANCH_CLOSED: "Branch closed or inactive",
+    PAUSED: "Delivery checkout paused",
+    EXPIRED: "Published coverage expired",
+    UNVERIFIED: "Published coverage needs verification",
+    NO_ENABLED_TIERS: "No coverage tiers enabled",
+    ACTIVE: "Road coverage active",
 } as const;
 type Status = {
     state?: string; draft_id?: string; published_id?: string; previous_id?: string;
     mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
     coverage_status?: keyof typeof coverageLabels; published_expires_at_ms?: number;
     routing_configured?: boolean; routing_verified?: boolean; draft_has_verified_geometry?: boolean;
+    pricing_mode?: "STRICT_COST" | "PUBLISHED_TIER"; pricing_ready?: boolean; pricing_revision?: number; strict_restore_ready?: boolean; cost_snapshot_status?: string; cost_status?: string; incompatible_pricing_tiers?: number[];
+    checkout_enabled?: boolean; branch_accepting_orders?: boolean; active_zone_ready?: boolean; zone_unpaused_ready?: boolean; products_ready?: boolean; eligible_zone_ready?: boolean; boundary_required?: boolean; boundary_ready?: boolean; within_hours?: boolean; capacity_today?: boolean;
 };
 
 const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up to 30 min"];
@@ -41,7 +44,12 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const [drawingVersion, setDrawingVersion] = useState<string>();
     const [review, setReview] = useState("");
     const [reviewedVersion, setReviewedVersion] = useState<string>();
-    const [showRouting, setShowRouting] = useState(false);
+    const confirmationRef = useRef<HTMLDivElement>(null);
+    const [pricingReview, setPricingReview] = useState<{mode: "STRICT_COST" | "PUBLISHED_TIER"; revision: number; tiers: Tier[]}>();
+    useEffect(() => { if (review) {
+        confirmationRef.current?.focus({preventScroll:true});
+        confirmationRef.current?.scrollIntoView({block:"nearest"});
+    } }, [review]);
     const [revision, setRevision] = useState(0);
     const [loadedRevision, setLoadedRevision] = useState(-1);
     const savingRef = useRef(false);
@@ -55,9 +63,9 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
 
     const hasDrafts = Object.keys(drafts).length > 0;
     useEffect(() => {
-        onUnsavedChange?.((drawing && points.length > 0) || hasDrafts || productDirty || busy);
+        onUnsavedChange?.((drawing && points.length > 0) || hasDrafts || productDirty || busy || !!pricingReview);
         return () => onUnsavedChange?.(false);
-    }, [drawing, points.length, hasDrafts, productDirty, busy, onUnsavedChange]);
+    }, [drawing, points.length, hasDrafts, productDirty, busy, pricingReview, onUnsavedChange]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -160,7 +168,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     }
     async function save(path: string, method: string, message: string, body?: object, draftKey?: string) {
         if (savingRef.current || (drawing && !path.endsWith("/override"))) return;
-        if ((path.endsWith("/status") || path.endsWith("/rollout")) && (loadedRevision !== revision || loadError)) return;
+        if ((path.endsWith("/status") || path.endsWith("/rollout") || path.endsWith("/pricing")) && (loadedRevision !== revision || loadError)) return;
         savingRef.current = true;
         setBusy(true);
         setError("");
@@ -171,10 +179,13 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 body: body ? JSON.stringify(body) : undefined,
             });
             if (!response.ok) throw new Error(response.status === 409
-                ? "Coverage changed or is unverified. Reload and review the latest map."
+                ? path.endsWith("/pricing") || path.endsWith("/status")
+                    ? "Delivery settings changed or a prerequisite is unavailable. Refresh and review the latest settings."
+                    : "Coverage changed or is unverified. Reload and review the latest map."
                 : response.status === 403 ? "Your role cannot perform this change."
                 : "Could not save this change. Check the settings and try again.");
             setReview("");
+            setPricingReview(undefined);
             setDrawing(false);
             setDrawingVersion(undefined);
             setPoints([]);
@@ -205,19 +216,20 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const currentDraftVisible = !!status.draft_id && status.state === "READY"
         && loadedRevision === revision && !loadError && !mapError && !!center && draft.length > 0;
     const drawingStale = drawing && drawingVersion !== status.draft_id;
+    const alreadyPublished = !!status.published_id && status.draft_id === status.published_id;
     const canPublish = !!status.draft_id && status.draft_id !== status.published_id
         && status.state === "READY" && loadedRevision === revision && !loadError && !mapError && !!center
-        && status.routing_verified === true && status.draft_has_verified_geometry === true
+        && status.routing_configured === true && status.routing_verified === true && status.draft_has_verified_geometry === true
         && draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
     const blockedReason = loadedRevision !== revision ? "Refreshing coverage status…"
-        : !center ? "Set the branch location before reviewing coverage."
         : loadError || mapError ? "Refresh the coverage status and map before publishing."
-        : status.routing_configured === false ? "The road routing service is not configured."
+        : !features ? "Loading the coverage map…"
+        : !center ? "Set the branch location before reviewing coverage."
+        : status.routing_configured !== true ? "The road routing service configuration is not confirmed."
         : status.routing_verified !== true ? "The road routing profile has not been verified."
         : !status.draft_id || status.state !== "READY" ? "Generate a current coverage draft first."
-        : status.draft_id === status.published_id ? "This draft is already published."
         : "No current verified road geometry is available. Check the routing service and regenerate.";
-    const coverageStatus = loadError ? undefined : status.coverage_status;
+    const coverageStatus = loadError || loadedRevision !== revision ? undefined : status.coverage_status;
     const live = coverageStatus === "ACTIVE";
     const configured = status.mode === "PILOT";
     const displayed: FeatureCollection = {type: "FeatureCollection", features: mapFeatures.filter(item => item.properties?.kind !== "pair"
@@ -226,16 +238,45 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             ? {...item, properties: {...item.properties, unavailable: true}} : item)};
     const pick = (point: DeliveryPoint) => setPoints(current => current.length < 100 ? [...current, point] : current);
 
+    const confirmation = review ? <div ref={confirmationRef} tabIndex={-1} role="group" aria-label="Confirm coverage change" className="space-y-2 rounded-xl bg-amber-50 p-4">
+            <p>{review === "publish" ? "Publish these reviewed borders? New pilot quotes will use this version." : review === "rollback" ? "Restore the previous published borders?" : "Generate a new draft without manual borders? Published coverage stays in place until you review and publish."}</p>
+            {review === "publish" && reviewedVersion !== status.draft_id && <p role="alert">Coverage changed. Cancel and review the latest draft.</p>}
+            <div className="flex flex-wrap gap-2">
+                <button className={control} onClick={() => setReview("")}>Cancel</button>
+                <button className={primary} disabled={busy || drawing || hasDrafts || (review === "publish" && (!canPublish || reviewedVersion !== status.draft_id)) || (review === "rollback" && reviewedVersion !== status.published_id)} onClick={() => review === "reset"
+                    ? void save(`${base}/regenerate?forceReset=true`, "POST", "Reset queued for the next draft.")
+                    : void save(`${base}/publish`, "POST", "Coverage version updated.", {
+                        expectedDraft: reviewedVersion, rollback: review === "rollback",
+                    })}>{review === "publish" ? "Publish coverage" : review === "rollback" ? "Restore previous version" : "Generate reset draft"}</button>
+            </div>
+        </div> : null;
+    const fresh = !loadError && loadedRevision === revision;
+    const pricingChanged = pricingReview && (pricingReview.revision !== status.pricing_revision || JSON.stringify(pricingReview.tiers) !== JSON.stringify(status.tiers));
+    const pricingBusy = !fresh || busy || drawing || hasDrafts || productDirty;
+    const approvedPricing = status.pricing_mode === "PUBLISHED_TIER";
+    const fixedPricing = approvedPricing && status.mode === "PILOT";
+    const economicsDisabled = status.cost_status === "DISABLED";
+    const legacyPricing = status.mode === "SHADOW" && economicsDisabled;
+    const incompatiblePricingTiers = status.incompatible_pricing_tiers ?? [];
+    const incompatiblePricingText = incompatiblePricingTiers.length > 0
+        ? `Saved delivery fees exceed the strict fee cap for: ${incompatiblePricingTiers.map(t => tiers[t-1]).join(", ")}. Review those tier fees or the strict pricing policy.`
+        : undefined;
+    const readinessRows: [string, boolean | undefined, string][] = [
+        ["Checkout feature",status.checkout_enabled,"Not enabled"],
+        ["Branch accepting orders",status.branch_accepting_orders,"Branch closed or checkout paused"],
+        ["Active delivery zone",status.active_zone_ready,"Enable a delivery zone"],
+        ["Zone delivery enabled",status.zone_unpaused_ready,"All active zones paused"],
+        ["Eligible products",status.products_ready,"No eligible products available"],
+        ...(status.boundary_required === false ? [] : [["Reviewed address boundary",status.boundary_ready,status.active_zone_ready === false ? "No active zone" : "Review a zone boundary"] as [string, boolean | undefined, string]]),
+        ["Operating hours right now",status.within_hours,status.active_zone_ready === false ? "No active zone hours" : "Outside configured hours"],
+        ["Eligible delivery zone & products",status.eligible_zone_ready,"No zone meets all requirements"],
+        ["Upcoming capacity today",status.capacity_today,"No bookable windows"],
+        ["Delivery pricing",status.pricing_ready,incompatiblePricingText ? "Tier fees exceed cap" : "Action required"],
+    ];
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-            <div><h2 className="text-2xl font-bold">Road-aware coverage</h2>
-                <p className="mt-1 text-stone-700">Review drive-time zones once before publishing them. Draft estimates are not live coverage.</p></div>
-            <span role="status" className={`rounded-full px-3 py-1 font-semibold ${live
-                ? "bg-emerald-50 text-emerald-900" : configured
-                    ? "bg-amber-50 text-amber-950" : "bg-stone-100 text-stone-700"}`}>
-                {coverageStatus ? coverageLabels[coverageStatus]
-                    : configured ? "Pilot configured · Status unavailable" : "Review only"}
-            </span>
+        <header>
+            <h2 className="text-2xl font-bold text-stone-900">Road-aware coverage</h2>
+            <p className="mt-1 text-sm text-stone-700">Manage the area your riders can reach.</p>
         </header>
         {loadError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{loadError}</p>}
         {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{error}</p>}
@@ -243,25 +284,61 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         <div className="flex flex-wrap items-center gap-2">
             <button className={primary} disabled={busy || drawing || hasDrafts} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
             <button className={control} disabled={busy} onClick={() => setRevision(current => current + 1)}>Refresh</button>
-            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
+            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? alreadyPublished ? "Current version published" : status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
         </div>
-        <div className="space-y-3 rounded-xl border border-stone-300 bg-stone-50 p-4" aria-label="Coverage readiness">
-            <h3 className="font-bold">{live ? "Coverage is live" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
-            {live && <p className="text-sm text-stone-800">Published road coverage alone does not open checkout. Enable an eligible zone, its products and operating hours, and schedule rider availability.</p>}
-            {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
-            <dl className="grid gap-2 text-sm">
-                {[["Branch location", center ? "Available" : "Required"], ["Coverage draft", status.draft_id ? "Generated" : "Required"],
-                    ["Verified road routing", status.routing_verified === true && status.draft_has_verified_geometry === true ? "Available" : "Required"],
-                    ["Coverage approval", status.draft_id && status.draft_id !== status.published_id ? "Pending" : status.published_id ? "Published" : "Pending"]].map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-2"><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
-            </dl>
-            <button type="button" className={control} aria-expanded={showRouting} onClick={()=>setShowRouting(v=>!v)}>Check routing configuration</button>
-            {showRouting && <div className="text-sm text-stone-800 space-y-2"><p>PostGIS spatial schema: Ready</p><p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
-                <p>Routing profile: {status.routing_verified ? "Verified" : "Not verified"}</p>
-                <p>Draft road geometry: {status.draft_has_verified_geometry ? "Verified geometry available" : "No verified geometry"}</p>
-                <p>{status.routing_configured === false ? "Configure the private Valhalla service in the DEV backend. PostGIS alone cannot calculate road travel times." : status.draft_has_verified_geometry === false ? "Valhalla has not produced current usable road geometry. Check the service, dataset and branch pin, then regenerate." : "Verify measured two-wheeler routes before enabling the live pilot."} Unverified estimates cannot enable delivery.</p>
-                <ul className="list-disc pl-5 break-all"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul></div>}
-            <button type="button" className={primary} disabled={busy || drawing || hasDrafts || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
+        <div className="min-w-0 space-y-3" aria-label="Coverage readiness">
+            {status.published_id && <div role="status" className={`rounded-xl border p-4 ${live ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
+                <h3 className="text-lg font-bold">{live ? "Coverage published" : coverageStatus ? coverageLabels[coverageStatus] : "Coverage status unavailable"}</h3>
+                <p className="mt-1 text-sm">{live ? "Your road coverage is active." : coverageStatus === "REVIEW_ONLY"
+                    ? "Published road coverage is in review mode. Existing locality-based delivery may still be available."
+                    : coverageStatus === "EXPIRED" || coverageStatus === "UNVERIFIED"
+                        ? "Review or regenerate verified road coverage before accepting delivery orders."
+                        : coverageStatus === "NO_ENABLED_TIERS" ? "Enable a published coverage tier below."
+                            : coverageStatus === "PAUSED" || coverageStatus === "BRANCH_CLOSED"
+                                ? "Published coverage is saved; review branch operations before reopening delivery."
+                                : "Refresh to check the current coverage status."}</p>
+            </div>}
+            {(!alreadyPublished || review === "publish") && <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50 p-4 text-stone-900">
+                <h3 className="font-bold">{status.published_id ? canPublish ? "New coverage draft ready" : "New coverage draft not ready" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
+                {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
+                {!alreadyPublished && <button type="button" className={`${primary} w-full whitespace-normal`} disabled={busy || drawing || hasDrafts || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>}
+                {review === "publish" && confirmation}
+            </div>}
+            <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-4 text-stone-900" aria-label="Delivery readiness">
+                <h3 className="font-bold">Delivery readiness</h3>
+                {!status.published_id && <p className="text-sm font-semibold text-amber-950">Publish verified coverage before enabling road-based checkout.</p>}
+                <p className="text-sm text-stone-700">Coverage alone does not confirm that customers can order. Checkout also checks opening hours, eligible items, pricing and rider capacity for the selected address and time.</p>
+                <dl className="space-y-2 text-sm">{readinessRows.map(([label,value,problem])=><div key={label} className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
+                    <dt>{label}</dt><dd className={`rounded-md px-2 py-1 font-semibold ${fresh && value===true ? "bg-emerald-50 text-emerald-950" : "bg-amber-50 text-amber-950"}`}>
+                        {!fresh || value===undefined ? "Not confirmed" : value ? "Ready" : problem}</dd>
+                </div>)}</dl>
+                {fresh && incompatiblePricingText && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{incompatiblePricingText}</p>}
+                <div className="flex flex-wrap gap-2">
+                    <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Zones, products &amp; schedules</a>
+                    {fresh && status.boundary_required && status.boundary_ready === false && status.active_zone_ready !== false && <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Review zone coverage map</a>}
+                    {status.published_id && <a href="#coverage-pricing" className={`${control} inline-flex items-center text-stone-900`}>Delivery pricing</a>}
+                    {status.published_id && <a href="#coverage-checkout-mode" className={`${control} inline-flex items-center text-stone-900`}>Checkout settings</a>}
+                    <Link href="/admin/delivery-dispatch" className={`${control} inline-flex items-center text-stone-900`}>Delivery dispatch</Link>
+                </div>
+            </div>
+            <details key={String(alreadyPublished)} className="rounded-xl border border-stone-200 bg-white p-3 text-stone-900">
+                <summary className="min-h-11 cursor-pointer content-center font-semibold">Advanced routing diagnostics</summary>
+                <div className="space-y-2 pt-2 text-sm text-stone-800">
+                    {!fresh && <p role="status">Last known details; refresh required.</p>}
+                    <p>Branch location: {center ? "Available" : "Required"}</p>
+                    <p>PostGIS spatial schema: Ready</p>
+                    <p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
+                    <p>Routing profile: {status.routing_verified === true ? "Verified" : status.routing_verified === false ? "Not verified" : "Unknown"}</p>
+                    <p>Draft road geometry: {status.draft_has_verified_geometry === true ? "Verified geometry available" : status.draft_has_verified_geometry === false ? "No verified geometry" : "Unknown"}</p>
+                    {status.routing_configured !== true || status.routing_verified !== true || status.draft_has_verified_geometry !== true ? <>
+                        <p>{status.routing_configured !== true ? "Check the road routing service configuration." : status.routing_verified !== true
+                            ? "Verify measured two-wheeler routes before enabling live coverage."
+                            : "Check the routing service, dataset and branch pin, then regenerate."} Unverified estimates cannot enable delivery.</p>
+                        <ul className="list-disc space-y-1 pl-5 [overflow-wrap:anywhere]"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul>
+                    </> : <p className="font-medium text-emerald-900">Routing verification is complete.</p>}
+                </div>
+            </details>
         </div>
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
             readOnly={!drawing || busy} onPick={pick} onMovePoint={busy ? undefined : (index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
@@ -296,6 +373,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             {canReset && <button className={control} disabled={busy || drawing || hasDrafts} onClick={() => setReview("reset")}>Reset manual borders</button>}
             {status.previous_id && <button className={control} disabled={busy || drawing || hasDrafts} onClick={() => {setReviewedVersion(status.published_id);setReview("rollback");}}>Review rollback</button>}
         </div>}
+        {review && review !== "publish" && confirmation}
         {drawing && <div className="space-y-3 rounded-xl bg-stone-50 p-4">
             <label className="block">Tier <select className={control} disabled={busy} value={tier} onChange={event => setTier(Number(event.target.value))}>
                 {tiers.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}</select></label>
@@ -310,26 +388,51 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             </div>
         </div>}
         {hasDrafts && <button type="button" className={control} disabled={busy || loadedRevision !== revision} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
+        {status.published_id && <section id="coverage-pricing" className="scroll-mt-28 space-y-3 rounded-xl border border-stone-200 p-4 text-stone-900" aria-label="Delivery pricing policy">
+            <h3 className="text-lg font-bold">Delivery pricing</h3>
+            <p className="text-sm">{!fresh ? "Refreshing pricing settings…" : fixedPricing ? "Published tier fees and minimums are used at checkout." : legacyPricing ? "Existing locality-based pricing is used at checkout." : "Strict cost policy is used at checkout."}</p>
+            {fresh && status.pricing_ready === false && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">{economicsDisabled ? "Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout." : incompatiblePricingText ?? "Delivery pricing is not ready. The owner can approve the saved tier prices or restore valid cost inputs."}</p>}
+            {fixedPricing && status.cost_snapshot_status !== "READY" && <p className="text-sm text-stone-700">Cost estimates are unavailable; contribution reporting will exclude orders without a verified cost snapshot.</p>}
+            {canReset && status.pricing_mode && <>
+                {!pricingReview && <div className="flex flex-wrap gap-2">
+                    {!fixedPricing && status.mode === "PILOT" && <button type="button" className={primary} disabled={pricingBusy || economicsDisabled || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"PUBLISHED_TIER",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Review saved tier prices</button>}
+                    {status.pricing_mode === "PUBLISHED_TIER" && <button type="button" className={control} disabled={pricingBusy || status.strict_restore_ready !== true || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"STRICT_COST",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Restore strict cost pricing</button>}
+                </div>}
+                {status.pricing_mode === "PUBLISHED_TIER" && status.strict_restore_ready !== true && <p className="text-sm text-stone-700">{status.cost_status === "IMPOSSIBLE_COST_POLICY" ? "Strict pricing cannot be restored: even the maximum delivery fee cannot cover the configured costs and minimum contribution. Review the cost inputs or keep approved tier pricing." : "Strict pricing cannot be restored until cost inputs are valid and every enabled published tier fits the strict fee cap."}</p>}
+                {pricingReview && <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3" role="group" aria-label={pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier prices"}>
+                    {pricingReview.mode === "PUBLISHED_TIER" ? <>
+                    <p className="text-sm font-semibold">Approve these saved fees and minimum orders. ₹0 means free delivery or no minimum.</p>
+                    <ul className="space-y-2 text-sm">{pricingReview.tiers.map(t=><li key={t.tier}>{tiers[t.tier-1]} · {`Fee ₹${t.fee} · Minimum ₹${t.minimum}`}{!t.enabled && " · Disabled"}</li>)}</ul>
+                    <p className="text-sm">The approved prices replace the strict profitability gate for road-based checkout. Actual profitability may vary.</p></> : <p className="text-sm font-semibold">Restore strict cost pricing? Future delivery orders will be checked against the strict fee and contribution limits. Existing orders are unchanged.</p>}
+                    {pricingChanged && <p role="alert">Pricing settings changed. Cancel and review again.</p>}
+                    <div className="flex flex-wrap gap-2"><button className={control} type="button" disabled={busy} onClick={()=>setPricingReview(undefined)}>Cancel review</button>
+                        <button className={primary} type="button" disabled={pricingBusy || !!pricingChanged || (pricingReview.mode === "STRICT_COST" ? status.strict_restore_ready !== true : economicsDisabled || status.mode !== "PILOT" || pricingReview.tiers.length!==3)} onClick={()=>void save(`${base}/pricing`,"PUT",pricingReview.mode === "STRICT_COST" ? "Strict pricing restored." : "Published tier pricing enabled.",{mode:pricingReview.mode,tiers:pricingReview.tiers,expectedRevision:pricingReview.revision})}>{pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier pricing"}</button></div>
+                </div>}
+            </>}
+            {!canReset && !economicsDisabled && status.pricing_ready === false && <p className="text-sm">Ask the owner to review delivery pricing.</p>}
+        </section>}
         {active.length > 0 && <div className="space-y-2">
             <h3 className="text-lg font-semibold">Published tier settings</h3>
+            {approvedPricing && !canReset && <p className="text-sm text-stone-700">Only the owner can change approved fees and minimums. You can still open or pause tiers.</p>}
             {status.tiers.map(item => {
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
                 if (!zone) return null;
                 const key = String(item.tier);
-                const baseline = tierBaseline(item, status.published_id);
+                const baseline = tierBaseline(item, status.published_id, status.pricing_mode, status.pricing_revision);
                 const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
                 const values = drafts[key]?.values ?? initial;
                 const conflict = !!drafts[key] && drafts[key].baseline !== baseline;
-                const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
+                const disabled = busy || drawing || loadedRevision !== revision || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
                 return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
                         void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
                             enabled: values.enabled === "true", fee: Number(values.fee), minimum: Number(values.minimum),
+                            expected: {enabled:item.enabled, fee:item.fee, minimum:item.minimum, pricingMode:status.pricing_mode, publishedVersion:status.published_id, pricingRevision:status.pricing_revision},
                         }, key);}}>
                     <strong className="w-full">{tiers[item.tier - 1]}</strong>
                     <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" disabled={disabled} checked={values.enabled === "true"} onChange={e => editDraft(key, baseline, {...values, enabled: String(e.target.checked)})} /> Open</label>
-                    <label className="text-sm">Fee floor ₹<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" disabled={disabled} value={values.fee} onChange={e => editDraft(key, baseline, {...values, fee: e.target.value})} required /></label>
-                    <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" disabled={disabled} value={values.minimum} onChange={e => editDraft(key, baseline, {...values, minimum: e.target.value})} required /></label>
+                    <label className="text-sm">{approvedPricing ? "Delivery fee ₹" : "Fee floor ₹"}<input className={`block w-24 ${control}`} type="number" name="fee" min="0" max="100000" step="0.01" disabled={disabled || approvedPricing && !canReset} value={values.fee} onChange={e => editDraft(key, baseline, {...values, fee: e.target.value})} required /></label>
+                    <label className="text-sm">Minimum ₹<input className={`block w-24 ${control}`} type="number" name="minimum" min="0" max="100000" step="0.01" disabled={disabled || approvedPricing && !canReset} value={values.minimum} onChange={e => editDraft(key, baseline, {...values, minimum: e.target.value})} required /></label>
                     {conflict && <p role="alert" className="w-full text-sm text-rose-900">Published settings changed. Discard this draft and review the latest values before saving.</p>}
                     {drafts[key] && <button type="button" className={control} disabled={disabled} onClick={() => discardDraft(key)}>Discard tier changes</button>}
                     <button className={control} disabled={disabled || conflict}>Save tier</button>
@@ -341,7 +444,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
             const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
             const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
-            return <form className="flex flex-wrap items-end gap-3"
+            return <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
                 onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
                         pilot: values.mode === "PILOT", rideMins: Number(values.rideMins),
@@ -369,16 +472,6 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 {productDirty && <button type="reset" className={control} disabled={busy} onClick={() => setProductDirty(false)}>Discard travel limit changes</button>}
             </form>
         </details>}
-        {review && <div role="group" aria-label="Confirm coverage change" className="space-y-2 rounded-xl bg-amber-50 p-4">
-            <p>{review === "publish" ? "Publish these reviewed borders? New pilot quotes will use this version." : review === "rollback" ? "Restore the previous published borders?" : "Generate a new draft without manual borders? Published coverage stays in place until you review and publish."}</p>
-            <div className="flex flex-wrap gap-2">
-                <button className={control} onClick={() => setReview("")}>Cancel</button>
-                <button className={primary} disabled={busy || drawing || hasDrafts || (review === "publish" && (!canPublish || reviewedVersion !== status.draft_id)) || (review === "rollback" && reviewedVersion !== status.published_id)} onClick={() => review === "reset"
-                    ? void save(`${base}/regenerate?forceReset=true`, "POST", "Reset queued for the next draft.")
-                    : void save(`${base}/publish`, "POST", "Coverage version updated.", {
-                        expectedDraft: reviewedVersion, rollback: review === "rollback",
-                    })}>{review === "publish" ? "Publish coverage" : review === "rollback" ? "Restore previous version" : "Generate reset draft"}</button>
-            </div>
-        </div>}
+
     </section>;
 }

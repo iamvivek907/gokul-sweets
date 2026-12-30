@@ -39,7 +39,35 @@ public class ZoneLookupService {
             long travelSeconds,
             int preparationMins,
             boolean shared,
-            int handlingMins) {
+            int handlingMins,
+            boolean publishedTierPricing) {
+        public Offer(
+                long branchId,
+                String branchName,
+                UUID version,
+                int tier,
+                BigDecimal fee,
+                BigDecimal minimum,
+                int maxRideMins,
+                long travelSeconds,
+                int preparationMins,
+                boolean shared,
+                int handlingMins) {
+            this(
+                    branchId,
+                    branchName,
+                    version,
+                    tier,
+                    fee,
+                    minimum,
+                    maxRideMins,
+                    travelSeconds,
+                    preparationMins,
+                    shared,
+                    handlingMins,
+                    false);
+        }
+
         public Offer(
                 long branchId,
                 String branchName,
@@ -84,7 +112,8 @@ public class ZoneLookupService {
             int maxRide,
             TopologyRouting.Point origin,
             int preparation,
-            boolean shared) {}
+            boolean shared,
+            boolean publishedTierPricing) {}
 
     /** Reads whether the selected branch uses live routing, independent of other branches. */
     public boolean pilot(long branch) {
@@ -215,7 +244,8 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                         seconds,
                                         preparationMinutes(candidate, products),
                                         candidate.shared(),
-                                        candidate.preparation()));
+                                        candidate.preparation(),
+                                        candidate.publishedTierPricing()));
                 }
             }
             allowed.sort(
@@ -265,7 +295,8 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                     road.travelSeconds(),
                     preparationMinutes(candidate, products),
                     candidate.shared(),
-                    candidate.preparation());
+                    candidate.preparation(),
+                    candidate.publishedTierPricing());
         } finally {
             MethodTiming.finish(
                     started, ZoneLookupService.class, "revalidate(Offer,double,double,List<Long>)");
@@ -343,7 +374,7 @@ covering AS (
 )
 , live_tiers AS (
 SELECT DISTINCT ON (b.id) b.id AS branch_id,b.name,v.id AS version,z.tier,coalesce(t.fee,0) AS fee,
- coalesce(t.min_order,0) AS minimum,coalesce(p.max_ride_mins,30) AS max_ride_mins,v.origin,coalesce(p.preparation_mins,15) AS preparation_mins
+ coalesce(t.min_order,0) AS minimum,coalesce(p.max_ride_mins,30) AS max_ride_mins,v.origin,coalesce(p.preparation_mins,15) AS preparation_mins, coalesce(p.pricing_mode='PUBLISHED_TIER',false) AND p.mode='PILOT' AS fixed_pricing
 FROM covering c JOIN branch_zones z ON z.id=c.zone_id
 JOIN branch_zone_versions v ON z.version_id=v.id
 JOIN branch_zone_jobs j ON j.published_id=v.id
@@ -356,7 +387,7 @@ AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id 
 AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
 ORDER BY b.id,z.tier
 ), network AS (SELECT *, count(*) OVER () > 1 AS shared FROM live_tiers)
-SELECT branch_id,name,version,tier,fee,minimum,max_ride_mins,ST_Y(origin),ST_X(origin),preparation_mins,shared
+SELECT branch_id,name,version,tier,fee,minimum,max_ride_mins,ST_Y(origin),ST_X(origin),preparation_mins,shared,fixed_pricing
 FROM network CROSS JOIN point WHERE (?::bigint IS NULL OR branch_id=?)
 ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
 """
@@ -372,7 +403,8 @@ ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
                                     rs.getInt(7),
                                     new TopologyRouting.Point(rs.getDouble(8), rs.getDouble(9)),
                                     rs.getInt(10),
-                                    rs.getBoolean(11)),
+                                    rs.getBoolean(11),
+                                    rs.getBoolean(12)),
                     lng,
                     lat,
                     shadow ? "SHADOW" : "PILOT",

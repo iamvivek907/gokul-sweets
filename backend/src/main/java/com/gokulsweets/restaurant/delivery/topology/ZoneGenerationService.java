@@ -1,5 +1,6 @@
 package com.gokulsweets.restaurant.delivery.topology;
 
+import com.gokulsweets.restaurant.delivery.DeliveryEconomicsService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
 import lombok.RequiredArgsConstructor;
@@ -24,6 +25,7 @@ import java.util.UUID;
 public class ZoneGenerationService {
     private final JdbcTemplate jdbc;
     private final RoadTopologySettings settings;
+    private final DeliveryEconomicsService economics;
 
     static final String BRANCH_INPUT =
             """
@@ -57,7 +59,20 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
     public record Pair(Neighbor neighbor, Double metres, Double seconds) {}
 
     /** Supervisor-configured tier switches apply immediately, including during generation. */
-    public record Tier(boolean enabled, BigDecimal fee, BigDecimal minimum) {}
+    public record Tier(boolean enabled, BigDecimal fee, BigDecimal minimum, TierBaseline expected) {
+        public Tier(boolean enabled, BigDecimal fee, BigDecimal minimum) {
+            this(enabled, fee, minimum, null);
+        }
+    }
+
+    /** Snapshot of the settings and pricing mode shown when a tier edit started. */
+    public record TierBaseline(
+            boolean enabled,
+            BigDecimal fee,
+            BigDecimal minimum,
+            String pricingMode,
+            UUID publishedVersion,
+            Long pricingRevision) {}
 
     /** Confirmation ties publication and rollback to the draft the supervisor reviewed. */
     public record Publication(UUID expectedDraft, boolean rollback) {}
@@ -76,6 +91,7 @@ SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
          AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=d.id AND z.source<>'FALLBACK_BUFFER'))
          AS draft_has_verified_geometry,
        coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins,
+       coalesce(p.pricing_mode,'STRICT_COST') AS pricing_mode, coalesce(p.pricing_revision,0) AS pricing_revision,
        CASE
            WHEN p.mode IS DISTINCT FROM 'PILOT' THEN 'REVIEW_ONLY'
            WHEN NOT (b.active AND b.operational) THEN 'BRANCH_CLOSED'
@@ -708,6 +724,12 @@ AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=v.id AND z.source<>'F
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "The version expired, the branch changed, or coverage is unverified.");
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_policy(branch_id,pricing_revision) VALUES (?,1)
+ON CONFLICT(branch_id) DO UPDATE SET pricing_revision=branch_zone_policy.pricing_revision+1
+""",
+                    branch);
             rebuildNetwork();
             audit(
                     branch,
@@ -750,14 +772,16 @@ ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
 
     /** Applies rain/rush-hour switches without making a new geometry version. */
     @Transactional
-    public void tier(long branch, int tier, Tier input, String actor) {
+    public void tier(long branch, int tier, Tier input, String actor, boolean owner) {
         long started =
-                MethodTiming.start(ZoneGenerationService.class, "tier(long,int,Tier,String)");
+                MethodTiming.start(
+                        ZoneGenerationService.class, "tier(long,int,Tier,String,boolean)");
         try {
             requireSchema();
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             if (tier < 1
                     || tier > 3
+                    || input == null
                     || input.fee() == null
                     || input.minimum() == null
                     || input.fee().signum() < 0
@@ -768,6 +792,48 @@ ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
                     || input.minimum().scale() > 2)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid tier, fee and minimum.");
+            var current =
+                    jdbc.queryForObject(
+                            """
+SELECT coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0),
+       coalesce(p.pricing_mode,'STRICT_COST'),j.published_id,coalesce(p.pricing_revision,0)
+FROM branches b LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
+LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=?
+WHERE b.id=?
+""",
+                            (rs, n) ->
+                                    new TierBaseline(
+                                            rs.getBoolean(1),
+                                            rs.getBigDecimal(2),
+                                            rs.getBigDecimal(3),
+                                            rs.getString(4),
+                                            rs.getObject(5, UUID.class),
+                                            rs.getLong(6)),
+                            tier,
+                            branch);
+            boolean fixed = "PUBLISHED_TIER".equals(current.pricingMode());
+            // Fixed pricing must not be changed by a manager or a stale form, even in shadow mode.
+            if (fixed
+                    && !owner
+                    && (input.fee().compareTo(current.fee()) != 0
+                            || input.minimum().compareTo(current.minimum()) != 0))
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Only the owner can edit approved fees and minimums.");
+            var expected = input.expected();
+            if (expected == null
+                    || current.publishedVersion() == null
+                    || !current.publishedVersion().equals(expected.publishedVersion())
+                    || !current.pricingRevision().equals(expected.pricingRevision())
+                    || expected.enabled() != current.enabled()
+                    || expected.fee() == null
+                    || expected.minimum() == null
+                    || expected.fee().compareTo(current.fee()) != 0
+                    || expected.minimum().compareTo(current.minimum()) != 0
+                    || !current.pricingMode().equals(expected.pricingMode()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Tier settings changed. Refresh and review again.");
             jdbc.update(
                     """
 INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
@@ -784,9 +850,16 @@ UPDATE branch_zone_jobs SET state='QUEUED',claim=NULL,lease_until=NULL,due_at=no
 WHERE branch_id=? AND state='RUNNING'
 """,
                     branch);
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_policy(branch_id,pricing_revision) VALUES (?,1)
+ON CONFLICT(branch_id) DO UPDATE SET pricing_revision=branch_zone_policy.pricing_revision+1
+""",
+                    branch);
             audit(branch, "TIER_" + tier + "_UPDATED", actor, null);
         } finally {
-            MethodTiming.finish(started, ZoneGenerationService.class, "tier(long,int,Tier,String)");
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "tier(long,int,Tier,String,boolean)");
         }
     }
 
@@ -823,8 +896,8 @@ WHERE j.branch_id=? AND v.input_revision=(%s) AND v.expires_at>now()
                         "Publish current coverage and verify the routing profile first.");
             jdbc.update(
                     """
-INSERT INTO branch_zone_policy(branch_id,mode,max_ride_mins) VALUES (?,?,?)
-ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.max_ride_mins
+INSERT INTO branch_zone_policy(branch_id,mode,max_ride_mins,pricing_revision) VALUES (?,?,?,1)
+ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.max_ride_mins,pricing_revision=branch_zone_policy.pricing_revision+1
 """,
                     branch,
                     pilot ? "PILOT" : "SHADOW",
@@ -833,6 +906,137 @@ ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.m
         } finally {
             MethodTiming.finish(
                     started, ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+        }
+    }
+
+    /** The exact enabled state, fee and minimum an owner reviewed for one tier. */
+    public record ReviewedTier(int tier, boolean enabled, BigDecimal fee, BigDecimal minimum) {}
+
+    /** Selects strict pricing or confirms all three saved published tier settings. */
+    public record PricingPolicy(String mode, List<ReviewedTier> tiers, Long expectedRevision) {}
+
+    /** Owner approval is bound to the actual saved tier prices, under the same lock as checkout. */
+    @Transactional
+    public void pricing(long branch, PricingPolicy input, String actor) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "pricing(long,PricingPolicy,String)");
+        try {
+            requireSchema();
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            if (input == null
+                    || input.mode() == null
+                    || !List.of("STRICT_COST", "PUBLISHED_TIER").contains(input.mode()))
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a pricing policy.");
+            var current = status(branch);
+            if (input.expectedRevision() == null
+                    || input.expectedRevision()
+                            != ((Number) current.get("pricing_revision")).longValue())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Pricing settings changed. Refresh and review again.");
+            if ("STRICT_COST".equals(input.mode())) {
+                if (!"READY".equals(economics.configurationStatus())
+                        || !economics.strictTierFeeCompatible(BigDecimal.ZERO)
+                        || !incompatibleStrictTiers(branch).isEmpty())
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Strict pricing is not ready. Review cost inputs and enabled tier"
+                                    + " fees.");
+            }
+            if ("PUBLISHED_TIER".equals(input.mode())) {
+                if (!Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                """
+SELECT EXISTS (SELECT 1 FROM branch_zone_policy p JOIN branch_zone_jobs j ON j.branch_id=p.branch_id
+ WHERE p.branch_id=? AND p.mode='PILOT' AND j.published_id IS NOT NULL)
+""",
+                                Boolean.class,
+                                branch)))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Publish coverage and enable road-based checkout first.");
+                var tiers =
+                        jdbc.query(
+                                """
+SELECT slot.tier,coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0)
+FROM generate_series(1,3) AS slot(tier)
+LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
+""",
+                                (rs, n) ->
+                                        new ReviewedTier(
+                                                rs.getInt(1),
+                                                rs.getBoolean(2),
+                                                rs.getBigDecimal(3),
+                                                rs.getBigDecimal(4)),
+                                branch);
+                if (input.tiers() == null
+                        || input.tiers().size() != tiers.size()
+                        || tiers.stream()
+                                .anyMatch(
+                                        t ->
+                                                input.tiers().stream()
+                                                        .noneMatch(
+                                                                r ->
+                                                                        r != null
+                                                                                && r.tier()
+                                                                                        == t.tier()
+                                                                                && r.enabled()
+                                                                                        == t
+                                                                                                .enabled()
+                                                                                && r.fee() != null
+                                                                                && r.minimum()
+                                                                                        != null
+                                                                                && r.fee()
+                                                                                                .compareTo(
+                                                                                                        t
+                                                                                                                .fee())
+                                                                                        == 0
+                                                                                && r.minimum()
+                                                                                                .compareTo(
+                                                                                                        t
+                                                                                                                .minimum())
+                                                                                        == 0)))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Tier prices changed. Review the saved prices again.");
+            }
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_policy(branch_id,pricing_mode,pricing_revision) VALUES (?,?,1)
+ON CONFLICT(branch_id) DO UPDATE SET pricing_mode=excluded.pricing_mode,pricing_revision=branch_zone_policy.pricing_revision+1
+""",
+                    branch,
+                    input.mode());
+            audit(branch, "PRICING_" + input.mode(), actor, null);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "pricing(long,PricingPolicy,String)");
+        }
+    }
+
+    /** Lists enabled published tiers whose fees cannot satisfy strict pricing. */
+    public List<Integer> incompatibleStrictTiers(long branch) {
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "incompatibleStrictTiers(long)");
+        try {
+            return jdbc
+                    .queryForList(
+                            """
+SELECT DISTINCT z.tier,coalesce(t.fee,0) AS fee
+FROM branch_zone_jobs j JOIN branch_zones z ON z.version_id=j.published_id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=j.branch_id AND t.tier=z.tier
+WHERE j.branch_id=? AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+ORDER BY z.tier
+""",
+                            branch)
+                    .stream()
+                    .filter(t -> !economics.strictTierFeeCompatible((BigDecimal) t.get("fee")))
+                    .map(t -> ((Number) t.get("tier")).intValue())
+                    .toList();
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "incompatibleStrictTiers(long)");
         }
     }
 

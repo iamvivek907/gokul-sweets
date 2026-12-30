@@ -53,7 +53,8 @@ class DeliveryRiderHoldServiceIntegrationTest {
                         stock,
                         boundaries,
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         var holds = new DeliveryRiderHoldService(flags, capacity, jdbc, IST);
         String random = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
@@ -132,7 +133,8 @@ class DeliveryRiderHoldServiceIntegrationTest {
                         stock,
                         boundaries,
                         routing,
-                        phonePe);
+                        phonePe,
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(atCutoff.quote(request).provisionalWindows()).hasSize(1);
         var atCutoffHolds =
                 new DeliveryRiderHoldService(
@@ -146,7 +148,15 @@ class DeliveryRiderHoldServiceIntegrationTest {
         var tooLate = Clock.fixed(cutoff.plusMillis(1), IST.getZone());
         var nearStart =
                 new DeliveryCapacityService(
-                        flags, zones, jdbc, tooLate, stock, boundaries, routing, phonePe);
+                        flags,
+                        zones,
+                        jdbc,
+                        tooLate,
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe,
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(nearStart.quote(request).provisionalWindows()).isEmpty();
         var freshHold = new DeliveryRiderHoldService(flags, nearStart, jdbc, tooLate);
         assertThat(freshHold.hold("unpayable-" + random, fingerprint, request, window.id()))
@@ -158,7 +168,15 @@ class DeliveryRiderHoldServiceIntegrationTest {
         var gatewayOnly = Clock.fixed(windowOpens.minus(gatewayMinimum), IST.getZone());
         var noHandoff =
                 new DeliveryCapacityService(
-                        flags, zones, jdbc, gatewayOnly, stock, boundaries, routing, phonePe);
+                        flags,
+                        zones,
+                        jdbc,
+                        gatewayOnly,
+                        stock,
+                        boundaries,
+                        routing,
+                        phonePe,
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(noHandoff.quote(request).provisionalWindows()).isEmpty();
         assertThat(
                         new DeliveryRiderHoldService(flags, noHandoff, jdbc, gatewayOnly)

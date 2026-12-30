@@ -59,6 +59,7 @@ public class DeliveryCapacityService {
 
     private final PaymentRoutingService paymentRouting;
     private final PhonePeProperties phonePe;
+    private final DeliveryEconomicsService economics;
 
     @org.springframework.beans.factory.annotation.Autowired private ZoneLookupService topology;
 
@@ -376,6 +377,9 @@ ORDER BY z.id
                             HttpStatus.SERVICE_UNAVAILABLE, "Could not verify delivery coverage.");
                 return new LocationAvailability(false, false);
             }
+            var road = roadResult == null ? null : roadResult.candidates().getFirst();
+            if (!economics.pricingFeasible(road))
+                return new LocationAvailability(true, false, false, "PRICING_UNAVAILABLE");
             var now = LocalDateTime.now(inventoryClock);
             boolean scheduled = request.preferredArrival() != null;
             LocalDate date = scheduled ? request.serviceDate() : now.toLocalDate();
@@ -385,7 +389,6 @@ ORDER BY z.id
                     || date.isAfter(now.toLocalDate()) && !flags.isPlannedDeliveryProduction()
                     || scheduled && !date.atTime(request.preferredArrival()).isAfter(now))
                 return new LocationAvailability(true, false);
-            var road = roadResult == null ? null : roadResult.candidates().getFirst();
             long transit = road == null ? 0 : road.travelSeconds() + road.preparationMins() * 60L;
             long paymentLead =
                     paymentRouting.activeProvider() == PaymentProviderType.PHONEPE
@@ -633,6 +636,8 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
                             "Delivery coverage could not be verified.");
                 return new MenuPreview(List.of());
             }
+            if (!economics.pricingFeasible(road == null ? null : road.candidates().getFirst()))
+                return new MenuPreview(List.of());
             var seen = new java.util.HashSet<Long>();
             var candidates =
                     request.items().stream()
@@ -742,11 +747,13 @@ WHERE z.branch_id=? AND z.postal_code=? AND z.active AND NOT z.rider_paused
             try {
                 var result =
                         road == null ? quote(batch, null, true) : reservationQuote(batch, road);
-                return result.provisionalWindows().stream()
-                        .anyMatch(
-                                window ->
-                                        preferredArrival == null
-                                                || window.supportsArrival(preferredArrival));
+                return economics.pricingFeasible(result.road())
+                        && result.provisionalWindows().stream()
+                                .anyMatch(
+                                        window ->
+                                                preferredArrival == null
+                                                        || window.supportsArrival(
+                                                                preferredArrival));
             } catch (IllegalArgumentException invalidProduct) {
                 return false;
             }

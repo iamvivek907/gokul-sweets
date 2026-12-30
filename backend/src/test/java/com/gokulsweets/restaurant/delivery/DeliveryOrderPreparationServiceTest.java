@@ -150,6 +150,13 @@ class DeliveryOrderPreparationServiceTest {
                         List.of(window), false, "Provisional", List.of(), null, null, road);
         assertThat(service.withPriceEstimate(request, routed).priceEstimate().deliveryFee())
                 .isEqualByComparingTo("30.00");
+        when(capacity.quote(request)).thenReturn(routed);
+        ReflectionTestUtils.setField(economics, "paymentRate", new BigDecimal("0.02"));
+        var pricedDelivery = service.prepare(request, 25L);
+        assertThat(pricedDelivery.economics().fee()).isEqualByComparingTo("30.00");
+        assertThat(pricedDelivery.price().totalAmount().add(pricedDelivery.economics().fee()))
+                .isEqualByComparingTo("438.60");
+        assertThat(pricedDelivery.economics().paymentCost()).isEqualByComparingTo("8.77");
         ReflectionTestUtils.setField(economics, "feeCap", new BigDecimal("25"));
         var unavailable = service.withPriceEstimate(request, routed);
         assertThat(unavailable.priceEstimate()).isNull();

@@ -1,6 +1,8 @@
 package com.gokulsweets.restaurant.delivery.topology;
 
+import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.delivery.DeliveryCapacityService;
+import com.gokulsweets.restaurant.delivery.DeliveryEconomicsService;
 import com.gokulsweets.restaurant.delivery.RoadDeliveryRecommendation;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
@@ -34,6 +36,8 @@ public class RoadTopologyController {
     private final StaffAuthorizationService staff;
     private final JdbcTemplate jdbc;
     private final RoadDeliveryRecommendation recommendation;
+    private final DeliveryEconomicsService economics;
+    private final EnhancementProperties flags;
 
     /** Supports branch-authorized shadow comparisons without modifying checkout. */
     @PostMapping(ADMIN + "/compare")
@@ -75,6 +79,91 @@ SELECT slot.tier,coalesce(t.enabled,true) AS enabled,coalesce(t.fee,0) AS fee,co
 FROM generate_series(1,3) AS slot(tier)
 LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
 """,
+                            branch));
+            String costStatus = economics.configurationStatus();
+            boolean pilot = "PILOT".equals(value.get("mode"));
+            boolean fixed = "PUBLISHED_TIER".equals(value.get("pricing_mode")) && pilot;
+            boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
+            value.put("boundary_required", boundaryRequired);
+            value.put("cost_status", costStatus);
+            value.put("cost_snapshot_status", economics.costSnapshotStatus());
+            boolean pricingReady =
+                    flags.isDeliveryEconomics() ? fixed || "READY".equals(costStatus) : !pilot;
+            List<Integer> incompatibleTiers = List.of();
+            if ("READY".equals(costStatus)) {
+                var publishedTiers =
+                        jdbc.queryForList(
+                                """
+SELECT DISTINCT z.tier,coalesce(t.fee,0) AS fee
+FROM branch_zone_jobs j JOIN branch_zones z ON z.version_id=j.published_id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=j.branch_id AND t.tier=z.tier
+WHERE j.branch_id=? AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+ORDER BY z.tier
+""",
+                                branch);
+                incompatibleTiers =
+                        publishedTiers.stream()
+                                .filter(
+                                        t ->
+                                                !economics.strictTierFeeCompatible(
+                                                        (java.math.BigDecimal) t.get("fee")))
+                                .map(t -> ((Number) t.get("tier")).intValue())
+                                .toList();
+                if (pilot && !fixed)
+                    pricingReady =
+                            incompatibleTiers.isEmpty()
+                                    || incompatibleTiers.size() < publishedTiers.size();
+            }
+            value.put(
+                    "strict_restore_ready",
+                    "READY".equals(costStatus)
+                            && economics.strictTierFeeCompatible(java.math.BigDecimal.ZERO)
+                            && incompatibleTiers.isEmpty());
+            value.put("pricing_ready", pricingReady);
+            value.put(
+                    "incompatible_pricing_tiers", pilot && !fixed ? incompatibleTiers : List.of());
+            value.put("checkout_enabled", flags.deliveryCheckoutReady());
+            value.putAll(
+                    jdbc.queryForMap(
+                            """
+WITH branch_state AS (
+ SELECT b.*, (b.active AND b.operational
+ AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)) AS accepting
+ FROM branches b WHERE b.id=?
+), active_zones AS (
+ SELECT z.id,z.opens_at,z.closes_at,b.opening_time,b.closing_time,b.accepting,z.rider_paused,
+ EXISTS (SELECT 1 FROM delivery_zone_products zp
+    JOIN branch_products bp ON bp.branch_id=b.id AND bp.product_id=zp.product_id AND bp.available
+    JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
+    WHERE zp.zone_id=z.id) AS has_products,
+ EXISTS (SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=z.id AND d.reviewed) AS reviewed
+ FROM delivery_zones z JOIN branch_state b ON b.id=z.branch_id WHERE z.active
+), configured AS (
+ SELECT * FROM active_zones WHERE accepting AND NOT rider_paused AND has_products
+), eligible AS (
+ SELECT * FROM configured WHERE NOT ? OR reviewed
+), clock AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS local_now)
+SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
+ EXISTS (SELECT 1 FROM branch_state WHERE accepting) AS branch_accepting_orders,
+ EXISTS (SELECT 1 FROM active_zones) AS active_zone_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE NOT rider_paused) AS zone_unpaused_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE has_products) AS products_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE reviewed) AS boundary_ready,
+ EXISTS (SELECT 1 FROM active_zones e CROSS JOIN clock c
+    WHERE c.local_now::time>=e.opens_at AND c.local_now::time<e.closes_at
+    AND c.local_now::time>=e.opening_time AND c.local_now::time<e.closing_time) AS within_hours,
+ EXISTS (SELECT 1 FROM eligible e JOIN delivery_capacity_windows w ON w.zone_id=e.id CROSS JOIN clock c
+    WHERE w.service_date=c.local_now::date AND NOT w.paused AND w.reserved_count<w.rider_capacity
+    AND w.starts_at>=e.opens_at AND w.ends_at<=e.closes_at AND w.starts_at>=e.opening_time AND w.ends_at<=e.closing_time
+    AND w.service_date+w.ends_at>c.local_now
+    AND (NOT ? OR (SELECT count(*) FROM delivery_rider_availability a
+      JOIN delivery_pilot_riders r ON r.id=a.rider_id AND r.active AND r.branch_id=?
+      WHERE a.window_id=w.id AND a.available)>w.reserved_count)) AS capacity_today
+""",
+                            branch,
+                            boundaryRequired,
+                            flags.isDeliveryDispatchPilot(),
                             branch));
             return value;
         } finally {
@@ -170,6 +259,37 @@ LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slo
     /** Chooses a branch rollout mode and maximum transit time in minutes. */
     public record Rollout(boolean pilot, int rideMins) {}
 
+    /** Pricing mode changes require explicit owner approval of the current tier prices. */
+    @PutMapping(ADMIN + "/pricing")
+    @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
+    public ResponseEntity<Void> pricing(
+            @PathVariable long branch, @RequestBody ZoneGenerationService.PricingPolicy input) {
+        long started =
+                MethodTiming.start(
+                        RoadTopologyController.class,
+                        "pricing(long,ZoneGenerationService.PricingPolicy)");
+        try {
+            staff.requireBranchAccess(branch);
+            var actor = staff.getCurrentStaff();
+            if (!"OWNER_ADMIN".equals(actor.getRole().getName()))
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN, "Only the owner can approve a pricing policy.");
+            if (input != null
+                    && "PUBLISHED_TIER".equals(input.mode())
+                    && !flags.isDeliveryEconomics())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Enable the delivery economics feature before approving tier pricing.");
+            generation.pricing(branch, input, actor.getUsername());
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    RoadTopologyController.class,
+                    "pricing(long,ZoneGenerationService.PricingPolicy)");
+        }
+    }
+
     /** Sets one SKU travel limit using only branch-authorized catalog choices. */
     @PutMapping(ADMIN + "/products/{product}/transit")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
@@ -223,18 +343,27 @@ ON CONFLICT(branch_id,product_id) DO UPDATE SET max_ride_mins=excluded.max_ride_
             var rows =
                     jdbc.queryForList(
                             """
-SELECT v.branch_id,z.tier FROM branch_zones z JOIN branch_zone_versions v ON v.id=z.version_id
+SELECT v.branch_id,z.tier,z.version_id FROM branch_zones z JOIN branch_zone_versions v ON v.id=z.version_id
 WHERE z.id=?
 """,
                             zoneId);
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             long branch = ((Number) rows.getFirst().get("branch_id")).longValue();
             staff.requireBranchAccess(branch);
+            var actor = staff.getCurrentStaff();
+            if (input != null
+                    && input.expected() != null
+                    && !rows.getFirst()
+                            .get("version_id")
+                            .equals(input.expected().publishedVersion()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Coverage changed. Refresh and review again.");
             generation.tier(
                     branch,
                     ((Number) rows.getFirst().get("tier")).intValue(),
                     input,
-                    staff.getCurrentStaff().getUsername());
+                    actor.getUsername(),
+                    "OWNER_ADMIN".equals(actor.getRole().getName()));
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(
