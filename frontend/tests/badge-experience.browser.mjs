@@ -6,7 +6,7 @@ const branch={id:1,name:'Main branch',active:true,operational:true,pickupAvailab
 const badge={id:1,code:'REGULAR',name:'Gokul regular',description:'Thank you for coming back',requiredOrders:2,minimumSubtotal:500,bonusPercent:25,appearance:'GOLD',active:true,version:1,qualifyingOrders:2,earned:true};
 try{for(const width of [320,390,640,1280]){
  const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'}),page=await context.newPage();page.setDefaultTimeout(15000);
- let shown=false,claims=0,acks=0,orders=0,walletDelay=false,rewardsEnabled=true,accountHub=true,walletFailures=0;const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ let shown=false,claims=0,acks=0,orders=0,walletDelay=false,rewardsEnabled=true,accountHub=true,walletFailures=0,walletSignedOut=false;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await context.addInitScript(branch=>{localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));localStorage.setItem('gokul-social-follow-popup-seen','true');},branch);
  await context.route('**/api/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'content-type,x-staff-csrf','Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS','Access-Control-Expose-Headers':'X-Staff-CSRF','X-Staff-CSRF':'test-csrf'};
@@ -21,6 +21,7 @@ try{for(const width of [320,390,640,1280]){
   else if(path==='/api/customer/identity/orders/page')json={orders:[],nextBefore:null};
   else if(path==='/api/customer/identity/orders')json=[];
   else if(path==='/api/customer/identity/rewards'){
+   if(walletSignedOut)return route.fulfill({status:401,json:{message:'Sign in required'},headers});
    if(walletFailures>0){walletFailures--;return route.fulfill({status:503,json:{message:'Temporary outage'},headers});}
    if(walletDelay)await new Promise(r=>setTimeout(r,2500));
    json={policyVersion:'1',balance:30,debt:0,pendingCoins:0,completedOrders:2,rewards:[{code:'SAVE',name:'Sweet saving',coins:30,discount:50,minimumSubtotal:149,eligible:true}],history:[{id:1,kind:'EARNED',coins:30,badgeBonusCoins:5,badgeName:'Gokul regular',reason:'Order completed',createdAt:new Date().toISOString()}],maximumRedemptionPercent:10,terms:'Fees are excluded'};
@@ -77,6 +78,9 @@ try{for(const width of [320,390,640,1280]){
  assert.equal(await page.getByRole('heading',{name:'30 coins available',exact:true}).count(),0,'re-enabled rewards fetch a fresh wallet');
  await page.getByRole('heading',{name:'30 coins available',exact:true}).waitFor();
  assert.equal(await page.locator('.order-reward-details').count(),0,'old expanded state is discarded');
+ walletSignedOut=true;await page.reload();await page.getByRole('heading',{name:'Sign in for rewards',exact:true}).waitFor();
+ assert.equal(await page.locator('.order-reward-guidance').getByRole('link',{name:'Sign in',exact:true}).getAttribute('href'),'/profile');
+ assert.equal(await page.getByRole('button',{name:'Retry loading coins',exact:true}).count(),0);
  assert.equal(orders,0);assert.deepEqual(errors,[]);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await context.close();console.log(`Configured badges, durable celebration and nonblocking rewards passed at ${width}px (${claims} claims).`);
  }

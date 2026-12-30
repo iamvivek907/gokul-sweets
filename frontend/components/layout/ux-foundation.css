@@ -190,3 +190,7 @@
 .delivery-menu-skeleton > div {display:flex;gap:16px;height:94px;background:white;border:1px solid #e4d9dd;border-radius:14px;padding:12px;align-items:center;}
 .delivery-menu-skeleton > div > span:first-child {width:65%;height:24px;border-radius:8px;background:#ede9eb;}
 .delivery-menu-skeleton > div > span:last-child {margin-left:auto;width:68px;height:68px;border-radius:10px;background:#ede9eb;}
+
+/* Align the ordering controls to the same content column as the menu. */
+.future-storefront[data-customer-route="/menu"] .storefront-fulfilment{max-width:1760px;padding-inline:clamp(.75rem,2vw,1.5rem)}
+@media(max-width:640px){.future-storefront[data-customer-route="/menu"] .storefront-fulfilment{padding-inline:12px}}

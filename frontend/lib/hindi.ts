@@ -648,6 +648,7 @@ export const hindi: Record<string,string> = {
   "Sign in to fill your verified contact details and continue to payment.": "अपने सत्यापित संपर्क विवरण भरने और भुगतान करने के लिए लॉग इन करें।",
   "Sign-in is needed to place an order. Your cart is saved. Please try verification again shortly.": "ऑर्डर के लिए लॉग इन ज़रूरी है। आपका कार्ट सुरक्षित है। कुछ देर बाद पुष्टि फिर करें।",
   "Verification is unavailable right now. Your cart is saved; try again.": "अभी मोबाइल पुष्टि उपलब्ध नहीं है। आपका कार्ट सुरक्षित है; फिर कोशिश करें।",
+  "Verify your phone to place orders and receive order updates.": "ऑर्डर करने और ऑर्डर की जानकारी पाने के लिए मोबाइल की पुष्टि करें।",
   "Verify your phone to place orders and see your pickup code.": "ऑर्डर करने और पिकअप कोड देखने के लिए मोबाइल की पुष्टि करें।",
   "Payment didn’t complete": "भुगतान पूरा नहीं हुआ",
   "Your cart is saved. We’ll check the payment before opening a fresh checkout.": "आपका कार्ट सुरक्षित है। नया चेकआउट खोलने से पहले हम भुगतान की जाँच करेंगे।",

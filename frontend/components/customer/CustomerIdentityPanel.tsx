@@ -276,7 +276,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
 
     if (mode === "mobileCheckout") return <section className="mobile-checkout-section mobile-phone-entry" data-verified={session.authenticated} aria-label={translate("Phone verification")}>
         <h2><T text={session.authenticated ? "Phone verified" : "Verify your phone"} /></h2>
-        <p>{session.authenticated ? session.phone : translate("Verify your phone to place orders and see your pickup code.")}</p>
+        <p>{session.authenticated ? session.phone : translate("Verify your phone to place orders and receive order updates.")}</p>
         {!session.authenticated && <p role="status"><T text={busy ? "Verifying your phone…" : "Use the button below to verify your phone and continue."}/></p>}
         {error && <p role="alert">{translate(error)}{branchHelp}</p>}
     </section>;
@@ -310,7 +310,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
         <h2 className="mt-2 text-xl font-semibold text-[#241715]"><T text={session.authenticated ? "Account details" : "Verify your phone"}/></h2>
         <p className="mt-2 text-sm leading-6 text-[#756763]">
             {session.authenticated ? "Update the name shown on your account or manage your sign-in."
-                : guestAllowed ? translate("Optional verification helps secure your account. You can still place a pickup order as a guest.") : translate("Verify your phone to place orders and see your pickup code.")}
+                : guestAllowed ? translate("Optional verification helps secure your account. You can still place a pickup order as a guest.") : translate("Verify your phone to place orders and receive order updates.")}
         </p>
         {session.authenticated && session.phone && <p className="mt-2 text-sm font-semibold text-[#241715]"> <T text="Verified phone:"/> <span className="select-text">{session.phone}</span>
         </p>}
