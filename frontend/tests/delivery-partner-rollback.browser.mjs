@@ -25,7 +25,7 @@ try {
     let reprepare = false;
     let branchRace = false;
     let routingReady = false;
-    let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0;
+    let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0, economicsDisabled = false, boundaryReady = true, tierEnabled = true;
     let published = false, coverageStatus = "ACTIVE", tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
     const tierReload = new Promise(resolve => {releaseTierReload = resolve;});
     let draftVersion = "draft-2", publishedVersion;
@@ -52,7 +52,7 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:true,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:pricingMode==="PUBLISHED_TIER",cost_status:"MISSING_COST_VERSION",checkout_enabled:true,eligible_zone_ready:true,within_hours:true,capacity_today:true,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",cost_status:economicsDisabled?"DISABLED":"MISSING_COST_VERSION",checkout_enabled:true,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady,within_hours:true,capacity_today:boundaryReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
         if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
@@ -62,7 +62,12 @@ try {
         }
         if(path==="/api/admin/zones/1/status" && request.method()==="PATCH"){
             const body=request.postDataJSON();
-            tierFee=body.fee; tierMinimum=body.minimum; holdTierReload=true;
+            assert.deepEqual(body.expected,{enabled:tierEnabled,fee:tierFee,minimum:tierMinimum,pricingMode});
+            if (pricingMode==="PUBLISHED_TIER" && !owner) {
+                assert.equal(body.fee,tierFee);
+                assert.equal(body.minimum,tierMinimum);
+            }
+            tierEnabled=body.enabled; tierFee=body.fee; tierMinimum=body.minimum; holdTierReload=true;
             return route.fulfill({headers,status:204});
         }
         if (path === "/api/admin/topology/map") {
@@ -279,12 +284,41 @@ try {
     await page.getByLabel("Branch",{exact:true}).selectOption("2");
     await page.getByRole("button",{name:"Coverage & schedule"}).click();
     const policy=page.getByLabel("Delivery pricing policy");
-    await policy.getByRole("button",{name:"Review saved tier prices"}).click();
+    const reviewPrices=policy.getByRole("button",{name:"Review saved tier prices"});
+    await reviewPrices.waitFor();
+    economicsDisabled=true; boundaryReady=false;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await policy.getByText("Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout.",{exact:true}).waitFor();
+    assert.equal(await reviewPrices.isDisabled(),true);
+    await readiness.getByText("Review a zone boundary",{exact:true}).waitFor();
+    await readiness.getByRole("link",{name:"Review zone coverage map"}).waitFor();
+    coverageStatus="REVIEW_ONLY";
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await policy.getByText("Existing locality-based pricing is used at checkout.",{exact:true}).waitFor();
+    assert.equal(await policy.getByRole("alert").count(),0);
+    coverageStatus="ACTIVE"; economicsDisabled=false; boundaryReady=true;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await reviewPrices.click();
     assert.equal(pricingWrites,0,"opening the review never approves pricing");
     await policy.getByText("Core · up to 10 min · Fee ₹37.5 · Minimum ₹100",{exact:true}).waitFor();
+    await policy.getByText("Outer · up to 30 min · Fee ₹0 · Minimum ₹0 · Disabled",{exact:true}).waitFor();
     await policy.getByRole("button",{name:"Approve tier pricing"}).click();
     await policy.getByText("Published tier fees and minimums are used at checkout.",{exact:true}).waitFor();
     assert.equal(pricingWrites,1);
+    owner=false;
+    await page.goto(base+"/admin/delivery-dispatch/setup");
+    await page.getByLabel("Branch",{exact:true}).selectOption("2");
+    await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    const approvedTier=coverage.locator("form").filter({hasText:"Core · up to 10 min"});
+    await approvedTier.getByLabel("Delivery fee ₹",{exact:true}).waitFor();
+    assert.equal(await approvedTier.getByLabel("Delivery fee ₹",{exact:true}).isDisabled(),true);
+    assert.equal(await approvedTier.getByLabel("Minimum ₹",{exact:true}).isDisabled(),true);
+    await approvedTier.getByLabel("Open",{exact:true}).uncheck();
+    await approvedTier.getByRole("button",{name:"Save tier",exact:true}).click();
+    await coverage.getByText("Tier settings saved.",{exact:true}).waitFor();
+    assert.equal(tierEnabled,false);
+    assert.equal(tierFee,37.5);
+    assert.equal(tierMinimum,100);
     await page.goto(base+"/admin");
     for(const label of ["Open order desk","Live dispatch"]){
         const action=page.getByRole("link",{name:label,exact:true});

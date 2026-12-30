@@ -9,6 +9,12 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.DeliveryEconomicsService;
+import com.gokulsweets.restaurant.security.StaffAuthorizationService;
+import com.gokulsweets.restaurant.staff.Role;
+import com.gokulsweets.restaurant.staff.StaffUser;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -382,7 +388,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 branch,
                 1,
                 new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
-                "test");
+                "test",
+                true);
         var lookup = lookup(450);
         var original = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
         assertThat(original.publishedTierPricing()).isFalse();
@@ -411,6 +418,226 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         generation.pricing(
                 branch, new ZoneGenerationService.PricingPolicy("STRICT_COST", List.of()), "owner");
         assertThat(lookup.revalidate(fixed, 26, 84, List.of()).publishedTierPricing()).isFalse();
+    }
+
+    @Test
+    void managersCanPauseButCannotChangeApprovedFinancialSettingsOrOverwriteNewerPrices() {
+        long branch = branch("Controlled pricing", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                "owner",
+                true);
+        generation.pricing(
+                branch,
+                new ZoneGenerationService.PricingPolicy(
+                        "PUBLISHED_TIER",
+                        List.of(
+                                new ZoneGenerationService.ReviewedTier(
+                                        1, true, BigDecimal.TEN, BigDecimal.TEN),
+                                new ZoneGenerationService.ReviewedTier(
+                                        2, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                                new ZoneGenerationService.ReviewedTier(
+                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO))),
+                "owner");
+        long zone =
+                jdbc.queryForObject(
+                        "SELECT id FROM branch_zones WHERE version_id=? AND tier=1",
+                        Long.class,
+                        version);
+        var staff = mock(StaffAuthorizationService.class);
+        var actor = new StaffUser();
+        var role = new Role();
+        role.setName("MANAGER");
+        actor.setRole(role);
+        actor.setUsername("manager");
+        when(staff.getCurrentStaff()).thenReturn(actor);
+        var flags = new EnhancementProperties();
+        var controller =
+                new RoadTopologyController(
+                        generation,
+                        lookup(450),
+                        staff,
+                        jdbc,
+                        null,
+                        new DeliveryEconomicsService(flags, java.time.Clock.systemUTC()),
+                        flags);
+        var baseline =
+                new ZoneGenerationService.TierBaseline(
+                        true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                true, BigDecimal.ZERO, BigDecimal.TEN, baseline)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(403));
+        controller.tier(
+                zone,
+                new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN, baseline));
+        var paused =
+                new ZoneGenerationService.TierBaseline(
+                        false, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
+        role.setName("OWNER_ADMIN");
+        controller.tier(
+                zone,
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.valueOf(20), BigDecimal.TEN, paused));
+        role.setName("MANAGER");
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                true, BigDecimal.TEN, BigDecimal.TEN, paused)))
+                .isInstanceOf(ResponseStatusException.class);
+        var updated =
+                new ZoneGenerationService.TierBaseline(
+                        false, BigDecimal.valueOf(20), BigDecimal.TEN, "PUBLISHED_TIER");
+        controller.tier(
+                zone,
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.valueOf(20), BigDecimal.TEN, updated));
+        assertThat(
+                        lookup(450)
+                                .check(26., 84., null, branch, List.of())
+                                .candidates()
+                                .getFirst()
+                                .fee())
+                .isEqualByComparingTo("20");
+        role.setName("OWNER_ADMIN");
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                false, BigDecimal.ZERO, BigDecimal.TEN, baseline)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        generation.rollout(branch, false, 30, "owner");
+        role.setName("MANAGER");
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                true, BigDecimal.ZERO, BigDecimal.TEN)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(403));
+    }
+
+    @Test
+    void readinessRequiresReviewedBoundariesAndDistinguishesDisabledEconomicsFromLegacyPricing() {
+        long branch = branch("Delivery readiness", 26, 84);
+        jdbc.update(
+                "UPDATE branches SET opening_time='00:00',closing_time='23:59:59' WHERE id=?",
+                branch);
+        publish(branch, 26, 84);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories(code,name) VALUES (?,?) RETURNING id",
+                        Long.class,
+                        "G48-" + UUID.randomUUID(),
+                        "Readiness");
+        long sku = product(category, "Sweet");
+        jdbc.update(
+                "INSERT INTO branch_products(branch_id,product_id,available) VALUES (?,?,true)",
+                branch,
+                sku);
+        long zone =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+VALUES (?,'readiness','274406','00:00','23:59:59',true,false) RETURNING id
+""",
+                        Long.class,
+                        branch);
+        jdbc.update(
+                "INSERT INTO delivery_zone_products(zone_id,product_id) VALUES (?,?)", zone, sku);
+        jdbc.update(
+                """
+INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,paused)
+VALUES (?,(now() AT TIME ZONE 'Asia/Kolkata')::date,'00:00','23:59:59',1,false)
+""",
+                zone);
+        var staff = mock(StaffAuthorizationService.class);
+        var actor = new StaffUser();
+        var role = new Role();
+        role.setName("OWNER_ADMIN");
+        actor.setRole(role);
+        actor.setUsername("owner");
+        when(staff.getCurrentStaff()).thenReturn(actor);
+        var flags = new EnhancementProperties();
+        var controller =
+                new RoadTopologyController(
+                        generation,
+                        lookup(450),
+                        staff,
+                        jdbc,
+                        null,
+                        new DeliveryEconomicsService(flags, java.time.Clock.systemUTC()),
+                        flags);
+        flags.setDeliveryEconomics(false);
+        flags.setDeliveryDispatchPilot(false);
+        assertThat(controller.status(branch))
+                .containsEntry("boundary_required", true)
+                .containsEntry("boundary_ready", false)
+                .containsEntry("eligible_zone_ready", false)
+                .containsEntry("capacity_today", false)
+                .containsEntry("pricing_ready", false);
+        jdbc.update(
+                "INSERT INTO delivery_zone_boundaries(zone_id,vertices,reviewed) VALUES (?,"
+                        + " ?::jsonb,false)",
+                zone,
+                "[{\"latitude\":26,\"longitude\":84},{\"latitude\":26.01,\"longitude\":84},{\"latitude\":26,\"longitude\":84.01}]");
+        assertThat(controller.status(branch)).containsEntry("boundary_ready", false);
+        jdbc.update("UPDATE delivery_zone_boundaries SET reviewed=true WHERE zone_id=?", zone);
+        assertThat(controller.status(branch))
+                .containsEntry("boundary_ready", true)
+                .containsEntry("eligible_zone_ready", true)
+                .containsEntry(
+                        "capacity_today",
+                        jdbc.queryForObject(
+                                "SELECT (now() AT TIME ZONE 'Asia/Kolkata')::time < time"
+                                    + " '23:59:59'",
+                                Boolean.class));
+        var pricing =
+                new ZoneGenerationService.PricingPolicy(
+                        "PUBLISHED_TIER",
+                        List.of(
+                                new ZoneGenerationService.ReviewedTier(
+                                        1, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                                new ZoneGenerationService.ReviewedTier(
+                                        2, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                                new ZoneGenerationService.ReviewedTier(
+                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO)));
+        assertThatThrownBy(() -> controller.pricing(branch, pricing))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        assertThat(generation.status(branch)).containsEntry("pricing_mode", "STRICT_COST");
+        flags.setDeliveryEconomics(true);
+        controller.pricing(branch, pricing);
+        assertThat(controller.status(branch)).containsEntry("pricing_ready", true);
+        flags.setDeliveryEconomics(false);
+        generation.rollout(branch, false, 30, "owner");
+        flags.setDeliveryAddressBoundaries(false);
+        jdbc.update("UPDATE delivery_zone_boundaries SET reviewed=false WHERE zone_id=?", zone);
+        assertThat(controller.status(branch))
+                .containsEntry("boundary_required", false)
+                .containsEntry("eligible_zone_ready", true)
+                .containsEntry("pricing_ready", true);
+        flags.setDeliveryAddressBoundaries(true);
+        assertThat(controller.status(branch))
+                .containsEntry("boundary_required", true)
+                .containsEntry("eligible_zone_ready", false)
+                .containsEntry("pricing_ready", true);
     }
 
     @Test
@@ -502,7 +729,8 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                 branch,
                 1,
                 new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN),
-                "test");
+                "test",
+                true);
         generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();
         generation.finish(claim(branch), contours(26, 84), List.of());
@@ -518,7 +746,8 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                 branch,
                 1,
                 new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
-                "test");
+                "test",
+                true);
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).hasSize(1);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();

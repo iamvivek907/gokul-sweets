@@ -57,7 +57,15 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
     public record Pair(Neighbor neighbor, Double metres, Double seconds) {}
 
     /** Supervisor-configured tier switches apply immediately, including during generation. */
-    public record Tier(boolean enabled, BigDecimal fee, BigDecimal minimum) {}
+    public record Tier(boolean enabled, BigDecimal fee, BigDecimal minimum, TierBaseline expected) {
+        public Tier(boolean enabled, BigDecimal fee, BigDecimal minimum) {
+            this(enabled, fee, minimum, null);
+        }
+    }
+
+    /** Snapshot of the settings and pricing mode shown when a tier edit started. */
+    public record TierBaseline(
+            boolean enabled, BigDecimal fee, BigDecimal minimum, String pricingMode) {}
 
     /** Confirmation ties publication and rollback to the draft the supervisor reviewed. */
     public record Publication(UUID expectedDraft, boolean rollback) {}
@@ -751,14 +759,16 @@ ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
 
     /** Applies rain/rush-hour switches without making a new geometry version. */
     @Transactional
-    public void tier(long branch, int tier, Tier input, String actor) {
+    public void tier(long branch, int tier, Tier input, String actor, boolean owner) {
         long started =
-                MethodTiming.start(ZoneGenerationService.class, "tier(long,int,Tier,String)");
+                MethodTiming.start(
+                        ZoneGenerationService.class, "tier(long,int,Tier,String,boolean)");
         try {
             requireSchema();
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             if (tier < 1
                     || tier > 3
+                    || input == null
                     || input.fee() == null
                     || input.minimum() == null
                     || input.fee().signum() < 0
@@ -769,6 +779,43 @@ ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
                     || input.minimum().scale() > 2)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid tier, fee and minimum.");
+            var current =
+                    jdbc.queryForObject(
+                            """
+SELECT coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0),
+       coalesce(p.pricing_mode,'STRICT_COST')
+FROM branches b LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=?
+WHERE b.id=?
+""",
+                            (rs, n) ->
+                                    new TierBaseline(
+                                            rs.getBoolean(1),
+                                            rs.getBigDecimal(2),
+                                            rs.getBigDecimal(3),
+                                            rs.getString(4)),
+                            tier,
+                            branch);
+            boolean fixed = "PUBLISHED_TIER".equals(current.pricingMode());
+            // Fixed pricing must not be changed by a manager or a stale form, even in shadow mode.
+            if (fixed
+                    && !owner
+                    && (input.fee().compareTo(current.fee()) != 0
+                            || input.minimum().compareTo(current.minimum()) != 0))
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Only the owner can edit approved fees and minimums.");
+            var expected = input.expected();
+            if ((fixed && expected == null)
+                    || (expected != null
+                            && (expected.enabled() != current.enabled()
+                                    || expected.fee() == null
+                                    || expected.minimum() == null
+                                    || expected.fee().compareTo(current.fee()) != 0
+                                    || expected.minimum().compareTo(current.minimum()) != 0
+                                    || !current.pricingMode().equals(expected.pricingMode()))))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Tier settings changed. Refresh and review again.");
             jdbc.update(
                     """
 INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
@@ -787,7 +834,8 @@ WHERE branch_id=? AND state='RUNNING'
                     branch);
             audit(branch, "TIER_" + tier + "_UPDATED", actor, null);
         } finally {
-            MethodTiming.finish(started, ZoneGenerationService.class, "tier(long,int,Tier,String)");
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "tier(long,int,Tier,String,boolean)");
         }
     }
 

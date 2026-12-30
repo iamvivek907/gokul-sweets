@@ -81,18 +81,19 @@ LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slo
 """,
                             branch));
             String costStatus = economics.configurationStatus();
-            boolean fixed =
-                    "PUBLISHED_TIER".equals(value.get("pricing_mode"))
-                            && "PILOT".equals(value.get("mode"));
+            boolean pilot = "PILOT".equals(value.get("mode"));
+            boolean fixed = "PUBLISHED_TIER".equals(value.get("pricing_mode")) && pilot;
+            boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
+            value.put("boundary_required", boundaryRequired);
             value.put("cost_status", costStatus);
             value.put(
                     "pricing_ready",
-                    flags.isDeliveryEconomics() && (fixed || "READY".equals(costStatus)));
+                    flags.isDeliveryEconomics() ? fixed || "READY".equals(costStatus) : !pilot);
             value.put("checkout_enabled", flags.deliveryCheckoutReady());
             value.putAll(
                     jdbc.queryForMap(
                             """
-WITH eligible AS (
+WITH configured AS (
  SELECT z.id,z.opens_at,z.closes_at,b.opening_time,b.closing_time
  FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
  WHERE b.id=? AND b.active AND b.operational AND z.active AND NOT z.rider_paused
@@ -102,9 +103,13 @@ WITH eligible AS (
     JOIN branch_products bp ON bp.branch_id=b.id AND bp.product_id=zp.product_id AND bp.available
     JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
     WHERE zp.zone_id=z.id)
+), eligible AS (
+ SELECT c.* FROM configured c WHERE NOT ? OR EXISTS (
+   SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=c.id AND d.reviewed)
 ), clock AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS local_now)
 SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
- EXISTS (SELECT 1 FROM eligible e CROSS JOIN clock c
+ EXISTS (SELECT 1 FROM eligible) AS boundary_ready,
+ EXISTS (SELECT 1 FROM configured e CROSS JOIN clock c
     WHERE c.local_now::time>=e.opens_at AND c.local_now::time<e.closes_at
     AND c.local_now::time>=e.opening_time AND c.local_now::time<e.closing_time) AS within_hours,
  EXISTS (SELECT 1 FROM eligible e JOIN delivery_capacity_windows w ON w.zone_id=e.id CROSS JOIN clock c
@@ -116,6 +121,7 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
       WHERE a.window_id=w.id AND a.available)>w.reserved_count)) AS capacity_today
 """,
                             branch,
+                            boundaryRequired,
                             flags.isDeliveryDispatchPilot(),
                             branch));
             return value;
@@ -227,6 +233,12 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
             if (!"OWNER_ADMIN".equals(actor.getRole().getName()))
                 throw new ResponseStatusException(
                         HttpStatus.FORBIDDEN, "Only the owner can approve a pricing policy.");
+            if (input != null
+                    && "PUBLISHED_TIER".equals(input.mode())
+                    && !flags.isDeliveryEconomics())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Enable the delivery economics feature before approving tier pricing.");
             generation.pricing(branch, input, actor.getUsername());
             return ResponseEntity.noContent().build();
         } finally {
@@ -297,11 +309,13 @@ WHERE z.id=?
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             long branch = ((Number) rows.getFirst().get("branch_id")).longValue();
             staff.requireBranchAccess(branch);
+            var actor = staff.getCurrentStaff();
             generation.tier(
                     branch,
                     ((Number) rows.getFirst().get("tier")).intValue(),
                     input,
-                    staff.getCurrentStaff().getUsername());
+                    actor.getUsername(),
+                    "OWNER_ADMIN".equals(actor.getRole().getName()));
             return ResponseEntity.noContent().build();
         } finally {
             MethodTiming.finish(
