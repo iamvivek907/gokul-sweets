@@ -355,6 +355,7 @@ try {
     await policy.getByText("Strict cost policy is used at checkout.",{exact:true}).waitFor();
     assert.equal(pricingWrites,2);
     await page.goto(base+"/admin");
+    await page.mouse.move(0,0); // Measure the normal state, not a hovered primary action.
     for(const label of ["Open order desk","Live dispatch"]){
         const action=page.getByRole("link",{name:label,exact:true});
         await action.waitFor();
