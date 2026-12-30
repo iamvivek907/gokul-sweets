@@ -1,6 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.config.EnhancementProperties;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.order.service.model.OrderCalculationResult;
 
@@ -125,9 +126,9 @@ public class DeliveryEconomicsService {
         }
     }
 
-    /** Configuration readiness, independent of cart-specific economics. */
-    public String configurationStatus() {
-        long started = MethodTiming.start(DeliveryEconomicsService.class, "configurationStatus()");
+    /** Returns readiness of actual cost estimates, independently of strict fee controls. */
+    public String costSnapshotStatus() {
+        long started = MethodTiming.start(DeliveryEconomicsService.class, "costSnapshotStatus()");
         try {
             if (!flags.isDeliveryEconomics()) return "DISABLED";
             if (version == null || !version.matches("[A-Za-z0-9._-]{1,60}"))
@@ -140,27 +141,51 @@ public class DeliveryEconomicsService {
             }
             for (BigDecimal input :
                     new BigDecimal[] {
-                        foodRate,
-                        packaging,
-                        labour,
-                        waste,
-                        paymentRate,
-                        journey,
-                        remedy,
-                        feeFloor,
-                        feeCap,
-                        minimumContribution
+                        foodRate, packaging, labour, waste, paymentRate, journey, remedy
                     }) {
                 if (input == null) return "MISSING_COST_INPUTS";
                 if (input.signum() < 0) return "INVALID_COST_POLICY";
             }
             return foodRate.compareTo(BigDecimal.ONE) > 0
                             || paymentRate.compareTo(BigDecimal.ONE) > 0
-                            || feeFloor.compareTo(feeCap) > 0
                     ? "INVALID_COST_POLICY"
                     : "READY";
         } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "costSnapshotStatus()");
+        }
+    }
+
+    /** Strict pricing additionally requires valid fee and contribution controls. */
+    public String configurationStatus() {
+        long started = MethodTiming.start(DeliveryEconomicsService.class, "configurationStatus()");
+        try {
+            String costs = costSnapshotStatus();
+            if (!"READY".equals(costs)) return costs;
+            for (BigDecimal input : new BigDecimal[] {feeFloor, feeCap, minimumContribution}) {
+                if (input == null) return "MISSING_COST_INPUTS";
+                if (input.signum() < 0) return "INVALID_COST_POLICY";
+            }
+            return feeFloor.compareTo(feeCap) > 0 ? "INVALID_COST_POLICY" : "READY";
+        } finally {
             MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus()");
+        }
+    }
+
+    /** Checks only pricing constraints that cannot be changed by adding items to the cart. */
+    public boolean pricingFeasible(ZoneLookupService.Offer road) {
+        long started =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class, "pricingFeasible(ZoneLookupService.Offer)");
+        try {
+            if (!flags.isDeliveryEconomics()) return road == null;
+            if (road == null) return strictTierFeeCompatible(BigDecimal.ZERO);
+            if (road.publishedTierPricing()) return road.fee() != null && road.fee().signum() >= 0;
+            return strictTierFeeCompatible(road.fee());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryEconomicsService.class,
+                    "pricingFeasible(ZoneLookupService.Offer)");
         }
     }
 
@@ -193,7 +218,7 @@ public class DeliveryEconomicsService {
             if (!flags.isDeliveryEconomics() || roadFee == null || roadFee.signum() < 0)
                 throw new IllegalStateException("Delivery pricing is not configured.");
             BigDecimal fee = money(roadFee);
-            if (!"READY".equals(configurationStatus())) {
+            if (!"READY".equals(costSnapshotStatus())) {
                 return new Assessment(
                         "published-tier-no-cost",
                         BigDecimal.ZERO,

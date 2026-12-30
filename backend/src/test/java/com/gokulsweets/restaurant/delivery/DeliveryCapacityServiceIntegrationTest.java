@@ -61,7 +61,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(
@@ -135,7 +136,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         // 09:45 is still outside zone hours.
         assertThat(openService.locationAvailability(location).availableNow()).isFalse();
         var laterWindow =
@@ -154,7 +156,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
         var roadLookup = mock(ZoneLookupService.class);
         ReflectionTestUtils.setField(duringService, "topology", roadLookup);
@@ -176,6 +179,72 @@ class DeliveryCapacityServiceIntegrationTest {
                 .thenReturn(new ZoneLookupService.Result("UNVERIFIED_COVERAGE", List.of(), null));
         assertThatThrownBy(() -> duringService.locationAvailability(location))
                 .hasMessageContaining("Could not verify delivery coverage");
+        var strictRoad =
+                new ZoneLookupService.Offer(
+                        branch,
+                        "Delivery branch",
+                        UUID.randomUUID(),
+                        1,
+                        new BigDecimal("50"),
+                        BigDecimal.ZERO,
+                        30,
+                        60,
+                        0,
+                        false);
+        when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
+                .thenReturn(new ZoneLookupService.Result("AVAILABLE", List.of(strictRoad), null));
+        var pricingCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Hazratganj", "226001", TODAY, items, 26.85, 80.94);
+        assertThat(duringService.locationAvailability(location).reason())
+                .isEqualTo("PRICING_UNAVAILABLE");
+        assertThat(duringService.menuPreview(pricingCart, null).availableProductIds()).isEmpty();
+        flags.setDeliveryEconomics(true);
+        var economics =
+                (DeliveryEconomicsService) ReflectionTestUtils.getField(duringService, "economics");
+        ReflectionTestUtils.setField(economics, "version", "fixture");
+        ReflectionTestUtils.setField(economics, "costValidUntil", "2099-12-31");
+        for (String field :
+                List.of(
+                        "foodRate",
+                        "packaging",
+                        "labour",
+                        "waste",
+                        "paymentRate",
+                        "journey",
+                        "remedy",
+                        "feeFloor",
+                        "minimumContribution"))
+            ReflectionTestUtils.setField(economics, field, BigDecimal.ZERO);
+        ReflectionTestUtils.setField(economics, "feeCap", new BigDecimal("40"));
+        assertThat(duringService.locationAvailability(location).reason())
+                .isEqualTo("PRICING_UNAVAILABLE");
+        assertThat(duringService.menuPreview(pricingCart, null).availableProductIds()).isEmpty();
+        var fixedRoad =
+                new ZoneLookupService.Offer(
+                        branch,
+                        "Delivery branch",
+                        strictRoad.version(),
+                        1,
+                        new BigDecimal("50"),
+                        BigDecimal.ZERO,
+                        30,
+                        60,
+                        0,
+                        false,
+                        0,
+                        true);
+        when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
+                .thenReturn(new ZoneLookupService.Result("AVAILABLE", List.of(fixedRoad), null));
+        when(roadLookup.revalidate(
+                        any(),
+                        org.mockito.ArgumentMatchers.anyDouble(),
+                        org.mockito.ArgumentMatchers.anyDouble(),
+                        anyList()))
+                .thenReturn(fixedRoad);
+        assertThat(duringService.locationAvailability(location).reason())
+                .isNotEqualTo("PRICING_UNAVAILABLE");
+        flags.setDeliveryEconomics(false);
         ReflectionTestUtils.setField(duringService, "topology", null);
         // A scheduled request can be checked before today's delivery hours open.
         var scheduledLocation =
@@ -364,7 +433,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         var planned = midWindow.quote(pinned, road).provisionalWindows().getFirst();
         assertThat(planned.id()).isEqualTo(window.id());
         assertThat(planned.earliestArrivalAt()).isAfterOrEqualTo(TODAY.atTime(10, 26));
@@ -427,7 +497,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         routing,
-                        phonePe);
+                        phonePe,
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(atCutoff.quote(pinned, longRoute).provisionalWindows()).hasSize(1);
         var tooLate =
                 new DeliveryCapacityService(
@@ -438,7 +509,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         boundaries,
                         routing,
-                        phonePe);
+                        phonePe,
+                        new DeliveryEconomicsService(flags, IST));
         assertThat(tooLate.quote(pinned, longRoute).provisionalWindows()).isEmpty();
         assertThat(tooLate.quote(pinned, longRoute).notice()).contains("too late to pay");
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
@@ -598,7 +670,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         mock(DeliveryStockCheck.class),
                         mock(DeliveryBoundaryService.class),
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         var request =
                 new DeliveryCapacityService.QuoteRequest(
                         1,
@@ -626,7 +699,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         stock,
                         mock(DeliveryBoundaryService.class),
                         mock(PaymentRoutingService.class),
-                        new PhonePeProperties());
+                        new PhonePeProperties(),
+                        new DeliveryEconomicsService(flags, IST));
         var key = UUID.randomUUID().toString().substring(0, 8);
         Long branch =
                 jdbc.queryForObject(

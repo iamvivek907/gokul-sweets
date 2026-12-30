@@ -25,6 +25,7 @@ try {
     let reprepare = false;
     let branchRace = false;
     let routingReady = false;
+    let strictReady = false;
     let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0, economicsDisabled = false, boundaryReady = true, tierEnabled = true;
     let branchAccepting = true, productsReady = true, incompatiblePricingTiers = [];
     let published = false, coverageStatus = "ACTIVE", tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
@@ -53,11 +54,18 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_revision:pricingWrites,strict_restore_ready:strictReady,cost_snapshot_status:"MISSING_COST_INPUTS",pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
         if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
-            assert.deepEqual(request.postDataJSON(), {mode:"PUBLISHED_TIER",tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
+            const body=request.postDataJSON();
+            if(body.mode==="STRICT_COST"){
+                assert.equal(body.expectedRevision,pricingWrites);
+                assert.equal(strictReady,true);
+                pricingMode="STRICT_COST"; pricingWrites++;
+                return route.fulfill({headers,status:204});
+            }
+            assert.deepEqual(body, {mode:"PUBLISHED_TIER",expectedRevision:0,tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
             pricingMode="PUBLISHED_TIER"; pricingWrites++;
             return route.fulfill({headers,status:204});
         }
@@ -330,6 +338,22 @@ try {
     assert.equal(tierEnabled,false);
     assert.equal(tierFee,37.5);
     assert.equal(tierMinimum,100);
+    owner=true;
+    await page.goto(base+"/admin/delivery-dispatch/setup");
+    await page.getByLabel("Branch",{exact:true}).selectOption("2");
+    await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    const restore=policy.getByRole("button",{name:"Restore strict cost pricing"});
+    await restore.waitFor();
+    assert.equal(await restore.isDisabled(),true,"unready strict pricing cannot be restored");
+    strictReady=true;
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await restore.click();
+    assert.equal(pricingWrites,1,"opening strict review never changes pricing");
+    await policy.getByRole("button",{name:"Cancel review"}).click();
+    await restore.click();
+    await policy.getByRole("button",{name:"Confirm strict pricing"}).click();
+    await policy.getByText("Strict cost policy is used at checkout.",{exact:true}).waitFor();
+    assert.equal(pricingWrites,2);
     await page.goto(base+"/admin");
     for(const label of ["Open order desk","Live dispatch"]){
         const action=page.getByRole("link",{name:label,exact:true});

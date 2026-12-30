@@ -67,7 +67,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     priceStatus?: DeliveryPriceStatus | null;
     paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
-type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED"; branch?: Branch};
+type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED" | "PRICING_UNAVAILABLE"; branch?: Branch};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
 
@@ -825,7 +825,7 @@ function DeliveryFlow() {
                                 const checked = settled.value;
                                 if (checked.availableNow && checked.covered) {result=checked; break;}
                                 if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired
-                                    || !result.menuCheckRequired && result.reason === "PAUSED" && checked.reason !== "PAUSED")) result=checked;
+                                    || !result.menuCheckRequired && (result.reason === "PAUSED" || result.reason === "PRICING_UNAVAILABLE") && checked.reason !== "PAUSED" && checked.reason !== "PRICING_UNAVAILABLE")) result=checked;
                             }
                             if (result.availableNow) break;
                         }
@@ -837,6 +837,7 @@ function DeliveryFlow() {
                         if (!result.availableNow && !result.menuCheckRequired) {
                             setMessage(failed
                                 ? "We couldn't confirm current delivery. You can check another date or choose pickup."
+                                : result.reason === "PRICING_UNAVAILABLE" ? "Delivery is temporarily unavailable at this address. Choose another location or pickup."
                                 : result.reason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
                                 : result.reason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
                                 : previousPreference ? "Your requested delivery time is not available at this address. Choose another time or pickup."
@@ -986,7 +987,8 @@ function DeliveryFlow() {
                         if (!scheduledBranch) {
                             if (failed || signal.aborted) throw new Error("Incomplete scheduled delivery check");
                             if (scheduleOnly) setQuote(null);
-                            setMessage(!openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
+                            setMessage(!openButUnavailable && unavailableReason === "PRICING_UNAVAILABLE" ? "Delivery is temporarily unavailable at this address. Choose another location or pickup."
+                                : !openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
                                 : !openButUnavailable && unavailableReason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
                                 : asap ? "Delivery is not available right now. Choose another time or pickup."
                                 : "Delivery is not available at your selected time. Choose another time or pickup.");
@@ -1694,7 +1696,7 @@ function DeliveryFlow() {
                             </>}
                         </form>
                         {chooseLocationFirst && locationAvailability && devicePoint && <div className={styles.recoveryLinks}>
-                            {locationAvailability.covered && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired && locationAvailability.reason !== "PAUSED" && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
+                            {locationAvailability.covered && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired && locationAvailability.reason !== "PAUSED" && locationAvailability.reason !== "PRICING_UNAVAILABLE" && <button type="button" className={styles.outline} disabled={pending || savingPin || pinNeedsConfirmation} onClick={()=>{
                                 if (!identityChecked || recheckingAccount || recheckOnForeground.current || pinNeedsConfirmation) return;
                                 if (locationAvailability.branch && locationAvailability.branch.id !== branch?.id) saveBranch(locationAvailability.branch);
                                 const owner=observedPhone.current ?? undefined;

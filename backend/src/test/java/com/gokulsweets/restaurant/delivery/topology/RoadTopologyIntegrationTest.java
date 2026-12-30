@@ -37,13 +37,31 @@ import java.util.UUID;
             "gokul.delivery.topology.worker-enabled=false",
             "gokul.delivery.topology.valhalla-url=http://localhost",
             "gokul.delivery.topology.dataset=fixture",
-            "gokul.delivery.topology.profile-verified=true"
+            "gokul.delivery.topology.profile-verified=true",
+            "gokul.features.delivery-economics=true",
+            "delivery.economics.version=fixture",
+            "delivery.economics.cost-valid-until=2099-12-31",
+            "delivery.economics.food-cost-rate=0",
+            "delivery.economics.packaging-cost=0",
+            "delivery.economics.labour-cost=0",
+            "delivery.economics.waste-cost=0",
+            "delivery.economics.payment-cost-rate=0",
+            "delivery.economics.journey-cost=0",
+            "delivery.economics.remedy-cost=0",
+            "delivery.economics.fee-floor=0",
+            "delivery.economics.fee-cap=40",
+            "delivery.economics.minimum-contribution=0"
         })
 @Transactional
 class RoadTopologyIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ZoneGenerationService generation;
     @Autowired RoadTopologySettings settings;
+    @Autowired DeliveryEconomicsService liveEconomics;
+
+    private long pricingRevision(long branch) {
+        return ((Number) generation.status(branch).get("pricing_revision")).longValue();
+    }
 
     @Test
     void pairsNineKilometreBranchesAndRetainsAllThreeCandidatesInTriangle() {
@@ -399,7 +417,9 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                                 generation.pricing(
                                         branch,
                                         new ZoneGenerationService.PricingPolicy(
-                                                "PUBLISHED_TIER", List.of()),
+                                                "PUBLISHED_TIER",
+                                                List.of(),
+                                                pricingRevision(branch)),
                                         "owner"))
                 .isInstanceOf(ResponseStatusException.class);
         var tiers =
@@ -411,13 +431,59 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         new ZoneGenerationService.ReviewedTier(
                                 3, true, BigDecimal.ZERO, BigDecimal.ZERO));
         generation.pricing(
-                branch, new ZoneGenerationService.PricingPolicy("PUBLISHED_TIER", tiers), "owner");
+                branch,
+                new ZoneGenerationService.PricingPolicy(
+                        "PUBLISHED_TIER", tiers, pricingRevision(branch)),
+                "owner");
         var fixed = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
         assertThat(fixed.publishedTierPricing()).isTrue();
         assertThat(fixed.fee()).isEqualByComparingTo(BigDecimal.TEN);
         assertThat(lookup.revalidate(original, 26, 84, List.of()).publishedTierPricing()).isTrue();
+        long oldRevision = pricingRevision(branch);
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(
+                        true,
+                        new BigDecimal("50"),
+                        BigDecimal.TEN,
+                        new ZoneGenerationService.TierBaseline(
+                                true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER")),
+                "owner",
+                true);
+        assertThatThrownBy(
+                        () ->
+                                generation.pricing(
+                                        branch,
+                                        new ZoneGenerationService.PricingPolicy(
+                                                "STRICT_COST", List.of(), oldRevision),
+                                        "owner"))
+                .hasMessageContaining("Pricing settings changed");
+        assertThatThrownBy(
+                        () ->
+                                generation.pricing(
+                                        branch,
+                                        new ZoneGenerationService.PricingPolicy(
+                                                "STRICT_COST", List.of(), pricingRevision(branch)),
+                                        "owner"))
+                .hasMessageContaining("Strict pricing is not ready");
+        assertThat(generation.status(branch)).containsEntry("pricing_mode", "PUBLISHED_TIER");
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(
+                        true,
+                        BigDecimal.TEN,
+                        BigDecimal.TEN,
+                        new ZoneGenerationService.TierBaseline(
+                                true, new BigDecimal("50"), BigDecimal.TEN, "PUBLISHED_TIER")),
+                "owner",
+                true);
         generation.pricing(
-                branch, new ZoneGenerationService.PricingPolicy("STRICT_COST", List.of()), "owner");
+                branch,
+                new ZoneGenerationService.PricingPolicy(
+                        "STRICT_COST", List.of(), pricingRevision(branch)),
+                "owner");
         assertThat(lookup.revalidate(fixed, 26, 84, List.of()).publishedTierPricing()).isFalse();
     }
 
@@ -441,7 +507,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                                 new ZoneGenerationService.ReviewedTier(
                                         2, true, BigDecimal.ZERO, BigDecimal.ZERO),
                                 new ZoneGenerationService.ReviewedTier(
-                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO))),
+                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO)),
+                        pricingRevision(branch)),
                 "owner");
         long zone =
                 jdbc.queryForObject(
@@ -681,7 +748,8 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
                                 new ZoneGenerationService.ReviewedTier(
                                         2, true, BigDecimal.ZERO, BigDecimal.ZERO),
                                 new ZoneGenerationService.ReviewedTier(
-                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO)));
+                                        3, true, BigDecimal.ZERO, BigDecimal.ZERO)),
+                        pricingRevision(branch));
         assertThatThrownBy(() -> controller.pricing(branch, pricing))
                 .isInstanceOfSatisfying(
                         ResponseStatusException.class,
@@ -768,7 +836,7 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         assertThat(generation.status(branch).get("draft_has_verified_geometry")).isEqualTo(true);
         var unverified = spy(settings);
         doReturn(false).when(unverified).verified();
-        var guarded = new ZoneGenerationService(jdbc, unverified);
+        var guarded = new ZoneGenerationService(jdbc, unverified, liveEconomics);
         assertThat(guarded.status(branch).get("routing_verified")).isEqualTo(false);
         assertThatThrownBy(
                         () ->

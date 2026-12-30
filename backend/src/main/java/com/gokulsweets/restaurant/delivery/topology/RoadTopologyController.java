@@ -86,10 +86,11 @@ LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slo
             boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
             value.put("boundary_required", boundaryRequired);
             value.put("cost_status", costStatus);
+            value.put("cost_snapshot_status", economics.costSnapshotStatus());
             boolean pricingReady =
                     flags.isDeliveryEconomics() ? fixed || "READY".equals(costStatus) : !pilot;
             List<Integer> incompatibleTiers = List.of();
-            if (pilot && !fixed && pricingReady) {
+            if ("READY".equals(costStatus)) {
                 var publishedTiers =
                         jdbc.queryForList(
                                 """
@@ -108,12 +109,19 @@ ORDER BY z.tier
                                                         (java.math.BigDecimal) t.get("fee")))
                                 .map(t -> ((Number) t.get("tier")).intValue())
                                 .toList();
-                pricingReady =
-                        incompatibleTiers.isEmpty()
-                                || incompatibleTiers.size() < publishedTiers.size();
+                if (pilot && !fixed)
+                    pricingReady =
+                            incompatibleTiers.isEmpty()
+                                    || incompatibleTiers.size() < publishedTiers.size();
             }
+            value.put(
+                    "strict_restore_ready",
+                    "READY".equals(costStatus)
+                            && economics.strictTierFeeCompatible(java.math.BigDecimal.ZERO)
+                            && incompatibleTiers.isEmpty());
             value.put("pricing_ready", pricingReady);
-            value.put("incompatible_pricing_tiers", incompatibleTiers);
+            value.put(
+                    "incompatible_pricing_tiers", pilot && !fixed ? incompatibleTiers : List.of());
             value.put("checkout_enabled", flags.deliveryCheckoutReady());
             value.putAll(
                     jdbc.queryForMap(

@@ -169,4 +169,19 @@ class DeliveryEconomicsServiceTest {
         assertEquals(new BigDecimal("46.00"), fixed.contribution());
         assertFalse(service.assess(price("100"), new BigDecimal("45")).viable());
     }
+
+    @Test
+    void fixedSnapshotsDoNotRequireStrictOnlyControls() {
+        configure();
+        ReflectionTestUtils.setField(service, "feeCap", null);
+        assertEquals("READY", service.costSnapshotStatus());
+        assertEquals("MISSING_COST_INPUTS", service.configurationStatus());
+        assertTrue(service.assessPublishedTier(price("100"), new BigDecimal("45")).costsKnown());
+        assertFalse(service.strictTierFeeCompatible(BigDecimal.ZERO));
+        set("feeCap", "1");
+        assertEquals("INVALID_COST_POLICY", service.configurationStatus());
+        assertTrue(service.assessPublishedTier(price("100"), new BigDecimal("45")).costsKnown());
+        ReflectionTestUtils.setField(service, "packaging", null);
+        assertFalse(service.assessPublishedTier(price("100"), new BigDecimal("45")).costsKnown());
+    }
 }
