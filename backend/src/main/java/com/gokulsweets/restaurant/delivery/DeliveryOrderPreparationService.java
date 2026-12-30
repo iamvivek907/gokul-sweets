@@ -179,7 +179,11 @@ public class DeliveryOrderPreparationService {
                 throw new MinimumOrderException(
                         "This delivery area requires a cart subtotal of ₹" + road.minimum() + ".");
             var assessment =
-                    road == null ? economics.assess(price) : economics.assess(price, road.fee());
+                    road == null
+                            ? economics.assess(price)
+                            : road.publishedTierPricing()
+                                    ? economics.assessPublishedTier(price, road.fee())
+                                    : economics.assess(price, road.fee());
             if (!assessment.viable()) throw new IllegalStateException(assessment.alternative());
             return new Prepared(
                     validated,

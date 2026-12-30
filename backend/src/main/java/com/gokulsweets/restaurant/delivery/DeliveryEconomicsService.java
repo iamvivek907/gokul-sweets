@@ -93,7 +93,135 @@ public class DeliveryEconomicsService {
             BigDecimal fee,
             BigDecimal contribution,
             boolean viable,
-            String alternative) {}
+            String alternative,
+            boolean costsKnown) {
+        public Assessment(
+                String version,
+                BigDecimal foodCost,
+                BigDecimal packagingCost,
+                BigDecimal labourCost,
+                BigDecimal wasteCost,
+                BigDecimal paymentCost,
+                BigDecimal journeyCost,
+                BigDecimal remedyCost,
+                BigDecimal fee,
+                BigDecimal contribution,
+                boolean viable,
+                String alternative) {
+            this(
+                    version,
+                    foodCost,
+                    packagingCost,
+                    labourCost,
+                    wasteCost,
+                    paymentCost,
+                    journeyCost,
+                    remedyCost,
+                    fee,
+                    contribution,
+                    viable,
+                    alternative,
+                    true);
+        }
+    }
+
+    /** Configuration readiness, independent of cart-specific economics. */
+    public String configurationStatus() {
+        long started = MethodTiming.start(DeliveryEconomicsService.class, "configurationStatus()");
+        try {
+            if (!flags.isDeliveryEconomics()) return "DISABLED";
+            if (version == null || !version.matches("[A-Za-z0-9._-]{1,60}"))
+                return "MISSING_COST_VERSION";
+            try {
+                if (java.time.LocalDate.parse(costValidUntil)
+                        .isBefore(java.time.LocalDate.now(clock))) return "COST_REVIEW_EXPIRED";
+            } catch (java.time.DateTimeException | NullPointerException e) {
+                return "MISSING_COST_VALIDITY";
+            }
+            for (BigDecimal input :
+                    new BigDecimal[] {
+                        foodRate,
+                        packaging,
+                        labour,
+                        waste,
+                        paymentRate,
+                        journey,
+                        remedy,
+                        feeFloor,
+                        feeCap,
+                        minimumContribution
+                    }) {
+                if (input == null || input.signum() < 0) return "INVALID_COST_POLICY";
+            }
+            return foodRate.compareTo(BigDecimal.ONE) > 0
+                            || paymentRate.compareTo(BigDecimal.ONE) > 0
+                            || feeFloor.compareTo(feeCap) > 0
+                    ? "INVALID_COST_POLICY"
+                    : "READY";
+        } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus()");
+        }
+    }
+
+    /**
+     * Only a confirmed, current routed offer can opt into owner-approved fixed pricing.
+     * Absent/expired cost inputs never create fictitious contribution snapshots.
+     */
+    public Assessment assessPublishedTier(OrderCalculationResult price, BigDecimal roadFee) {
+        long started =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class,
+                        "assessPublishedTier(OrderCalculationResult,BigDecimal)");
+        try {
+            if (!flags.isDeliveryEconomics() || roadFee == null || roadFee.signum() < 0)
+                throw new IllegalStateException("Delivery pricing is not configured.");
+            BigDecimal fee = money(roadFee);
+            if (!"READY".equals(configurationStatus())) {
+                return new Assessment(
+                        "published-tier-no-cost",
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        fee,
+                        BigDecimal.ZERO,
+                        true,
+                        null,
+                        false);
+            }
+            BigDecimal food = money(price.subtotal().multiply(foodRate));
+            BigDecimal processing = money(price.totalAmount().multiply(paymentRate));
+            BigDecimal costs =
+                    food.add(packaging)
+                            .add(labour)
+                            .add(waste)
+                            .add(processing)
+                            .add(journey)
+                            .add(remedy);
+            return new Assessment(
+                    version,
+                    food,
+                    money(packaging),
+                    money(labour),
+                    money(waste),
+                    processing,
+                    money(journey),
+                    money(remedy),
+                    fee,
+                    money(price.subtotal().add(fee).subtract(costs)),
+                    true,
+                    null,
+                    true);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryEconomicsService.class,
+                    "assessPublishedTier(OrderCalculationResult,BigDecimal)");
+        }
+    }
 
     /**
      * Assesses delivery economics data and returns the {@code Assessment} result.
@@ -142,38 +270,19 @@ public class DeliveryEconomicsService {
                         BigDecimal.ZERO,
                         true,
                         null);
-            if (version == null || !version.matches("[A-Za-z0-9._-]{1,60}"))
-                throw new IllegalStateException(
-                        "Delivery cost version is missing; choose pickup instead.");
-            try {
-                if (java.time.LocalDate.parse(costValidUntil)
-                        .isBefore(java.time.LocalDate.now(clock)))
-                    throw new IllegalStateException(
-                            "Delivery cost inputs are stale; choose pickup instead.");
-            } catch (java.time.format.DateTimeParseException exception) {
-                throw new IllegalStateException(
-                        "Delivery cost validity date is missing; choose pickup instead.");
+            switch (configurationStatus()) {
+                case "READY" -> {}
+                case "MISSING_COST_VERSION" ->
+                        throw new IllegalStateException(
+                                "Delivery cost version is missing; choose pickup instead.");
+                case "COST_REVIEW_EXPIRED" ->
+                        throw new IllegalStateException(
+                                "Delivery cost inputs are stale; choose pickup instead.");
+                case "MISSING_COST_VALIDITY" ->
+                        throw new IllegalStateException(
+                                "Delivery cost validity date is missing; choose pickup instead.");
+                default -> throw new IllegalStateException("Delivery cost policy is invalid.");
             }
-            for (BigDecimal input :
-                    new BigDecimal[] {
-                        foodRate,
-                        packaging,
-                        labour,
-                        waste,
-                        paymentRate,
-                        journey,
-                        remedy,
-                        feeFloor,
-                        feeCap,
-                        minimumContribution
-                    }) {
-                if (input == null || input.signum() < 0)
-                    throw new IllegalStateException("Delivery costs are not configured.");
-            }
-            if (foodRate.compareTo(BigDecimal.ONE) > 0
-                    || paymentRate.compareTo(BigDecimal.ONE) > 0
-                    || feeFloor.compareTo(feeCap) > 0)
-                throw new IllegalStateException("Delivery cost policy is invalid.");
             BigDecimal food = money(price.subtotal().multiply(foodRate));
             BigDecimal processing = money(price.totalAmount().multiply(paymentRate));
             BigDecimal costs =

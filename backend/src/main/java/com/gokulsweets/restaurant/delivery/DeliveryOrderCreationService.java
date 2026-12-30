@@ -232,7 +232,7 @@ public class DeliveryOrderCreationService {
                     saved.getId(),
                     request.quote().latitude(),
                     request.quote().longitude());
-            if (flags.isDeliveryEconomics()) {
+            if (flags.isDeliveryEconomics() && prepared.economics().costsKnown()) {
                 var e = prepared.economics();
                 jdbc.update(
                         """

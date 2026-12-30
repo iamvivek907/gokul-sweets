@@ -76,6 +76,7 @@ SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
          AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=d.id AND z.source<>'FALLBACK_BUFFER'))
          AS draft_has_verified_geometry,
        coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins,
+       coalesce(p.pricing_mode,'STRICT_COST') AS pricing_mode,
        CASE
            WHEN p.mode IS DISTINCT FROM 'PILOT' THEN 'REVIEW_ONLY'
            WHEN NOT (b.active AND b.operational) THEN 'BRANCH_CLOSED'
@@ -833,6 +834,97 @@ ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.m
         } finally {
             MethodTiming.finish(
                     started, ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+        }
+    }
+
+    /** The exact enabled state, fee and minimum an owner reviewed for one tier. */
+    public record ReviewedTier(int tier, boolean enabled, BigDecimal fee, BigDecimal minimum) {}
+
+    /** Selects strict pricing or confirms all three saved published tier settings. */
+    public record PricingPolicy(String mode, List<ReviewedTier> tiers) {}
+
+    /** Owner approval is bound to the actual saved tier prices, under the same lock as checkout. */
+    @Transactional
+    public void pricing(long branch, PricingPolicy input, String actor) {
+        long started =
+                MethodTiming.start(
+                        ZoneGenerationService.class, "pricing(long,PricingPolicy,String)");
+        try {
+            requireSchema();
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            if (input == null
+                    || input.mode() == null
+                    || !List.of("STRICT_COST", "PUBLISHED_TIER").contains(input.mode()))
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Choose a pricing policy.");
+            if ("PUBLISHED_TIER".equals(input.mode())) {
+                if (!Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                """
+SELECT EXISTS (SELECT 1 FROM branch_zone_policy p JOIN branch_zone_jobs j ON j.branch_id=p.branch_id
+ WHERE p.branch_id=? AND p.mode='PILOT' AND j.published_id IS NOT NULL)
+""",
+                                Boolean.class,
+                                branch)))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Publish coverage and enable road-based checkout first.");
+                var tiers =
+                        jdbc.query(
+                                """
+SELECT slot.tier,coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0)
+FROM generate_series(1,3) AS slot(tier)
+LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
+""",
+                                (rs, n) ->
+                                        new ReviewedTier(
+                                                rs.getInt(1),
+                                                rs.getBoolean(2),
+                                                rs.getBigDecimal(3),
+                                                rs.getBigDecimal(4)),
+                                branch);
+                if (input.tiers() == null
+                        || input.tiers().size() != tiers.size()
+                        || tiers.stream()
+                                .anyMatch(
+                                        t ->
+                                                input.tiers().stream()
+                                                        .noneMatch(
+                                                                r ->
+                                                                        r != null
+                                                                                && r.tier()
+                                                                                        == t.tier()
+                                                                                && r.enabled()
+                                                                                        == t
+                                                                                                .enabled()
+                                                                                && r.fee() != null
+                                                                                && r.minimum()
+                                                                                        != null
+                                                                                && r.fee()
+                                                                                                .compareTo(
+                                                                                                        t
+                                                                                                                .fee())
+                                                                                        == 0
+                                                                                && r.minimum()
+                                                                                                .compareTo(
+                                                                                                        t
+                                                                                                                .minimum())
+                                                                                        == 0)))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Tier prices changed. Review the saved prices again.");
+            }
+            jdbc.update(
+                    """
+INSERT INTO branch_zone_policy(branch_id,pricing_mode) VALUES (?,?)
+ON CONFLICT(branch_id) DO UPDATE SET pricing_mode=excluded.pricing_mode
+""",
+                    branch,
+                    input.mode());
+            audit(branch, "PRICING_" + input.mode(), actor, null);
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneGenerationService.class, "pricing(long,PricingPolicy,String)");
         }
     }
 

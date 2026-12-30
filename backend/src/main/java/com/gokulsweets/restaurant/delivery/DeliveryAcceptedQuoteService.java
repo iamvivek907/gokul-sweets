@@ -524,6 +524,10 @@ public class DeliveryAcceptedQuoteService {
             append(value, economics.fee().toPlainString());
             append(value, economics.contribution().toPlainString());
             if (road != null) {
+                if (road.publishedTierPricing()) {
+                    append(value, "published-tier-pricing-v1");
+                    append(value, Boolean.toString(economics.costsKnown()));
+                }
                 append(value, road.version().toString());
                 append(value, Integer.toString(road.tier()));
                 append(value, road.fee().toPlainString());

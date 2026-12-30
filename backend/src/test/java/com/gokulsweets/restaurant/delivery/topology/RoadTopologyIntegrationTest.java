@@ -375,6 +375,45 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     }
 
     @Test
+    void ownerPricingApprovalRequiresCurrentTierPricesAndRevalidates() {
+        long branch = branch("Pricing review", 26, 84);
+        publish(branch, 26, 84);
+        generation.tier(
+                branch,
+                1,
+                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                "test");
+        var lookup = lookup(450);
+        var original = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
+        assertThat(original.publishedTierPricing()).isFalse();
+        assertThatThrownBy(
+                        () ->
+                                generation.pricing(
+                                        branch,
+                                        new ZoneGenerationService.PricingPolicy(
+                                                "PUBLISHED_TIER", List.of()),
+                                        "owner"))
+                .isInstanceOf(ResponseStatusException.class);
+        var tiers =
+                List.of(
+                        new ZoneGenerationService.ReviewedTier(
+                                1, true, BigDecimal.TEN, BigDecimal.TEN),
+                        new ZoneGenerationService.ReviewedTier(
+                                2, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                        new ZoneGenerationService.ReviewedTier(
+                                3, true, BigDecimal.ZERO, BigDecimal.ZERO));
+        generation.pricing(
+                branch, new ZoneGenerationService.PricingPolicy("PUBLISHED_TIER", tiers), "owner");
+        var fixed = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
+        assertThat(fixed.publishedTierPricing()).isTrue();
+        assertThat(fixed.fee()).isEqualByComparingTo(BigDecimal.TEN);
+        assertThat(lookup.revalidate(original, 26, 84, List.of()).publishedTierPricing()).isTrue();
+        generation.pricing(
+                branch, new ZoneGenerationService.PricingPolicy("STRICT_COST", List.of()), "owner");
+        assertThat(lookup.revalidate(fixed, 26, 84, List.of()).publishedTierPricing()).isFalse();
+    }
+
+    @Test
     void reservationRevalidatesWithoutRepeatingProviderCall() {
         long branch = branch("Reservation", 26, 84);
         UUID published = publish(branch, 26, 84);

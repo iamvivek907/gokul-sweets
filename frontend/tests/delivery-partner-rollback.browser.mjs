@@ -25,6 +25,7 @@ try {
     let reprepare = false;
     let branchRace = false;
     let routingReady = false;
+    let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0;
     let published = false, coverageStatus = "ACTIVE", tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
     const tierReload = new Promise(resolve => {releaseTierReload = resolve;});
     let draftVersion = "draft-2", publishedVersion;
@@ -42,7 +43,7 @@ try {
         if (path === "/api/admin/auth/me") {
             return route.fulfill({headers: {...headers, "X-Staff-CSRF": "test-csrf"}, json: {
                 staffId: 1, username: "supervisor", fullName: "Branch supervisor",
-                roleName: "MANAGER", branchIds: [1, 2],
+                roleName: owner ? "OWNER_ADMIN" : "MANAGER", branchIds: [1, 2],
                 permissions: ["ORDER_VIEW", "BRANCH_MANAGE", "ORDER_CONFIRM_DELIVERY", "ORDER_DISPATCH_DELIVERY", "ORDER_START_PREPARATION"],
             }});
         }
@@ -51,7 +52,13 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:true,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50}]:[],coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:true,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:pricingMode==="PUBLISHED_TIER",cost_status:"MISSING_COST_VERSION",checkout_enabled:true,eligible_zone_ready:true,within_hours:true,capacity_today:true,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+        }
+        if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
+        if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
+            assert.deepEqual(request.postDataJSON(), {mode:"PUBLISHED_TIER",tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
+            pricingMode="PUBLISHED_TIER"; pricingWrites++;
+            return route.fulfill({headers,status:204});
         }
         if(path==="/api/admin/zones/1/status" && request.method()==="PATCH"){
             const body=request.postDataJSON();
@@ -162,6 +169,8 @@ try {
     await readiness.getByRole("button",{name:"Review & publish coverage"}).click();
     const publish=coverage.getByRole("button",{name:"Publish coverage",exact:true});
     assert.equal(await publish.isEnabled(),true);
+    const confirmation = coverage.getByRole("group",{name:"Confirm coverage change"});
+    assert.equal(await confirmation.evaluate(node=>{const box=node.getBoundingClientRect();return box.top<innerHeight && box.bottom>0}),true,"confirmation is visible alongside approval");
     draftVersion="draft-3";
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
     await readiness.getByText("Coverage is ready for review",{exact:true}).waitFor();
@@ -203,7 +212,7 @@ try {
     await diagnostics.getByText("Routing verification is complete.",{exact:true}).waitFor();
     assert.equal(await diagnostics.getByText("GOKUL_DELIVERY_VALHALLA_URL",{exact:true}).count(),0,"verified setup hides configuration instructions");
     await diagnostics.locator("summary").click();
-    for (const [state,label] of [["REVIEW_ONLY","Delivery checkout not enabled"],["PAUSED","Delivery checkout paused"],["BRANCH_CLOSED","Branch closed or inactive"],["EXPIRED","Published coverage expired"],["UNVERIFIED","Published coverage needs verification"],["NO_ENABLED_TIERS","No coverage tiers enabled"]]){
+    for (const [state,label] of [["REVIEW_ONLY","Road-based checkout in review mode"],["PAUSED","Delivery checkout paused"],["BRANCH_CLOSED","Branch closed or inactive"],["EXPIRED","Published coverage expired"],["UNVERIFIED","Published coverage needs verification"],["NO_ENABLED_TIERS","No coverage tiers enabled"]]){
         coverageStatus=state;
         await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
         await readiness.getByText(label,{exact:true}).waitFor();
@@ -265,6 +274,17 @@ try {
     await page.getByRole("button",{name:"Riders",exact:true}).click();
     await page.getByLabel("Locality",{exact:true}).waitFor({state:"hidden"});
     await page.screenshot({path:"/tmp/gokul-layouts/delivery-setup-390.png",fullPage:true});
+    owner=true;
+    await page.goto(base+"/admin/delivery-dispatch/setup");
+    await page.getByLabel("Branch",{exact:true}).selectOption("2");
+    await page.getByRole("button",{name:"Coverage & schedule"}).click();
+    const policy=page.getByLabel("Delivery pricing policy");
+    await policy.getByRole("button",{name:"Review saved tier prices"}).click();
+    assert.equal(pricingWrites,0,"opening the review never approves pricing");
+    await policy.getByText("Core · up to 10 min · Fee ₹37.5 · Minimum ₹100",{exact:true}).waitFor();
+    await policy.getByRole("button",{name:"Approve tier pricing"}).click();
+    await policy.getByText("Published tier fees and minimums are used at checkout.",{exact:true}).waitFor();
+    assert.equal(pricingWrites,1);
     await page.goto(base+"/admin");
     for(const label of ["Open order desk","Live dispatch"]){
         const action=page.getByRole("link",{name:label,exact:true});

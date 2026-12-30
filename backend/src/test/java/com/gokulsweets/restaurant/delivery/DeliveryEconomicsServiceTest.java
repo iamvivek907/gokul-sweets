@@ -76,4 +76,31 @@ class DeliveryEconomicsServiceTest {
         set("version", "");
         assertThrows(IllegalStateException.class, () -> service.assess(price("100")));
     }
+
+    @Test
+    void explicitTierPricingDoesNotInventCostSnapshots() {
+        flags.setDeliveryEconomics(true);
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.assess(price("250"), new BigDecimal("20")));
+        var fixed = service.assessPublishedTier(price("250"), new BigDecimal("20"));
+        assertTrue(fixed.viable());
+        assertFalse(fixed.costsKnown());
+        assertEquals(new BigDecimal("20.00"), fixed.fee());
+        flags.setDeliveryEconomics(false);
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.assessPublishedTier(price("250"), new BigDecimal("20")));
+    }
+
+    @Test
+    void explicitTierPricingRecordsActualCostsWhenKnown() {
+        configure();
+        var fixed = service.assessPublishedTier(price("100"), new BigDecimal("45"));
+        assertTrue(fixed.viable());
+        assertTrue(fixed.costsKnown());
+        assertEquals(new BigDecimal("45.00"), fixed.fee());
+        assertEquals(new BigDecimal("46.00"), fixed.contribution());
+        assertFalse(service.assess(price("100"), new BigDecimal("45")).viable());
+    }
 }
