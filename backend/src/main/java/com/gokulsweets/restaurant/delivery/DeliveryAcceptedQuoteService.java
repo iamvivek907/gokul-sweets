@@ -53,6 +53,8 @@ public class DeliveryAcceptedQuoteService {
     /**
      * Immutable line data contract.
      *
+     * @param productId the stable product identifier
+     * @param subtotal the line amount before food tax
      * @param productName the product name
      * @param unitPrice the unit price
      * @param taxRate the tax rate
@@ -60,6 +62,8 @@ public class DeliveryAcceptedQuoteService {
      * @param totalAmount the total amount
      */
     public record Line(
+            Long productId,
+            String subtotal,
             String productName,
             String unitPrice,
             String taxRate,
@@ -173,10 +177,27 @@ public class DeliveryAcceptedQuoteService {
      */
     @Transactional(readOnly = true)
     public Quote preview(DeliveryOrderCreationService.CreateRequest request) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
                         "preview(DeliveryOrderCreationService.CreateRequest)");
+        try {
+            return preview(request, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "preview(DeliveryOrderCreationService.CreateRequest)");
+        }
+    }
+
+    /** Bind the reviewed checkout to its verified or guest identity mode. */
+    @Transactional(readOnly = true)
+    public Quote preview(DeliveryOrderCreationService.CreateRequest request, boolean verified) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class,
+                        "preview(DeliveryOrderCreationService.CreateRequest,boolean)");
         try {
             requireEnabled();
             DeliveryOrderCreationService.validate(request);
@@ -188,12 +209,24 @@ public class DeliveryAcceptedQuoteService {
                             DeliveryCapacityService.latestPaymentAt(window, prepared.road())
                                     .atZone(clock.getZone())
                                     .toEpochSecond());
+            // The provider needs time to open and complete hosted payment before the
+            // rider's latest payable time. Use the same cutoff as the capacity quote.
+            if (prepared.paymentInitiationDeadline() != null)
+                expiry =
+                        Math.min(
+                                expiry,
+                                prepared.paymentInitiationDeadline()
+                                        .atZone(clock.getZone())
+                                        .toEpochSecond());
+            if (expiry <= Instant.now(clock).getEpochSecond())
+                throw new IllegalStateException("Delivery estimate expired. Check delivery again.");
             String token =
                     expiry
                             + "."
                             + sign(
                                     expiry
                                             + ":"
+                                            + (verified ? "verified:" : "guest:")
                                             + payload(
                                                     request,
                                                     prepared.price(),
@@ -210,6 +243,10 @@ public class DeliveryAcceptedQuoteService {
                             .map(
                                     item ->
                                             new Line(
+                                                    item.product().getId(),
+                                                    item.lineTotal()
+                                                            .subtract(item.taxAmount())
+                                                            .toPlainString(),
                                                     item.product().getName(),
                                                     item.unitPrice().toPlainString(),
                                                     item.taxRate().toPlainString(),
@@ -235,7 +272,7 @@ public class DeliveryAcceptedQuoteService {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "preview(DeliveryOrderCreationService.CreateRequest)");
+                    "preview(DeliveryOrderCreationService.CreateRequest,boolean)");
         }
     }
 
@@ -266,10 +303,32 @@ public class DeliveryAcceptedQuoteService {
             DeliveryEconomicsService.Assessment economics,
             DeliveryCapacityService.Window window,
             ZoneLookupService.Offer road) {
-        final long __gokulMethodStartedNanos =
+        final long started =
                 MethodTiming.start(
                         DeliveryAcceptedQuoteService.class,
                         "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+        try {
+            accept(request, price, economics, window, road, false);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryAcceptedQuoteService.class,
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+        }
+    }
+
+    /** A verified quote cannot become a guest order, or vice versa. */
+    public void accept(
+            DeliveryOrderCreationService.CreateRequest request,
+            OrderCalculationResult price,
+            DeliveryEconomicsService.Assessment economics,
+            DeliveryCapacityService.Window window,
+            ZoneLookupService.Offer road,
+            boolean verified) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        DeliveryAcceptedQuoteService.class,
+                        "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer,boolean)");
         try {
             requireEnabled();
             String token = request.acceptedQuoteToken();
@@ -283,17 +342,33 @@ public class DeliveryAcceptedQuoteService {
                 throw new IllegalStateException(
                         "This delivery price expired. Review the current price again.");
             String expected =
-                    sign(parts[0] + ":" + payload(request, price, economics, window, road));
+                    sign(
+                            parts[0]
+                                    + ":"
+                                    + (verified ? "verified:" : "guest:")
+                                    + payload(request, price, economics, window, road));
             if (!MessageDigest.isEqual(
                     expected.getBytes(StandardCharsets.US_ASCII),
-                    parts[1].getBytes(StandardCharsets.US_ASCII)))
+                    parts[1].getBytes(StandardCharsets.US_ASCII))) {
+                String otherMode =
+                        sign(
+                                parts[0]
+                                        + ":"
+                                        + (verified ? "guest:" : "verified:")
+                                        + payload(request, price, economics, window, road));
+                if (MessageDigest.isEqual(
+                        otherMode.getBytes(StandardCharsets.US_ASCII),
+                        parts[1].getBytes(StandardCharsets.US_ASCII)))
+                    throw new IllegalStateException(
+                            "Your checkout sign-in changed. Sign in again or review a new price.");
                 throw new IllegalStateException(
                         "Your delivery details or price changed. Review the updated quote.");
+            }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryAcceptedQuoteService.class,
-                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer)");
+                    "accept(DeliveryOrderCreationService.CreateRequest,OrderCalculationResult,DeliveryEconomicsService.Assessment,DeliveryCapacityService.Window,ZoneLookupService.Offer,boolean)");
         }
     }
 

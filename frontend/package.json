@@ -34,7 +34,7 @@
     "@next/eslint-plugin-next": {
       "fast-glob": "file:../../../tools/next-lint-glob"
     },
-    "minimatch@>=4": "11.0.10",
+    "minimatch@>=4": "11.0.31",
     "cross-spawn@^7.0.0": "7.1.1",
     "eslint": {
       "minimatch": "file:../../tools/minimatch-compat"

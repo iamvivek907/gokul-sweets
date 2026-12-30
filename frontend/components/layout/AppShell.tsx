@@ -53,6 +53,7 @@ interface AppShellProps {
 
     children: ReactNode;
     showSocialPopup?: boolean;
+    hideFooter?: boolean;
     showConnectionNotice?: boolean;
     editorial?: boolean;
     orderConfirmed?: boolean;
@@ -62,6 +63,7 @@ interface AppShellProps {
 export default function AppShell({
     children,
     showSocialPopup = true,
+    hideFooter = false,
     showConnectionNotice = true,
     orderConfirmed = false,
     editorial = false
@@ -69,10 +71,10 @@ export default function AppShell({
     const pathname = usePathname();
     const features = useStorefrontFeatures();
     const futuristic = features?.futuristicStorefrontV2 === true || features?.checkoutExperienceV2 === true;
-    const tourAllowed = futuristic && pathname !== "/cart" && !pathname.startsWith("/checkout") && !/^\/orders\/[^/]+/.test(pathname);
+    const tourAllowed = futuristic && !pathname.startsWith("/delivery/check") && pathname !== "/cart" && !pathname.startsWith("/checkout") && !/^\/orders\/[^/]+/.test(pathname);
     const [orderingGuideActive, setOrderingGuideActive] = useState(false);
     useEffect(() => {
-        if ((pathname === "/cart" || pathname.startsWith("/checkout") || /^\/orders\/[^/]+/.test(pathname)) && getWalkthroughSnapshot()) stopWalkthrough();
+        if ((pathname === "/cart" || pathname.startsWith("/delivery/check") || pathname.startsWith("/checkout") || /^\/orders\/[^/]+/.test(pathname)) && getWalkthroughSnapshot()) stopWalkthrough();
     }, [pathname]);
 
     return (
@@ -124,7 +126,7 @@ export default function AppShell({
                 {children}
             </main>
 
-            {pathname !== "/menu" && pathname !== "/orders" && !pathname.startsWith("/orders/") && <CustomerFooter onHowToOrder={tourAllowed ? () => window.dispatchEvent(new Event(OPEN_ORDERING_TOUR)) : undefined} />}
+            {!hideFooter && pathname !== "/menu" && pathname !== "/orders" && !pathname.startsWith("/orders/") && <CustomerFooter onHowToOrder={tourAllowed ? () => window.dispatchEvent(new Event(OPEN_ORDERING_TOUR)) : undefined} />}
 
             {showSocialPopup && !orderingGuideActive && <SocialFollowPopup eligible={orderConfirmed} reference={futuristic} />}
             </BranchOperationalGuard>

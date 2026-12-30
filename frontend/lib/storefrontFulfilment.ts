@@ -25,3 +25,10 @@ export function deliveryScheduleIsFuture(schedule: DeliveryLocationDraft["schedu
     const start = Date.parse(schedule.date + "T" + schedule.startsAt + "+05:30");
     return Number.isFinite(start) && start > now;
 }
+
+/** Every cart entry follows the same modern fulfilment preference. Legacy routes stay unchanged. */
+export function storefrontCartHref(features: StorefrontFeatures | null | undefined, draft: DeliveryLocationDraft | undefined, preferred = false) {
+    return storefrontFulfilment(features, draft, preferred) === "delivery"
+        ? draft ? "/delivery/check" : "/delivery/check?location=1"
+        : "/cart";
+}

@@ -11,7 +11,7 @@ import PickupContext, {useDateAvailability} from "@/components/menu/PickupContex
 
 import {
     useEffect,
-    useState
+    useState, useSyncExternalStore
 } from "react";
 
 import {
@@ -45,6 +45,8 @@ import {
     useSelectedBranch
 } from "@/hooks/useSelectedBranch";
 import {useStorefrontFeatures,useStorefrontConfiguration} from "@/hooks/useStorefrontFeatures";
+import {getDeliveryLocationDraft,hasDeliveryModePreference,subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {storefrontCartHref} from "@/lib/storefrontFulfilment";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import {useOnlineStatus} from "@/hooks/useOnlineStatus";
 
@@ -56,9 +58,13 @@ import type {
 export default function CartPage() {
     const phone=usePhoneViewport(),online=useOnlineStatus(),{features,error,retry}=useStorefrontConfiguration(),router=useRouter();
     const compact=phone===true&&features?.simplifiedCheckout===true&&features.checkoutExperienceV2&&features.acceptedCheckoutQuote;
-    useEffect(()=>{if(compact)router.replace("/checkout/mobile");},[compact,router]);
+    const draft=useSyncExternalStore(subscribeDeliveryLocationDraft,getDeliveryLocationDraft,()=>undefined);
+    const preferred=useSyncExternalStore(subscribeDeliveryLocationDraft,hasDeliveryModePreference,()=>false);
+    const cartHref=storefrontCartHref(features,draft,preferred);
+    const redirect=cartHref!=="/cart"?cartHref:compact?"/checkout/mobile":null;
+    useEffect(()=>{if(redirect)router.replace(redirect);},[redirect,router]);
     if(phone===true&&!features&&(error||!online))return <AppShell showSocialPopup={false}><section className="mx-auto max-w-lg p-6"><h1><T text="Online ordering is taking longer to connect" /></h1><p role="alert" className="my-4">{online?error:<T text="You’re offline. Your cart is saved. Reconnect to continue." />}</p><button type="button" disabled={!online} className="min-h-11 rounded-xl border px-4 disabled:opacity-50" onClick={retry}><T text="Try again" /></button><Link href="/menu" className="ml-4 inline-flex min-h-11 items-center"><T text="Back to menu" /></Link></section></AppShell>;
-    if(phone===null||phone===true&&!features||compact)return <AppShell showSocialPopup={false}><BrandLoading label="Loading checkout…" /></AppShell>;
+    if(phone===null||(!features&&!error&&online)||phone===true&&!features||redirect)return <AppShell showSocialPopup={false}><BrandLoading label="Loading checkout…" /></AppShell>;
     return <CartContent/>;
 }
 

@@ -1,6 +1,6 @@
 "use client";
 import {usesDirectOrderingHome} from "@/lib/entryIntent";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useTranslation} from "@/lib/language";
 import LinkFeedback from "@/components/common/LinkFeedback";
 
@@ -17,6 +17,8 @@ import {
 } from "@/hooks/useCart";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {getDeliveryLocationDraft,hasDeliveryModePreference,subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
+import {storefrontCartHref,modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 
 
@@ -85,6 +87,10 @@ export default function BottomNavigation() {
     const pathname =
         usePathname();
     const features = useStorefrontFeatures();
+    const draft=useSyncExternalStore(subscribeDeliveryLocationDraft,getDeliveryLocationDraft,()=>undefined);
+    const preferred=useSyncExternalStore(subscribeDeliveryLocationDraft,hasDeliveryModePreference,()=>false);
+    const cartHref=storefrontCartHref(features,draft,preferred);
+    const deliveryCheckout=modernDeliveryEnabled(features)&&pathname.startsWith("/delivery/check");
     const checkoutExperienceV2 = features?.checkoutExperienceV2 === true;
     const navRef=useRef<HTMLElement>(null);
     const [scrollHidden,setScrollHidden]=useState(false);
@@ -143,7 +149,7 @@ export default function BottomNavigation() {
     }
 
 
-    if (checkoutExperienceV2 && pathname.startsWith("/checkout/")) return null;
+    if (deliveryCheckout || (checkoutExperienceV2 && pathname.startsWith("/checkout/"))) return null;
 
     return (
         <nav
@@ -183,19 +189,17 @@ export default function BottomNavigation() {
                     visibleItems.map(
                         item => {
 
-                            const active =
-                                isActive(
-                                    item.href
-                                );
+                            const href = item.icon === "home" ? homeHref : item.icon === "cart" ? cartHref : item.href;
+                            const active = isActive(item.icon === "cart" ? cartHref.split("?")[0] : item.href);
 
 
                             return (
                                 <Link
                                     key={
-                                        item.icon === "home" ? homeHref : item.href
+                                        href
                                     }
                                     href={
-                                        item.icon === "home" ? homeHref : item.href
+                                        href
                                     }
                                     data-ordering-target={item.href === "/menu" ? "menu" : undefined}
                                     data-nav-icon={item.icon}
@@ -310,7 +314,7 @@ export default function BottomNavigation() {
                                         {translate(item.label)}
                                     </span>
 
-                                <LinkFeedback href={item.icon === "home" ? homeHref : item.href} /></Link>
+                                <LinkFeedback href={href} /></Link>
                             );
                         }
                     )

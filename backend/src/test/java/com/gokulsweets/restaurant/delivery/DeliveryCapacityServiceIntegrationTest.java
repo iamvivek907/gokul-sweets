@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -113,6 +114,157 @@ class DeliveryCapacityServiceIntegrationTest {
                 .extracting(DeliveryCapacityService.Window::id)
                 .isEqualTo(window.id());
         assertThat(service.quote(quote).orderable()).isFalse();
+        assertThat(service.quote(quote).paymentDeadlines().get(window.id()))
+                .isBefore(TODAY.atTime(10, 0))
+                .isAfter(TODAY.atTime(9, 59));
+        var location = new DeliveryCapacityService.LocationRequest(branch, "226001", 26.85, 80.94);
+        assertThat(service.locationAvailability(location).covered()).isFalse();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(service.locationAvailability(location))
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "CLOSED"));
+        // A reviewed location is distinct from an open window; this fixed clock is before opening.
+        var openService =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                Instant.parse("2026-09-28T04:15:00Z"), ZoneId.of("Asia/Kolkata")),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        // 09:45 is still outside zone hours.
+        assertThat(openService.locationAvailability(location).availableNow()).isFalse();
+        var laterWindow =
+                service.configure(
+                        branch,
+                        zone.id(),
+                        new DeliveryCapacityService.WindowConfiguration(
+                                TODAY, LocalTime.of(11, 0), LocalTime.of(12, 0), 2, false));
+        var duringService =
+                new DeliveryCapacityService(
+                        flags,
+                        zones,
+                        jdbc,
+                        Clock.fixed(
+                                Instant.parse("2026-09-28T05:00:00Z"), ZoneId.of("Asia/Kolkata")),
+                        stock,
+                        boundaries,
+                        mock(PaymentRoutingService.class),
+                        new PhonePeProperties());
+        assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        var roadLookup = mock(ZoneLookupService.class);
+        ReflectionTestUtils.setField(duringService, "topology", roadLookup);
+        when(roadLookup.pilot(branch)).thenReturn(true);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "CLOSED"));
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=true WHERE id=?", zone.id());
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(
+                        new DeliveryCapacityService.LocationAvailability(
+                                true, false, false, "PAUSED"));
+        verifyNoInteractions(roadLookup);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
+        when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
+                .thenReturn(new ZoneLookupService.Result("UNVERIFIED_COVERAGE", List.of(), null));
+        assertThatThrownBy(() -> duringService.locationAvailability(location))
+                .hasMessageContaining("Could not verify delivery coverage");
+        ReflectionTestUtils.setField(duringService, "topology", null);
+        // A scheduled request can be checked before today's delivery hours open.
+        var scheduledLocation =
+                new DeliveryCapacityService.LocationRequest(
+                        branch, "226001", 26.85, 80.94, TODAY, LocalTime.of(11, 30));
+        assertThat(openService.locationAvailability(scheduledLocation).availableNow()).isTrue();
+        // Modern cart, menu preview and location admission must agree at 09:45, even
+        // when the branch is open and the 10:00 zone window still has stock and capacity.
+        flags.setDeliveryAddressBoundaries(true);
+        flags.setFuturisticStorefrontV2(true);
+        var currentCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Hazratganj", "226001", TODAY, items, 26.85, 80.94);
+        assertThat(openService.quote(currentCart).provisionalWindows()).isEmpty();
+        assertThat(openService.quote(currentCart).notice()).contains("currently closed");
+        assertThat(openService.menuPreview(currentCart, null).availableProductIds()).isEmpty();
+        var scheduledCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch,
+                        "Hazratganj",
+                        "226001",
+                        TODAY,
+                        items,
+                        26.85,
+                        80.94,
+                        LocalTime.of(11, 30));
+        assertThat(openService.quote(scheduledCart).provisionalWindows()).isNotEmpty();
+        assertThat(
+                        openService
+                                .menuPreview(scheduledCart, LocalTime.of(11, 30))
+                                .availableProductIds())
+                .containsExactly(product);
+        assertThat(duringService.quote(currentCart).provisionalWindows()).isNotEmpty();
+        flags.setDeliveryAddressBoundaries(false);
+        flags.setFuturisticStorefrontV2(false);
+        assertThat(
+                        openService
+                                .locationAvailability(
+                                        new DeliveryCapacityService.LocationRequest(
+                                                branch,
+                                                "226001",
+                                                26.85,
+                                                80.94,
+                                                TODAY,
+                                                LocalTime.of(12, 30)))
+                                .availableNow())
+                .isFalse();
+        var pausedZone =
+                zones.configure(
+                        branch,
+                        new DeliveryZoneService.Configuration(
+                                "Other area",
+                                "226001",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                true,
+                                List.of(product)));
+        when(boundaries.containsReviewed(pausedZone.id(), 26.85, 80.94)).thenReturn(true);
+        assertThat(duringService.locationAvailability(location).availableNow()).isTrue();
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(false, "No stock"),
+                                (start, end) -> false));
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        flags.setDeliveryAddressBoundaries(true);
+        flags.setFuturisticStorefrontV2(true);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null),
+                                (start, end) -> true,
+                                TODAY.atTime(11, 0),
+                                0,
+                                (from, until) -> List.of()));
+        assertThat(duringService.locationAvailability(location))
+                .isEqualTo(new DeliveryCapacityService.LocationAvailability(true, false));
+        flags.setDeliveryAddressBoundaries(false);
+        flags.setFuturisticStorefrontV2(false);
+        when(stock.forQuote(anyLong(), any(), anyList(), anyLong()))
+                .thenReturn(
+                        new DeliveryStockCheck.QuoteStock(
+                                new DeliveryStockCheck.Check(true, null), (start, end) -> true));
+        jdbc.update("DELETE FROM delivery_zones WHERE id=?", pausedZone.id());
+        jdbc.update("DELETE FROM delivery_capacity_windows WHERE id=?", laterWindow.id());
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+
         assertThat(service.menuPreview(quote, null).availableProductIds()).containsExactly(product);
         assertThat(service.menuPreview(quote, LocalTime.of(10, 30)).availableProductIds())
                 .containsExactly(product);

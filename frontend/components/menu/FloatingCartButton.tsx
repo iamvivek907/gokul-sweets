@@ -65,6 +65,7 @@ export default function FloatingCartButton() {
 
     return (
         <div
+            data-delivery={delivery || restoreDelivery || undefined}
             className="
                 gokul-floating-cart fixed
                 bottom-[calc(5.5rem+env(safe-area-inset-bottom))]

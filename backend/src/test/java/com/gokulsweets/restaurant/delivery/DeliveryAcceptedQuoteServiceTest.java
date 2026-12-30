@@ -84,11 +84,27 @@ class DeliveryAcceptedQuoteServiceTest {
                 .thenReturn(
                         new DeliveryOrderPreparationService.Prepared(
                                 null, price, window, legacy()));
-        String token = service.preview(draft).token();
+        var presented = service.preview(draft);
+        assertThat(presented.items()).hasSize(1);
+        assertThat(presented.items().getFirst().productId()).isEqualTo(42L);
+        assertThat(presented.items().getFirst().subtotal()).isEqualTo("100.00");
+        String token = presented.token();
         var accepted =
                 new DeliveryOrderCreationService.CreateRequest(
                         quote, 2L, "Customer", "9999999999", "12 Main Road", token);
         service.accept(accepted, price, legacy(), window);
+
+        var verified = service.preview(draft, true);
+        var verifiedRequest =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote, 2L, "Customer", "9999999999", "12 Main Road", verified.token());
+        service.accept(verifiedRequest, price, legacy(), window, null, true);
+        assertThatThrownBy(
+                        () -> service.accept(verifiedRequest, price, legacy(), window, null, false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("checkout sign-in changed");
+        assertThatThrownBy(() -> service.accept(accepted, price, legacy(), window, null, true))
+                .isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(
                         () ->
@@ -256,6 +272,41 @@ class DeliveryAcceptedQuoteServiceTest {
                 .isEqualTo(date.atTime(10, 55));
         assertThat(capped.preview(request).expiresAt())
                 .isEqualTo(date.atTime(10, 55).toInstant(ZoneOffset.UTC).toString());
+
+        // A hosted payment requires an initiation cutoff earlier than latest payment.
+        var cutoff = date.atTime(10, 52);
+        var prepared = preparation.prepare(quote, 2L);
+        when(preparation.prepare(quote, 2L))
+                .thenReturn(
+                        new DeliveryOrderPreparationService.Prepared(
+                                prepared.validated(),
+                                prepared.price(),
+                                prepared.window(),
+                                prepared.economics(),
+                                prepared.road(),
+                                cutoff));
+        var signed = capped.preview(request);
+        assertThat(signed.expiresAt()).isEqualTo(cutoff.toInstant(ZoneOffset.UTC).toString());
+        var afterCutoff =
+                new DeliveryAcceptedQuoteService(
+                        flags,
+                        preparation,
+                        Clock.fixed(cutoff.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+        ReflectionTestUtils.setField(
+                afterCutoff,
+                "signingKey",
+                "delivery-quote-test-signing-key-at-least-32-characters");
+        assertThatThrownBy(() -> afterCutoff.preview(request))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("expired");
+        var accepted =
+                new DeliveryOrderCreationService.CreateRequest(
+                        quote, 2L, "Customer", "9999999999", "12 Main Road", signed.token());
+        assertThatThrownBy(
+                        () ->
+                                afterCutoff.accept(
+                                        accepted, prepared.price(), legacy(), window, route))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     private static DeliveryEconomicsService.Assessment legacy() {

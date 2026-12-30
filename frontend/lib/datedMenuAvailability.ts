@@ -39,3 +39,10 @@ export function blockExpiredMenuService(
     });
     return changed ? result : categories;
 }
+
+/** Never advertise an expired service window; later delivery is checked for its selected date. */
+export function deliveryVisibleProductIds(ids: Set<number>, products: MenuProduct[], later: boolean, now: number): Set<number> {
+    if (later) return ids;
+    return new Set(products.filter(product => ids.has(product.id) && product.available
+        && now < (menuServiceDeadline(product) ?? Infinity)).map(product => product.id));
+}

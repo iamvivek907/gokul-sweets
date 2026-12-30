@@ -14,6 +14,15 @@ class StorefrontFeaturesControllerTest {
             Clock.fixed(Instant.parse("2026-09-25T18:31:00Z"), ZoneId.of("Asia/Kolkata"));
 
     @Test
+    void plannedDeliveryExposesItsIndependentFlag() {
+        var properties = new EnhancementProperties();
+        var controller = new StorefrontFeaturesController(properties, clock);
+        assertThat(controller.features().plannedDeliveryProduction()).isFalse();
+        properties.setPlannedDeliveryProduction(true);
+        assertThat(controller.features().plannedDeliveryProduction()).isTrue();
+    }
+
+    @Test
     void rewardsRequireTheirOwnSwitchIdentityAndAcceptedQuotes() {
         var properties = new EnhancementProperties();
         var controller = new StorefrontFeaturesController(properties, clock);

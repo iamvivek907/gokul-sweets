@@ -20,6 +20,7 @@ public class DeliveryCapacityController {
 
     private final DeliveryCapacityService capacity;
     private final StaffAuthorizationService authorization;
+    private final DeliveryOrderPreparationService preparation;
 
     @org.springframework.beans.factory.annotation.Autowired
     private RoadDeliveryRecommendation recommendation;
@@ -86,21 +87,25 @@ public class DeliveryCapacityController {
      * Handles {@code POST /api/storefront/delivery/quote} for delivery capacity.
      *
      * @param request the request supplied to this method
+     * @param includePrice whether to include advisory checkout economics
      * @return the {@code ResponseEntity<DeliveryCapacityService.Quote>} result
      */
     @PostMapping("/api/storefront/delivery/quote")
     public ResponseEntity<DeliveryCapacityService.Quote> quote(
-            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request) {
+            @Valid @RequestBody DeliveryCapacityService.QuoteRequest request,
+            @RequestParam(name = "includePrice", defaultValue = "false") boolean includePrice) {
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
-                        "quote(DeliveryCapacityService.QuoteRequest)");
+                        "quote(DeliveryCapacityService.QuoteRequest,boolean)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             if (!quotePermits.tryAcquire())
                 return ResponseEntity.status(429).header("Retry-After", "3").build();
             try {
-                return ResponseEntity.ok(capacity.quote(request));
+                var quote = capacity.quote(request);
+                return ResponseEntity.ok(
+                        includePrice ? preparation.withPriceEstimate(request, quote) : quote);
             } finally {
                 quotePermits.release();
             }
@@ -108,13 +113,42 @@ public class DeliveryCapacityController {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     DeliveryCapacityController.class,
-                    "quote(DeliveryCapacityService.QuoteRequest)");
+                    "quote(DeliveryCapacityService.QuoteRequest,boolean)");
         }
     }
 
     // Protect the public advisory endpoint from exhausting backend worker/DB capacity.
     private final java.util.concurrent.Semaphore menuPreviewPermits =
             new java.util.concurrent.Semaphore(2);
+
+    // Two independent location checks can proceed without consuming menu-preview permits.
+    private final java.util.concurrent.Semaphore locationCheckPermits =
+            new java.util.concurrent.Semaphore(2);
+
+    /** Checks a confirmed location before the customer browses or builds a cart. */
+    @PostMapping("/api/storefront/delivery/location-check")
+    public ResponseEntity<DeliveryCapacityService.LocationAvailability> locationCheck(
+            @Valid @RequestBody DeliveryCapacityService.LocationRequest request) {
+        long started =
+                MethodTiming.start(
+                        DeliveryCapacityController.class,
+                        "locationCheck(DeliveryCapacityService.LocationRequest)");
+        try {
+            if (!capacity.enabled()) return ResponseEntity.notFound().build();
+            if (!locationCheckPermits.tryAcquire())
+                return ResponseEntity.status(429).header("Retry-After", "2").build();
+            try {
+                return ResponseEntity.ok(capacity.locationAvailability(request));
+            } finally {
+                locationCheckPermits.release();
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryCapacityController.class,
+                    "locationCheck(DeliveryCapacityService.LocationRequest)");
+        }
+    }
 
     /** Checks minimum portions without holding inventory or rider capacity. */
     @PostMapping("/api/storefront/delivery/menu-preview")
@@ -125,17 +159,22 @@ public class DeliveryCapacityController {
                             required = false)
                     @org.springframework.format.annotation.DateTimeFormat(
                             iso = org.springframework.format.annotation.DateTimeFormat.ISO.TIME)
-                    java.time.LocalTime preferredArrival) {
+                    java.time.LocalTime preferredArrival,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false")
+                    boolean progressive) {
         long started =
                 MethodTiming.start(
                         DeliveryCapacityController.class,
-                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
+                        "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime,boolean)");
         try {
             if (!capacity.enabled()) return ResponseEntity.notFound().build();
             if (!menuPreviewPermits.tryAcquire())
                 return ResponseEntity.status(429).header("Retry-After", "5").build();
             try {
-                return ResponseEntity.ok(capacity.menuPreview(request, preferredArrival));
+                return ResponseEntity.ok(
+                        progressive
+                                ? capacity.menuPreview(request, preferredArrival, true)
+                                : capacity.menuPreview(request, preferredArrival));
             } finally {
                 menuPreviewPermits.release();
             }
@@ -143,7 +182,7 @@ public class DeliveryCapacityController {
             MethodTiming.finish(
                     started,
                     DeliveryCapacityController.class,
-                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime)");
+                    "menuPreview(DeliveryCapacityService.QuoteRequest,java.time.LocalTime,boolean)");
         }
     }
 

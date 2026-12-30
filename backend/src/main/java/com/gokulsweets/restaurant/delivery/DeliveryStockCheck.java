@@ -165,7 +165,7 @@ public class DeliveryStockCheck {
                 return new Check(false, "Daily stock verification is not enabled.");
             var snapshot = snapshot(date, validation.validatePickupCart(branchId, requested));
             if (!snapshot.daily().available() || startsAt == null) return snapshot.daily();
-            return snapshot.futurePlanMissing()
+            return !snapshot.futurePlanMissingIds().isEmpty()
                             || date.atTime(startsAt).isBefore(snapshot.earliest())
                     ? new Check(
                             false,
@@ -201,12 +201,13 @@ public class DeliveryStockCheck {
                         (start, end) -> false);
             var cart = validation.validatePickupCartWithWindows(branchId, requested);
             var snapshot = snapshot(date, cart.items());
-            if (snapshot.daily().available() && snapshot.futurePlanMissing())
+            if (snapshot.daily().available() && !snapshot.futurePlanMissingIds().isEmpty())
                 return new QuoteStock(
                         new Check(
                                 false,
                                 "Some items are not scheduled for future delivery yet. Choose"
-                                        + " today or review your cart."),
+                                        + " today or review your cart.",
+                                snapshot.futurePlanMissingIds()),
                         (start, end) -> false);
             var requestItems = List.copyOf(requested);
             var earliestArrival = snapshot.earliest().plusSeconds(Math.max(0, travelSeconds));
@@ -214,7 +215,7 @@ public class DeliveryStockCheck {
                     snapshot.daily(),
                     (start, end) ->
                             snapshot.daily().available()
-                                    && !snapshot.futurePlanMissing()
+                                    && snapshot.futurePlanMissingIds().isEmpty()
                                     && start != null
                                     && end != null
                                     && end.isAfter(start)
@@ -337,7 +338,7 @@ public class DeliveryStockCheck {
             LocalDateTime now = LocalDateTime.now(inventoryClock);
             LocalDate today = now.toLocalDate();
             LocalDateTime earliest = LocalDateTime.MIN;
-            boolean futurePlanMissing = false;
+            var futurePlanMissingIds = new java.util.ArrayList<Long>();
             long productionLeadSeconds = 0;
             var unavailableProducts = new java.util.ArrayList<Long>();
             for (var item : items) {
@@ -369,10 +370,10 @@ public class DeliveryStockCheck {
                     unavailableProducts.add(item.product().getId());
                     continue;
                 }
-                futurePlanMissing |=
-                        date.isAfter(today)
-                                && (policy.getControlMode() != InventoryControlMode.DAILY_PRODUCTION
-                                        || allocation.getExpectedReadyAt() == null);
+                if (date.isAfter(today)
+                        && (policy.getControlMode() != InventoryControlMode.DAILY_PRODUCTION
+                                || allocation.getExpectedReadyAt() == null))
+                    futurePlanMissingIds.add(item.product().getId());
                 productionLeadSeconds =
                         Math.max(productionLeadSeconds, policy.getProductionLeadMinutes() * 60L);
                 var readyAt = now.plusMinutes(policy.getProductionLeadMinutes());
@@ -382,17 +383,21 @@ public class DeliveryStockCheck {
                 if (readyAt.isAfter(earliest)) earliest = readyAt;
             }
             if (!unavailableProducts.isEmpty()) {
+                unavailableProducts.addAll(futurePlanMissingIds);
                 return new StockSnapshot(
                         new Check(
                                 false,
                                 "Some cart items do not have enough approved stock for this date.",
                                 List.copyOf(unavailableProducts)),
                         earliest,
-                        futurePlanMissing,
+                        List.copyOf(futurePlanMissingIds),
                         productionLeadSeconds);
             }
             return new StockSnapshot(
-                    new Check(true, null), earliest, futurePlanMissing, productionLeadSeconds);
+                    new Check(true, null),
+                    earliest,
+                    List.copyOf(futurePlanMissingIds),
+                    productionLeadSeconds);
         } finally {
             MethodTiming.finish(
                     started,
@@ -405,7 +410,7 @@ public class DeliveryStockCheck {
     private record StockSnapshot(
             Check daily,
             LocalDateTime earliest,
-            boolean futurePlanMissing,
+            List<Long> futurePlanMissingIds,
             long productionLeadSeconds) {}
 
     /** Immutable request-local stock decision and interval evaluator. */

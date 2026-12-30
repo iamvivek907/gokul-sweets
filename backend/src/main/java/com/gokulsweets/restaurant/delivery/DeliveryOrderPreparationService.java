@@ -12,8 +12,12 @@ import com.gokulsweets.restaurant.order.service.model.ValidatedOrderData;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
 import java.util.Objects;
 
 /** Internal, provisional price and eligibility check for a selected delivery window. */
@@ -32,6 +36,8 @@ public class DeliveryOrderPreparationService {
     private final OrderCalculationService calculation;
 
     private final DeliveryEconomicsService economics;
+
+    private final PlatformTransactionManager transactions;
 
     /**
      * Prepares delivery order preparation data and returns the {@code Prepared} result.
@@ -57,6 +63,63 @@ public class DeliveryOrderPreparationService {
                     __gokulMethodStartedNanos,
                     DeliveryOrderPreparationService.class,
                     "prepare(DeliveryCapacityService.QuoteRequest,long)");
+        }
+    }
+
+    /**
+     * Advisory public pricing: reuse the verified capacity quote; never reserve stock. Handle
+     * domain rejections only after the independent transaction has rolled back.
+     *
+     * @param request the requested cart and address
+     * @param quote the capacity quote
+     * @return the quote with the advisory pricing outcome
+     */
+    public DeliveryCapacityService.Quote withPriceEstimate(
+            DeliveryCapacityService.QuoteRequest request, DeliveryCapacityService.Quote quote) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryOrderPreparationService.class,
+                        "withPriceEstimate(DeliveryCapacityService.QuoteRequest,DeliveryCapacityService.Quote)");
+        try {
+            if (quote.provisionalWindows().isEmpty()) return quote;
+            var transaction = new TransactionTemplate(transactions);
+            transaction.setReadOnly(true);
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            try {
+                var prepared =
+                        Objects.requireNonNull(
+                                transaction.execute(
+                                        status ->
+                                                prepare(
+                                                        request,
+                                                        quote.provisionalWindows().getFirst().id(),
+                                                        quote)));
+                return quote.withPriceEstimate(
+                        new DeliveryCapacityService.PriceEstimate(
+                                prepared.price().subtotal(), prepared.economics().fee()),
+                        DeliveryCapacityService.PriceStatus.AVAILABLE);
+            } catch (MinimumOrderException unavailable) {
+                return quote.withPriceEstimate(
+                        null, DeliveryCapacityService.PriceStatus.MINIMUM_NOT_MET);
+            } catch (IllegalArgumentException unavailable) {
+                return quote.withPriceEstimate(
+                        null, DeliveryCapacityService.PriceStatus.CART_CHANGED);
+            } catch (IllegalStateException unavailable) {
+                return quote.withPriceEstimate(
+                        null, DeliveryCapacityService.PriceStatus.DELIVERY_UNAVAILABLE);
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryOrderPreparationService.class,
+                    "withPriceEstimate(DeliveryCapacityService.QuoteRequest,DeliveryCapacityService.Quote)");
+        }
+    }
+
+    /** A cart subtotal below the verified road-zone minimum. */
+    private static final class MinimumOrderException extends IllegalArgumentException {
+        private MinimumOrderException(String message) {
+            super(message);
         }
     }
 
@@ -113,7 +176,7 @@ public class DeliveryOrderPreparationService {
             var price = calculation.calculateDelivery(items, collectTax);
             var road = quote.road();
             if (road != null && price.subtotal().compareTo(road.minimum()) < 0)
-                throw new IllegalArgumentException(
+                throw new MinimumOrderException(
                         "This delivery area requires a cart subtotal of ₹" + road.minimum() + ".");
             var assessment =
                     road == null ? economics.assess(price) : economics.assess(price, road.fee());
@@ -123,7 +186,8 @@ public class DeliveryOrderPreparationService {
                     calculation.withPaymentFee(price, branch, assessment.fee(), collectTax),
                     selected,
                     assessment,
-                    road);
+                    road,
+                    quote.paymentDeadlines().get(windowId));
         } finally {
             MethodTiming.finish(
                     started,
@@ -145,7 +209,17 @@ public class DeliveryOrderPreparationService {
             OrderCalculationResult price,
             DeliveryCapacityService.Window window,
             DeliveryEconomicsService.Assessment economics,
-            ZoneLookupService.Offer road) {
+            ZoneLookupService.Offer road,
+            LocalDateTime paymentInitiationDeadline) {
+        public Prepared(
+                ValidatedOrderData validated,
+                OrderCalculationResult price,
+                DeliveryCapacityService.Window window,
+                DeliveryEconomicsService.Assessment economics,
+                ZoneLookupService.Offer road) {
+            this(validated, price, window, economics, road, null);
+        }
+
         public Prepared(
                 ValidatedOrderData validated,
                 OrderCalculationResult price,

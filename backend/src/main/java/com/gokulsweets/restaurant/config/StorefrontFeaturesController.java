@@ -97,6 +97,7 @@ public class StorefrontFeaturesController {
                     properties.isBilingualStorefront(),
                     properties.isAdminPreparationBoard(),
                     properties.getFutureOrderingDays(),
+                    properties.isPlannedDeliveryProduction(),
                     LocalDate.now(inventoryClock),
                     properties.isCustomerSupport() && properties.isCustomerOtpIdentity());
         } finally {
@@ -145,6 +146,7 @@ public class StorefrontFeaturesController {
      * @param bilingualStorefront the bilingual storefront
      * @param adminPreparationBoard the admin preparation board
      * @param futureOrderingDays the future ordering days
+     * @param plannedDeliveryProduction whether future delivery dates are enabled
      * @param today the today
      * @param customerSupport whether verified customer cases are available
      */
@@ -186,6 +188,7 @@ public class StorefrontFeaturesController {
             boolean bilingualStorefront,
             boolean adminPreparationBoard,
             int futureOrderingDays,
+            boolean plannedDeliveryProduction,
             LocalDate today,
             boolean customerSupport) {}
 }

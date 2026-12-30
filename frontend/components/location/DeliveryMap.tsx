@@ -2,7 +2,7 @@
 
 import {useEffect, useRef, useState} from "react";
 import type {FeatureCollection} from "geojson";
-import type {LayerGroup, Map as LeafletMap} from "leaflet";
+import type {LayerGroup, Map as LeafletMap, TileEvent, TileErrorEvent} from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 export type DeliveryPoint = {latitude: number; longitude: number};
@@ -10,7 +10,7 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick}: {
+export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
@@ -19,40 +19,81 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     readOnly?: boolean;
     onMovePoint?: (index: number, point: DeliveryPoint) => void;
     onPick: (point: DeliveryPoint) => void;
+    onVerificationChange?: (visiblePin: DeliveryPoint | null) => void;
 }) {
     const element = useRef<HTMLDivElement>(null);
     const picker = useRef(onPick);
     const startingCenter = useRef(center);
+    const [initializationAttempt, setInitializationAttempt] = useState(0);
     const [map, setMap] = useState<{map: LeafletMap; overlay: LayerGroup; leaflet: typeof import("leaflet")}>();
     const [unavailable, setUnavailable] = useState(false);
     const [canPick, setCanPick] = useState(false);
+    const [imageryReady, setImageryReady] = useState(false);
+    const pickReady = useRef(false);
+    const retryTiles = useRef<(() => void) | null>(null);
+    const verify = useRef(onVerificationChange);
+    const visiblePoint = useRef<DeliveryPoint | undefined>(points[0]);
+    const refreshVerification = useRef<(() => void) | null>(null);
+    const pointLatitude = points[0]?.latitude, pointLongitude = points[0]?.longitude;
     useEffect(() => {picker.current = onPick;}, [onPick]);
+    useEffect(() => {verify.current = onVerificationChange;}, [onVerificationChange]);
+    useEffect(() => {
+        visiblePoint.current = pointLatitude == null || pointLongitude == null
+            ? undefined : {latitude:pointLatitude,longitude:pointLongitude};
+        refreshVerification.current?.();
+    }, [pointLatitude,pointLongitude]);
 
     useEffect(() => {
         let stopped = false;
         let current: LeafletMap | undefined;
-        let imagery = false;
         void import("leaflet").then(leaflet => {
             if (stopped || !element.current) return;
             const start = startingCenter.current ?? INDIA;
-            current = leaflet.map(element.current, {scrollWheelZoom: false})
+            const instance = current = leaflet.map(element.current, {scrollWheelZoom: false})
                 .setView([start.latitude, start.longitude], startingCenter.current ? 14 : 5);
-            const updateCanPick = () => setCanPick(imagery && (current?.getZoom() ?? 0) >= 14);
-            current.on("zoomend", updateCanPick);
-            leaflet.tileLayer(tiles, {
+            const states = new Map<string, "loading" | "loaded" | "failed">();
+            const key = (coords: {x: number; y: number; z: number}) => coords.z + ":" + coords.x + ":" + coords.y;
+            const updateCanPick = () => {
+                if (stopped) return;
+                const zoom = instance.getZoom();
+                const bounds = instance.getPixelBounds();
+                let ready = Number.isInteger(zoom), failed = false;
+                for (let y = Math.floor(bounds.min!.y / 256); y < Math.ceil(bounds.max!.y / 256); y++) {
+                    for (let x = Math.floor(bounds.min!.x / 256); x < Math.ceil(bounds.max!.x / 256); x++) {
+                        const status = states.get(key({x, y, z: zoom}));
+                        if (status !== "loaded") ready = false;
+                        if (status === "failed") failed = true;
+                    }
+                }
+                pickReady.current = ready && zoom >= 14;
+                setCanPick(pickReady.current); setImageryReady(ready); setUnavailable(failed);
+                const point = visiblePoint.current;
+                verify.current?.(pickReady.current && point
+                    && instance.getBounds().contains([point.latitude,point.longitude]) ? point : null);
+            };
+            refreshVerification.current = updateCanPick;
+            const layer = leaflet.tileLayer(tiles, {
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-            }).on("tileerror", () => {setUnavailable(true);})
-                .on("tileload", () => {imagery = true; setUnavailable(false); updateCanPick();}).addTo(current);
-            current.on("click", event => {
-                if (readOnly || !imagery || (current?.getZoom() ?? 0) < 14) return;
-                const point = current?.wrapLatLng(event.latlng);
-                if (point) picker.current({latitude: point.lat, longitude: point.lng});
+            });
+            layer.on("tileloadstart", (event: TileEvent) => {states.set(key(event.coords), "loading"); updateCanPick();})
+                .on("tileload", (event: TileEvent) => {states.set(key(event.coords), "loaded"); updateCanPick();})
+                .on("tileerror", (event: TileErrorEvent) => {states.set(key(event.coords), "failed"); updateCanPick();})
+                .on("tileunload", (event: TileEvent) => {states.delete(key(event.coords)); updateCanPick();})
+                .on("load", updateCanPick).addTo(instance);
+            retryTiles.current = () => {states.clear(); updateCanPick(); layer.redraw();};
+            instance.on("move zoomend resize", updateCanPick);
+            instance.on("click", event => {
+                updateCanPick();
+                if (readOnly || !pickReady.current) return;
+                const point = instance.wrapLatLng(event.latlng);
+                picker.current({latitude: point.lat, longitude: point.lng});
             });
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
-        }).catch(() => {if (!stopped) setUnavailable(true);});
-        return () => {stopped = true; current?.remove();};
-    }, [readOnly]);
+        }).catch(() => {if (!stopped) {stopped=true; pickReady.current=false; retryTiles.current=null; refreshVerification.current=null; current?.remove(); current=undefined; setMap(undefined); setCanPick(false); setImageryReady(false); setUnavailable(true);verify.current?.(null);}});
+        return () => {stopped = true; pickReady.current = false; retryTiles.current = null;
+            refreshVerification.current = null; verify.current?.(null); current?.remove();};
+    }, [readOnly, initializationAttempt]);
 
     const centreLatitude = center?.latitude;
     const centreLongitude = center?.longitude;
@@ -127,10 +168,13 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     return <div className="my-3 space-y-2">
         <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
             aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
-        {!readOnly && !unavailable && !canPick && <p>Zoom in to select a street or building.</p>}
-        {unavailable && <p role="status">Map imagery is unavailable. Try again or use your location when available.</p>}
+        {!readOnly && !unavailable && !imageryReady && <p role="status">Loading street map…</p>}
+        {!readOnly && !unavailable && imageryReady && !canPick && <p>Zoom in to select a street or building.</p>}
+        {unavailable && <><p role="status">Map imagery is unavailable. Try again or use your location when available.</p>
+            <button type="button" className="min-h-11 rounded-lg border bg-white px-4 font-semibold" onClick={() => {if (map) retryTiles.current?.(); else {setUnavailable(false);setInitializationAttempt(value=>value+1);}}}>Retry map</button></>}
         {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
             onClick={() => {
+                if (!pickReady.current) return;
                 const point = map?.map.wrapLatLng(map.map.getCenter());
                 if (point) onPick({latitude: point.lat, longitude: point.lng});
             }}>{boundary ? "Add point at map centre" : "Use map centre"}</button>}

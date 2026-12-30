@@ -128,6 +128,70 @@ class MenuPreviewReadsTest {
     }
 
     @Test
+    void lateFollowersShareFreshGenerationEvenAfterOldOwnerCompletes() throws Exception {
+        var service = mock(MenuPreviewQuery.class);
+        var firstEntered = new CountDownLatch(1);
+        var firstRelease = new CountDownLatch(1);
+        var secondEntered = new CountDownLatch(1);
+        var secondRelease = new CountDownLatch(1);
+        var ticks = new AtomicLong();
+        var first = new CartAvailabilityService.Availability("PICKUP", date, date, List.of());
+        var second =
+                new CartAvailabilityService.Availability(
+                        "PICKUP", date, date.plusDays(1), List.of());
+        var third =
+                new CartAvailabilityService.Availability(
+                        "PICKUP", date, date.plusDays(2), List.of());
+        when(service.check(1L, date, items))
+                .thenAnswer(
+                        call -> {
+                            firstEntered.countDown();
+                            assertThat(firstRelease.await(5, TimeUnit.SECONDS)).isTrue();
+                            return first;
+                        })
+                .thenAnswer(
+                        call -> {
+                            secondEntered.countDown();
+                            assertThat(secondRelease.await(5, TimeUnit.SECONDS)).isTrue();
+                            return second;
+                        })
+                .thenReturn(third);
+        var reads = new MenuPreviewReads(service, clock, ticks::get);
+        var firstOwner = CompletableFuture.supplyAsync(() -> reads.check(1L, date, items));
+        var firstFollowerResult = new AtomicReference<CartAvailabilityService.Availability>();
+        var secondFollowerResult = new AtomicReference<CartAvailabilityService.Availability>();
+        var firstFollower = new Thread(() -> firstFollowerResult.set(reads.check(1L, date, items)));
+        var secondFollower =
+                new Thread(() -> secondFollowerResult.set(reads.check(1L, date, items)));
+        try {
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            ticks.set(TimeUnit.MILLISECONDS.toNanos(AppConstant.MENU_PREVIEW_JOIN_MILLIS + 1));
+            var secondOwner = CompletableFuture.supplyAsync(() -> reads.check(1L, date, items));
+            assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            firstFollower.start();
+            awaitWaiting(firstFollower);
+            firstRelease.countDown();
+            assertThat(firstOwner.get(5, TimeUnit.SECONDS)).isSameAs(first);
+            secondFollower.start();
+            awaitWaiting(secondFollower);
+            verify(service, times(2)).check(1L, date, items);
+            secondRelease.countDown();
+            assertThat(secondOwner.get(5, TimeUnit.SECONDS)).isSameAs(second);
+        } finally {
+            firstRelease.countDown();
+            secondRelease.countDown();
+            firstFollower.join(5000);
+            secondFollower.join(5000);
+        }
+        assertThat(firstFollower.isAlive()).isFalse();
+        assertThat(secondFollower.isAlive()).isFalse();
+        assertThat(firstFollowerResult.get()).isSameAs(second);
+        assertThat(secondFollowerResult.get()).isSameAs(second);
+        assertThat(reads.check(1L, date, items)).isSameAs(third);
+        verify(service, times(3)).check(1L, date, items);
+    }
+
+    @Test
     void crossingAClockBoundaryReadsAgainEvenWhileTheEarlierReadIsPending() throws Exception {
         var service = mock(MenuPreviewQuery.class);
         var entered = new CountDownLatch(1);

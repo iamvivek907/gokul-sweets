@@ -67,11 +67,12 @@ public class MenuPreviewReads {
             long started, CompletableFuture<CartAvailabilityService.Availability> result) {}
 
     /**
-     * Reads a one-date advisory preview, joining an identical read only during its first 250 ms.
-     * Different requests run independently and saturation falls back to a fresh read. The registry
-     * lock never covers database work or waiting. A new request after completion always reads
-     * again. Followers wait interruptibly for at most the owner's remaining five-second budget;
-     * timeout or interruption does not cancel the owner or publish a stock result.
+     * Reads a one-date advisory preview, joining an identical read only during its first 250 ms. An
+     * older pending read is replaced by a fresh generation that late callers can share. Different
+     * requests run independently and saturation falls back to a fresh read. The registry lock never
+     * covers database work or waiting. A new request after completion always reads again. Followers
+     * wait interruptibly for at most the owner's remaining five-second budget; timeout or
+     * interruption does not cancel the owner or publish a stock result.
      *
      * @param branchId selected branch
      * @param date selected pickup date
@@ -113,13 +114,17 @@ public class MenuPreviewReads {
             boolean owner = false;
             synchronized (pending) {
                 read = pending.get(key);
-                if (read != null
-                        && ticker.getAsLong() - read.started()
-                                > TimeUnit.MILLISECONDS.toNanos(
-                                        AppConstant.MENU_PREVIEW_JOIN_MILLIS)) {
-                    read = null;
-                } else if (read == null && pending.size() < AppConstant.MENU_PREVIEW_MAX_PENDING) {
-                    read = new Pending(ticker.getAsLong(), new CompletableFuture<>());
+                long now = ticker.getAsLong();
+                boolean expired =
+                        read != null
+                                && now - read.started()
+                                        > TimeUnit.MILLISECONDS.toNanos(
+                                                AppConstant.MENU_PREVIEW_JOIN_MILLIS);
+                if (expired
+                        || (read == null
+                                && pending.size() < AppConstant.MENU_PREVIEW_MAX_PENDING)) {
+                    // Replace only the registry entry; existing followers retain their own future.
+                    read = new Pending(now, new CompletableFuture<>());
                     pending.put(key, read);
                     owner = true;
                 }

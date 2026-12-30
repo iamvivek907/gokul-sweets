@@ -15,7 +15,7 @@ try{for(const [width,mode] of [[320,'offer'],[390,'offer'],[640,'offer'],[390,'n
  const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS','Access-Control-Allow-Headers':'content-type,idempotency-key'};
  await context.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname;let json=[];
   if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
-  if(path==='/api/storefront/features')json={futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,simplifiedCheckout:true,acceptedCheckoutQuote:true,pickupAddOns:true,smartAvailability:true,reviews:true,today,futureOrderingDays:30};
+  if(path==='/api/storefront/features')json={futuristicStorefrontV2:true,checkoutExperienceV2:true,contextualStorefrontV2:true,simplifiedCheckout:true,acceptedCheckoutQuote:true,pickupAddOns:true,...(mode==='empty'?{deliveryLocalityCheck:true,deliveryAddressBoundaries:true,deliveryCheckout:true}:{}),smartAvailability:true,reviews:true,today,futureOrderingDays:30};
   else if(path==='/api/branches')json=[branch];else if(path==='/api/branches/1')json=branch;
   else if(path==='/api/menu')json=[{id:1,name:'Meals',products}];else if(path==='/api/menu/offers')json=[{rebateId:3,code:'PUBLIC20',name:'Public menu offer',description:'A standard pickup promotion',rebateType:'FIXED_AMOUNT',rebateValue:20,minimumOrderAmount:200,maximumDiscountAmount:null,tiers:[]}];else if(path==='/api/menu/portion-groups')json={groups:[]};
   else if(path==='/api/reviews/product-summaries')json=[{productId:2,averageRating:4.8,ratingCount:12}];
@@ -31,7 +31,17 @@ try{for(const [width,mode] of [[320,'offer'],[390,'offer'],[640,'offer'],[390,'n
  });
  await context.addInitScript(({branch,slot,date,product})=>{localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));localStorage.setItem('gokul-selected-pickup-slot',JSON.stringify({date,slot,pickupType:'NORMAL'}));localStorage.setItem('gokul-cart',JSON.stringify({branchId:1,items:[{product,quantity:1}]}));},{branch,slot,date,product:products[0]});
  if(mode==='empty')await context.addInitScript(()=>localStorage.setItem('gokul-cart',JSON.stringify({branchId:1,items:[]})));
- await page.goto(`${base}/menu`);await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});if(mode==='empty'){await page.locator('#menu-offers-open').getByText('₹20.00 off',{exact:true}).waitFor();await page.locator('#menu-offers-open').click();await page.getByRole('dialog',{name:'Offers & savings',exact:true}).getByText('Public menu offer',{exact:true}).waitFor();assert.equal(await page.locator('.gokul-floating-cart').count(),0);assert.equal(checkoutReads,0);await context.close();console.log('Public offers visible before adding items');continue;}await page.locator('#menu-offers-open').getByText(mode==='none'?/off/:/₹10.*off/).waitFor();
+ await page.goto(`${base}/menu`);await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});if(mode==='empty'){await page.locator('#menu-offers-open').getByText('₹20.00 off',{exact:true}).waitFor();await page.locator('#menu-offers-open').click();await page.getByRole('dialog',{name:'Offers & savings',exact:true}).getByText('Public menu offer',{exact:true}).waitFor();assert.equal(await page.locator('.gokul-floating-cart').count(),0);assert.equal(checkoutReads,0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>sessionStorage.setItem('gokul-delivery-mode','delivery'));
+  await page.reload();
+  await page.locator('.storefront-fulfilment[data-delivery="true"]').waitFor();
+  await page.locator('.gokul-menu-tools').waitFor();
+  assert.equal(await page.locator('#menu-offers-open').count(),0,'pickup-only offers hidden on contextual mobile delivery menu');
+  await page.getByRole('region',{name:'Ordering method'}).getByRole('button',{name:'Pickup',exact:true}).click();
+  await page.locator('#menu-offers-open').getByText('₹20.00 off',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+  await context.close();console.log('Public offers visible for pickup only');continue;}await page.locator('#menu-offers-open').getByText(mode==='none'?/off/:/₹10.*off/).waitFor();
  assert.equal(await page.getByRole('navigation',{name:'Branch pages'}).isVisible(),false);assert.equal(await page.getByRole('button',{name:'View customer favourites',exact:true}).count(),0);
  const firstProduct=page.locator('.gokul-menu-product-card').first();await firstProduct.waitFor();
  assert.ok((await firstProduct.boundingBox()).y<750,'first catalogue product appears in the opening viewport');assert.ok((await firstProduct.boundingBox()).y>(await page.locator('.gokul-menu-tools').boundingBox()).y);

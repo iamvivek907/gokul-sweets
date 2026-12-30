@@ -96,7 +96,9 @@ public class DeliveryOrderCreationService {
             if (!flags.deliveryCheckoutReady())
                 throw new IllegalStateException("Delivery order creation is disabled.");
             validate(request);
-            ownership.requireCheckoutIdentity(request.customerPhone(), identityToken);
+            boolean verified =
+                    ownership.requireDeliveryCheckoutIdentity(
+                            request.customerPhone(), identityToken);
             if (request.reservationReleaseKey() != null) lockAttempt(idempotencyKey);
             long attemptDeadline =
                     request.reservationReleaseKey() == null
@@ -140,17 +142,13 @@ public class DeliveryOrderCreationService {
                                     request.windowId(),
                                     capacity.reservationQuote(request.quote(), road))
                             : preparation.prepare(request.quote(), request.windowId());
-            if (prepared.road() == null) {
-                acceptedQuotes.accept(
-                        request, prepared.price(), prepared.economics(), prepared.window());
-            } else {
-                acceptedQuotes.accept(
-                        request,
-                        prepared.price(),
-                        prepared.economics(),
-                        prepared.window(),
-                        prepared.road());
-            }
+            acceptedQuotes.accept(
+                    request,
+                    prepared.price(),
+                    prepared.economics(),
+                    prepared.window(),
+                    prepared.road(),
+                    verified);
             String holdKey = "delivery-" + digest(idempotencyKey);
             // Preserve the selected promise, including time for preparation and the routed ride.
             // The checkout deadline also fits within the rider hold's 15-minute lifetime.
@@ -254,7 +252,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         e.fee(),
                         e.contribution());
             }
-            ownership.bindNewOrder(saved.getId(), request.customerPhone(), identityToken);
+            ownership.bindNewDeliveryOrder(
+                    saved.getId(), request.customerPhone(), identityToken, verified);
             loyalty.reserve(saved, null);
             inventory.synchronizePendingDeliveryOrder(saved, prepared.validated());
             idempotency.linkOrder(idempotencyKey, saved);

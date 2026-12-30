@@ -47,12 +47,15 @@ async function loadWidget(): Promise<Msg91Window> {
     return widgetLoad;
 }
 
-export default function CustomerIdentityPanel({mode = "profile", onSessionChange, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+    compactVerified?: boolean;
     verificationRef?: Ref<PhoneVerificationAction>;
     onVerificationBusyChange?: (busy: boolean) => void;
     sessionRevision?: number;
     mode?: "profile" | "checkout" | "occasion" | "mobileCheckout";
     onSessionChange?: (session: CustomerSession) => void;
+    /** Optional explicit verification handoff; the caller must publish identity invalidation. */
+    onVerified?: (session: CustomerSession) => void;
     onGuestCheckoutChange?: (allowed: boolean) => void;
 }) {
     const translate = useTranslation();
@@ -147,13 +150,25 @@ export default function CustomerIdentityPanel({mode = "profile", onSessionChange
             setError("Verification took too long. Close the verification window and try again. Your cart is saved.");
         },120000);
         const signal=AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)]);
+        const waitForForeground = () => new Promise<void>(resolve => {
+            if (document.visibilityState === "visible" || attempt.signal.aborted) {resolve();return;}
+            function finishWaiting() {
+                document.removeEventListener("visibilitychange", onVisibility);
+                attempt.signal.removeEventListener("abort", finishWaiting);
+                resolve();
+            }
+            function onVisibility() {if (document.visibilityState === "visible") finishWaiting();}
+            document.addEventListener("visibilitychange", onVisibility);
+            attempt.signal.addEventListener("abort", finishWaiting, {once:true});
+        });
+        onVerificationBusyChange?.(true);
         setBusy(true);
         setError(null);
         try {
             // A previous exchange may have completed after a lost response. Reuse that session.
             const recovered=await apiClient<CustomerSession>("/api/customer/identity/me",{credentials:"include",signal});
             if(!current())return;
-            if(recovered.authenticated&&recovered.phone){setSession(recovered);setNameDraft(recovered.name??"");onSessionChange?.(recovered);notifyCustomerIdentityChanged();finish();return;}
+            if(recovered.authenticated&&recovered.phone){await waitForForeground();if(!current())return;setSession(recovered);setNameDraft(recovered.name??"");if(onVerified)onVerified(recovered);else {onSessionChange?.(recovered);notifyCustomerIdentityChanged();}finish();return;}
             await apiClient<void>("/api/customer/identity/start", {
                 method: "POST", credentials: "include",signal
             });
@@ -175,16 +190,19 @@ export default function CustomerIdentityPanel({mode = "profile", onSessionChange
                             await apiClient<CustomerSession>("/api/customer/identity/exchange", {
                                 method: "POST", credentials: "include", signal:AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)]), body: JSON.stringify({accessToken})
                             });
+                            await waitForForeground();
+                            if (!current()) return;
                             const signedIn = await apiClient<CustomerSession>(
                                 "/api/customer/identity/me", {credentials: "include",signal:AbortSignal.any([attempt.signal,AbortSignal.timeout(15000)])});
                             if (!signedIn.authenticated || !signedIn.phone) {
                                 throw new Error("Customer session was not established");
                             }
+                            await waitForForeground();
                             if (current()) {
                                 setSession(signedIn);
-                                onSessionChange?.(signedIn);
                                 setNameDraft(signedIn.name ?? "");
-                                notifyCustomerIdentityChanged();
+                                if (onVerified) onVerified(signedIn);
+                                else {onSessionChange?.(signedIn);notifyCustomerIdentityChanged();}
                             }
                         } catch (failure) {
                             if (current()) setError(failure instanceof ApiError && failure.status === 429
@@ -262,6 +280,8 @@ export default function CustomerIdentityPanel({mode = "profile", onSessionChange
         {!session.authenticated && <p role="status"><T text={busy ? "Verifying your phone…" : "Use the button below to verify your phone and continue."}/></p>}
         {error && <p role="alert">{translate(error)}{branchHelp}</p>}
     </section>;
+
+    if (mode === "checkout" && compactVerified && session.authenticated) return <Link href="/profile" className="inline-flex min-h-11 items-center text-sm font-semibold text-[#7a1625] underline"><T text="Account" /></Link>;
 
     if (mode === "checkout") return <>
         {session.authenticated ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f4faf4] p-4" aria-label="Verified pickup contact">

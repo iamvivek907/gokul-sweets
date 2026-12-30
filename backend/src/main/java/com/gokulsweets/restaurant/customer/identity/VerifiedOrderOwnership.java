@@ -48,6 +48,44 @@ public class VerifiedOrderOwnership {
         }
     }
 
+    /** A live signed-in delivery customer must not silently become an unrelated guest order. */
+    public boolean requireDeliveryCheckoutIdentity(String checkoutPhone, String token) {
+        long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class,
+                        "requireDeliveryCheckoutIdentity(String,String)");
+        try {
+            if (!settings.getProperty("gokul.checkout.guest-enabled", Boolean.class, true)) {
+                requireVerifiedIdentity(checkoutPhone, token);
+                return true;
+            }
+            // Expired/missing sessions remain legitimate guests; live sessions must match.
+            if (!canBind(checkoutPhone, token)) return false;
+            String environment =
+                    settings.getProperty("gokul.environment-isolation.environment", "");
+            var phones =
+                    jdbc.queryForList(
+                            """
+SELECT v.verified_phone FROM verified_customer_sessions s
+JOIN verified_customer_subjects v ON v.environment=s.environment AND v.id=s.verified_subject_id
+WHERE s.environment=? AND s.token_digest=? AND s.revoked_at IS NULL AND s.expires_at>?
+FOR SHARE OF s,v
+""",
+                            String.class,
+                            environment,
+                            VerifiedCustomerSessionStore.digest(token),
+                            Timestamp.from(Instant.now()));
+            if (phones.isEmpty()) return false;
+            if (!phones.getFirst().equals("+91" + checkoutPhone)) throw signInRequired();
+            return true;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    VerifiedOrderOwnership.class,
+                    "requireDeliveryCheckoutIdentity(String,String)");
+        }
+    }
+
     /**
      * Customer-specific draft offers always require a real verified session.
      *
@@ -263,12 +301,46 @@ WHERE own.order_id=? AND own.environment=? AND s.token_digest=?
      * @param token the token
      */
     public void bindNewOrder(Long orderId, String checkoutPhone, String token) {
-        final long __gokulMethodStartedNanos =
+        long started =
                 MethodTiming.start(
                         VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String)");
         try {
+            bindNewOrder(orderId, checkoutPhone, token, false);
+        } finally {
+            MethodTiming.finish(
+                    started, VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String)");
+        }
+    }
+
+    /** Require the live identity checked at delivery creation to remain bound at commit. */
+    public void bindNewDeliveryOrder(
+            Long orderId, String checkoutPhone, String token, boolean verified) {
+        long started =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class,
+                        "bindNewDeliveryOrder(Long,String,String,boolean)");
+        try {
+            bindNewOrder(orderId, checkoutPhone, token, verified);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    VerifiedOrderOwnership.class,
+                    "bindNewDeliveryOrder(Long,String,String,boolean)");
+        }
+    }
+
+    /** Bind a matching live subject; require a successful write when verification is mandatory. */
+    private void bindNewOrder(
+            Long orderId, String checkoutPhone, String token, boolean requireBinding) {
+        final long __gokulMethodStartedNanos =
+                MethodTiming.start(
+                        VerifiedOrderOwnership.class, "bindNewOrder(Long,String,String,boolean)");
+        try {
             requireCheckoutIdentity(checkoutPhone, token);
-            if (!canBind(checkoutPhone, token)) return;
+            if (!canBind(checkoutPhone, token)) {
+                if (requireBinding) throw signInRequired();
+                return;
+            }
             String environment =
                     settings.getProperty("gokul.environment-isolation.environment", "");
             // Lock the session and current subject until the enclosing order transaction commits.
@@ -297,14 +369,14 @@ WHERE own.order_id=? AND own.environment=? AND s.token_digest=?
                             orderId,
                             environment,
                             Timestamp.from(Instant.now()));
-            if (bound != 1
-                    && !settings.getProperty("gokul.checkout.guest-enabled", Boolean.class, true))
-                throw signInRequired();
+            boolean guestEnabled =
+                    settings.getProperty("gokul.checkout.guest-enabled", Boolean.class, true);
+            if (bound != 1 && (requireBinding || !guestEnabled)) throw signInRequired();
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos,
                     VerifiedOrderOwnership.class,
-                    "bindNewOrder(Long,String,String)");
+                    "bindNewOrder(Long,String,String,boolean)");
         }
     }
 

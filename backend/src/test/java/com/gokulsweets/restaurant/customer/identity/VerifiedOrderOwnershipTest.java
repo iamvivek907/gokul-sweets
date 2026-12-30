@@ -130,6 +130,44 @@ class VerifiedOrderOwnershipTest {
     }
 
     @Test
+    void deliveryGuestModeRejectsMismatchedLiveIdentityButAllowsAnonymousCheckout() {
+        settings.setProperty("gokul.checkout.guest-enabled", "true");
+        features.setCustomerOtpIdentity(true);
+        String token = "a".repeat(64);
+        assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", null)).isFalse();
+        verifyNoInteractions(jdbc);
+        when(jdbc.queryForList(anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
+                .thenReturn(java.util.List.of("+919876543210"));
+        assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", token)).isTrue();
+        assertThatThrownBy(() -> ownership.requireDeliveryCheckoutIdentity("9123456789", token))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        when(jdbc.queryForList(anyString(), eq(String.class), eq("DEV"), any(byte[].class), any()))
+                .thenReturn(java.util.List.of());
+        assertThat(ownership.requireDeliveryCheckoutIdentity("9876543210", token)).isFalse();
+    }
+
+    @Test
+    void verifiedDeliveryCannotSilentlyLoseItsAccountBinding() {
+        settings.setProperty("gokul.checkout.guest-enabled", "true");
+        features.setCustomerOtpIdentity(true);
+        String token = "a".repeat(64);
+        assertThatThrownBy(() -> ownership.bindNewDeliveryOrder(3L, "9876543210", token, true))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        when(jdbc.update(
+                        anyString(),
+                        eq("DEV"),
+                        any(byte[].class),
+                        any(),
+                        eq("+919876543210"),
+                        eq(3L),
+                        eq("DEV"),
+                        any()))
+                .thenReturn(1);
+        ownership.bindNewDeliveryOrder(3L, "9876543210", token, true);
+        ownership.bindNewDeliveryOrder(4L, "9876543210", null, false);
+    }
+
+    @Test
     void guestOffIdempotentReplayRequiresTheCurrentOrdersOwner() {
         settings.setProperty("gokul.checkout.guest-enabled", "false");
         assertThatThrownBy(() -> ownership.requireCheckoutReplay(3L, "a".repeat(64)))
