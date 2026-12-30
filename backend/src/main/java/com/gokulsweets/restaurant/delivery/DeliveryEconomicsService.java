@@ -166,10 +166,18 @@ public class DeliveryEconomicsService {
 
     /** Checks the cart-independent part of strict pricing using checkout's rounding rule. */
     public boolean strictTierFeeCompatible(BigDecimal roadFee) {
-        return "READY".equals(configurationStatus())
-                && roadFee != null
-                && roadFee.signum() >= 0
-                && money(feeFloor.max(roadFee)).compareTo(feeCap) <= 0;
+        long started =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal)");
+        try {
+            return "READY".equals(configurationStatus())
+                    && roadFee != null
+                    && roadFee.signum() >= 0
+                    && money(feeFloor.max(roadFee)).compareTo(feeCap) <= 0;
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal)");
+        }
     }
 
     /**
