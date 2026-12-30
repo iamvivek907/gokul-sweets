@@ -115,7 +115,7 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  const cancel=id=>timers.delete(id);
  const window={setTimeout:(fn,delay)=>schedule(fn,delay),clearTimeout:cancel,
   setInterval:(fn,delay)=>schedule(fn,delay,true),clearInterval:cancel,addEventListener(){},removeEventListener(){}};
- class ApiError extends Error {constructor(status,retryAfterMs){super('temporarily unavailable');this.status=status;this.retryAfterMs=retryAfterMs;}}
+ class ApiError extends Error {constructor(status,retryAfterMs,code){super('temporarily unavailable');this.status=status;this.retryAfterMs=retryAfterMs;this.code=code;}}
  const retryBox={exports:{},AbortController,AbortSignal,DOMException,Date:class extends Date{static now(){return now;}},
   setTimeout:window.setTimeout,clearTimeout:window.clearTimeout,require:()=>({ApiError})};
  vm.runInNewContext(ts.transpileModule(fs.readFileSync('services/deliveryAvailabilityRead.ts','utf8'),{
@@ -229,5 +229,28 @@ test('four slow delivery preview batches finish despite the periodic refresh, th
  assert.equal(reads.length,beforeRateLimit+2);
  reads.at(-1).resolve({availableProductIds:[]});await flush();
  assert.equal(view.complete,true);
+ // The whole-cart quote used by the menu's Add control also recovers transport
+ // failures, but an intervening cart/address/branch change cancels its retry.
+ const requested=[{productId:1,quantity:2,weightGrams:null}];
+ let current=true;
+ const beforeCartQuote=reads.length;
+ const cartQuote=view.verifyCart(requested,new AbortController().signal,()=>current);
+ await flush();
+ assert.equal(reads.length,beforeCartQuote+1);
+ reads.at(-1).reject(new ApiError(0,null,'CONNECTION_FAILED'));await flush();
+ await advance(91950);assert.equal(reads.length,beforeCartQuote+1);
+ await advance(91951);assert.equal(reads.length,beforeCartQuote+2);
+ assert.equal(reads.at(-1).items[0].quantity,2);
+ reads.at(-1).resolve({provisionalWindows:[{id:5,serviceDate:'2099-12-28',startsAt:'18:00',endsAt:'19:00'}]});
+ assert.equal(await cartQuote,true);
+ const beforeStaleQuote=reads.length;
+ const staleQuote=view.verifyCart(requested,new AbortController().signal,()=>current);
+ const rejected=assert.rejects(staleQuote,{name:'AbortError'});
+ await flush();
+ reads.at(-1).reject(new ApiError(503,1000));await flush();
+ current=false;
+ await advance(92951);
+ await rejected;
+ assert.equal(reads.length,beforeStaleQuote+1,'never retry a superseded cart');
  for(const hook of hooks)hook.cleanup?.();
 });

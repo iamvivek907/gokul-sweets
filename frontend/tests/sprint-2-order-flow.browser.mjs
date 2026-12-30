@@ -1147,6 +1147,16 @@ try {
     await page.getByRole("button",{name:"Show menu"}).click();
     await fulfilment.getByText("Main Road",{exact:true}).waitFor();
     await fulfilment.getByText(futureDeliveryDate+" · 18:30 IST",{exact:true}).waitFor();
+    const menuCard=page.locator("#gokul-product-"+product.id);
+    const menuIncrease=menuCard.getByRole("button",{name:"Add one more "+product.name,exact:true});
+    await menuIncrease.waitFor();
+    quoteConnectionFailures=1;
+    const beforeMenuIncrease=quotes;
+    await menuIncrease.click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
+    assert.equal(quotes,beforeMenuIncrease+2,"menu Add recovers a dropped connection without a second tap");
+    await menuCard.getByRole("button",{name:"Remove one "+product.name,exact:true}).click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
     rejectDeliveryPrice = true;
     quoteThrottleResponses=1;
     const beforeCheckoutQuotes=quotes;
@@ -1166,6 +1176,33 @@ try {
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
+
+    // Saving edited contact details triggers automatic pricing. Hold a quantity
+    // check across that timer: the old cart must never be priced while it is being edited.
+    await page.getByRole("button",{name:"Edit",exact:true}).click();
+    const contactName=page.getByLabel("Your name",{exact:true});
+    const originalName=await contactName.inputValue();
+    await contactName.fill(originalName+" test");
+    await contactName.fill(originalName);
+    const completeQuantity=delayNextAreaQuote(false);
+    const quantityRequest=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/quote"
+        && r.method()==="POST" && r.postDataJSON().items[0].quantity===2);
+    await page.getByRole("button",{name:"Increase "+product.name}).click();
+    await quantityRequest;
+    const pricesDuringEdit=acceptedPriceRequests;
+    await page.getByRole("button",{name:"Save details",exact:true}).click();
+    await page.waitForTimeout(600);
+    assert.equal(acceptedPriceRequests,pricesDuringEdit,"automatic pricing waits for the quantity check");
+    const updatedPrice=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/accepted-quote"
+        && r.method()==="POST" && r.postDataJSON().quote.items[0].quantity===2);
+    completeQuantity();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
+    await updatedPrice;
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.getByRole("button",{name:"Reduce "+product.name}).click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
+    await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+
     quoteConnectionFailures=1;
     const beforeIncrease=quotes;
     await page.getByRole("button",{name:"Increase "+product.name}).click();

@@ -147,6 +147,9 @@ function DeliveryFlow() {
     const [priceRetry, setPriceRetry] = useState(0);
     const [locationAvailability, setLocationAvailability] = useState<LocationAvailability | null>(null);
     const checkoutBusy = useRef(false);
+    // The ref closes the gap before React commits the pending-state render.
+    const cartEditBusy = useRef(false);
+    const [cartEditPending,setCartEditPending]=useState(false);
     const [checkoutMessage, setCheckoutMessage] = useState("");
     const checkoutAttempt = useRef<DeliveryCheckoutAttempt | null>(null);
     const [recovery, setRecovery] = useState<DeliveryCheckoutAttempt | null>(null);
@@ -673,6 +676,7 @@ function DeliveryFlow() {
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (cartEditBusy.current) return;
         const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
         const checkoutAsap = !scheduleOnly && !locationOnly && modernDeliveryEnabled(features)
             && (action === "asap" || action === "browse-asap");
@@ -1057,12 +1061,13 @@ function DeliveryFlow() {
 
     async function reviewPrice(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (checkoutBusy.current || pinNeedsConfirmation || (modernDeliveryEnabled(features) && (pending || recovery || contactEditing || recheckingAccount || !identityChecked))) return;
+        if (checkoutBusy.current || cartEditBusy.current || pinNeedsConfirmation || (modernDeliveryEnabled(features) && (pending || recovery || contactEditing || recheckingAccount || !identityChecked))) return;
         setCheckoutMessage(""); setAccepted(null);
         if (!features?.deliveryCheckout || !checked || !selectedWindowId ||
             (modernDeliveryEnabled(features) && (deliveryPriceRejection(quote?.priceStatus, quote?.road?.minimum) ||
                 !quote?.provisionalWindows.some(window => window.id === selectedWindowId && deliveryWindowIsFuture(window)))) ||
-            checked.request.branchId !== cart.branchId || (branch && checked.request.branchId !== branch.id) || checked.fingerprint !== createCartFingerprint(cart.items)) {
+            checked.request.branchId !== cart.branchId || (branch && checked.request.branchId !== branch.id) || checked.fingerprint !== createCartFingerprint(cart.items)
+            || !matchesCurrentCart(checked.request, checked.fingerprint)) {
             setCheckoutMessage("Your cart or delivery check changed. Check your area again."); return;
         }
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before continuing. Your cart is saved.");return;}
@@ -1184,7 +1189,7 @@ function DeliveryFlow() {
     }
 
     async function placeOrder() {
-        if (!features?.deliveryCheckout || !accepted || checkoutBusy.current || pinNeedsConfirmation) return;
+        if (!features?.deliveryCheckout || !accepted || checkoutBusy.current || cartEditBusy.current || pinNeedsConfirmation) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
         if (modernDeliveryEnabled(features) && !checkoutAttempt.current &&
             !quote?.provisionalWindows.some(window => { const promised = displayedDeliveryArrival(window, accepted.quote, window.id === selectedWindowId); return !!promised && deliveryWindowIsFuture(promised); })) {
@@ -1391,15 +1396,15 @@ function DeliveryFlow() {
     useEffect(() => {
         if (!modernDelivery || locationOnly || scheduleOnly || !showCheckout || !identityChecked || recheckingAccount
             || !contactComplete || contactEditing || (!identity?.authenticated && !guestAllowed) || checkoutPending
-            || pending || recovery || checkoutBusy.current || checkoutAttempt.current || accepted || autoPriceKey.current === priceKey) return;
+            || pending || cartEditPending || recovery || checkoutBusy.current || checkoutAttempt.current || accepted || autoPriceKey.current === priceKey) return;
         const timer=window.setTimeout(() => {
-            if (checkoutBusy.current || checkoutAttempt.current || recheckOnForeground.current || leftPage.current) return;
+            if (checkoutBusy.current || cartEditBusy.current || checkoutAttempt.current || recheckOnForeground.current || leftPage.current) return;
             autoPriceKey.current=priceKey;
             priceForm.current?.requestSubmit();
         },250);
         return () => window.clearTimeout(timer);
     }, [modernDelivery,locationOnly,scheduleOnly,showCheckout,identityChecked,recheckingAccount,contactComplete,contactEditing,
-        identity?.authenticated,guestAllowed,checkoutPending,pending,recovery,accepted,priceKey]);
+        identity?.authenticated,guestAllowed,checkoutPending,pending,cartEditPending,recovery,accepted,priceKey]);
     const autoQuoteKey = JSON.stringify([activeCartKey,serviceDate,devicePoint?.latitude,devicePoint?.longitude,
         locality,postalCode,pinRevision,identityRevision,preference?.time,quoteRefresh]);
     const legacyAutoQuote = useRef(false);
@@ -1407,10 +1412,9 @@ function DeliveryFlow() {
         hasWindows && !scheduleOnly && !dateOutOfRange && !windowExpired && !priceExpired);
     const deliveryRecovery = modernDelivery && !locationOnly && !scheduleOnly && locationConfirmed && !recovery
         && deliveryRecoveryRequired(dateOutOfRange, !!quote, !!selectedArrival);
-    const [cartEditPending,setCartEditPending]=useState(false);
     const [failedCartPhotos,setFailedCartPhotos]=useState<string[]>([]);
     async function increaseDeliveryItem(productId:number) {
-        if(cartEditPending||checkoutBusy.current||checkoutAttempt.current||recovery||!checked||!cart.branchId||!matchesCurrentCart(checked.request,checked.fingerprint))return;
+        if(cartEditBusy.current||checkoutBusy.current||checkoutAttempt.current||recovery||!checked||!cart.branchId||!matchesCurrentCart(checked.request,checked.fingerprint))return;
         const product=cart.items.find(item=>item.product.id===productId)?.product;
         if(!product)return;
         const snapshot=getCartSnapshot(), location=getDeliveryLocationDraft(), version=revision.current;
@@ -1420,6 +1424,7 @@ function DeliveryFlow() {
             && matchesCurrentCart(checked.request,checked.fingerprint) && !checkoutBusy.current && !checkoutAttempt.current;
         const next=prospectiveDeliveryCart(parseCart(snapshot),cart.branchId,product,undefined,true);
         if(!next)return;
+        cartEditBusy.current = true;
         setCartEditPending(true);
         try {
             const result=await readDeliveryAvailability(signal=>apiClient<Quote>("/api/storefront/delivery/quote",{method:"POST",credentials:"omit",signal,
@@ -1428,12 +1433,12 @@ function DeliveryFlow() {
             if(!chooseLiveDeliveryWindow(result,location?.arrivalPreference)){setMessage(result.notice||"This quantity cannot be delivered together.");return;}
             saveCart(next);
         } catch {if(current())setMessage("Could not update your cart. Try again.");}
-        finally {if(!leftPage.current)setCartEditPending(false);}
+        finally {cartEditBusy.current = false; setCartEditPending(false);}
     }
 
     useEffect(() => {
         if (locationOnly || scheduleOnly || !locationConfirmed || !identityChecked || recheckingAccount
-            || recovery || checkoutPending || checkoutBusy.current || checkoutAttempt.current || dateOutOfRange || !cart.items.length || !dateForm.current) return;
+            || recovery || checkoutPending || cartEditPending || checkoutBusy.current || checkoutAttempt.current || dateOutOfRange || !cart.items.length || !dateForm.current) return;
         if (!modernDelivery) {
             if (legacyAutoQuote.current || !getDeliveryLocationDraft()?.schedule) return;
             legacyAutoQuote.current = true;
@@ -1442,12 +1447,13 @@ function DeliveryFlow() {
         }
         if (pinNeedsConfirmation || locationState === "locating" || mapOpen || lastAutoQuoteKey.current === autoQuoteKey) return;
         const timer = setTimeout(() => {
+            if (cartEditBusy.current) return;
             lastAutoQuoteKey.current = autoQuoteKey;
             dateForm.current?.requestSubmit();
         }, 0);
         return () => clearTimeout(timer);
     }, [locationOnly, scheduleOnly, locationConfirmed, identityChecked, recheckingAccount, recovery, checkoutPending, dateOutOfRange,
-        cart.items.length, modernDelivery, autoQuoteKey, pinNeedsConfirmation, locationState, mapOpen]);
+        cart.items.length, modernDelivery, autoQuoteKey, pinNeedsConfirmation, locationState, mapOpen, cartEditPending]);
 
     function keepSchedule(window: Quote["provisionalWindows"][number]) {
         if (!identityChecked || recheckingAccount || recheckOnForeground.current || locationState === "locating" || pinNeedsConfirmation) return;
@@ -1539,12 +1545,12 @@ function DeliveryFlow() {
                                 {changed && <span> · Price updated</span>}
                                 {quote?.unavailableProductIds?.includes(item.product.id) && " · Unavailable for delivery"}</p></div></div>
                             <div className={styles.cartActions}>
-                                <button type="button" className={styles.outline} disabled={checkoutPending || !!recovery || !!cart.meals?.length}
-                                    aria-label={`Reduce ${item.product.name}`} onClick={()=>{if(!checkoutBusy.current && !checkoutAttempt.current && getCartSnapshot()===cart.snapshot && cart.branchId)cart.decreaseQuantity(item.product.id,cart.branchId);}}>−</button>
+                                <button type="button" className={styles.outline} disabled={cartEditPending || checkoutPending || !!recovery || !!cart.meals?.length}
+                                    aria-label={`Reduce ${item.product.name}`} onClick={()=>{if(!cartEditBusy.current && !checkoutBusy.current && !checkoutAttempt.current && getCartSnapshot()===cart.snapshot && cart.branchId)cart.decreaseQuantity(item.product.id,cart.branchId);}}>−</button>
                                 <button type="button" className={styles.outline} disabled={cartEditPending || checkoutPending || !!recovery || !!cart.meals?.length || !hasWindows || !selectedArrival || windowExpired || dateOutOfRange}
                                     aria-label={`Increase ${item.product.name}`} onClick={()=>void increaseDeliveryItem(item.product.id)}>+</button>
-                                <button type="button" className={styles.outline} disabled={checkoutPending || !!recovery || !!cart.meals?.length}
-                                    aria-label={`Remove ${item.product.name}`} onClick={()=>{if(!checkoutBusy.current && !checkoutAttempt.current)cart.removeItem(item.product.id,cart.snapshot);}}>Remove</button>
+                                <button type="button" className={styles.outline} disabled={cartEditPending || checkoutPending || !!recovery || !!cart.meals?.length}
+                                    aria-label={`Remove ${item.product.name}`} onClick={()=>{if(!cartEditBusy.current && !checkoutBusy.current && !checkoutAttempt.current)cart.removeItem(item.product.id,cart.snapshot);}}>Remove</button>
                             </div>
                         </li>;})}</ul>
                         <Link className={styles.back} href="/menu">Add more items</Link>
@@ -1674,7 +1680,7 @@ function DeliveryFlow() {
                                     disabled={!identityChecked || recheckingAccount || savingPin || pinNeedsConfirmation || locationState === "locating"}>As soon as possible</button></>}
 
                             {scheduleOnly && !modernDelivery && !cart.items.length && <p>Add items from the menu to see bookable delivery times.</p>}
-                            <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action} aria-busy={savingPin || pending}>{savingPin ? "Saving location…" : pending ? "Checking delivery availability…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true" className={pending || savingPin ? styles.locationSpinner : undefined}>{pending || savingPin ? "" : "→"}</span></button>
+                            <button type="submit" hidden={modernDelivery && !scheduleOnly && !chooseLocationFirst && showCheckout} disabled={pending || cartEditPending || savingPin || locationState === "locating" || pinNeedsConfirmation || (scheduleOnly && !modernDelivery && !cart.items.length) || (chooseLocationFirst && !identityChecked)} className={styles.action} aria-busy={savingPin || pending}>{savingPin ? "Saving location…" : pending ? "Checking delivery availability…" : chooseLocationFirst ? (!devicePoint && currentAddressOwner && addressLabel.trim() && savedId === null ? "Save address" : "Use this location") : scheduleOnly && modernDelivery ? "Show menu" : modernDelivery ? "Check delivery estimate" : locationConfirmed ? "See delivery times" : "Check area"} <span aria-hidden="true" className={pending || savingPin ? styles.locationSpinner : undefined}>{pending || savingPin ? "" : "→"}</span></button>
                             {chooseLocationFirst && pending && <p role="status" className={styles.hint}>Checking delivery availability for your address…</p>}
                             {scheduleOnly && modernDelivery && quote && !chooseLiveDeliveryWindow(quote,{date:serviceDate||features.today,time:arrivalTime,branchId:branch?.id??0}) && <button type="submit" value="browse-anyway" disabled={pending} className={styles.outline}>Browse available dishes instead</button>}
                             {scheduleOnly && modernDelivery && asapBrowseOffered && <div className={styles.recoveryLinks}>
@@ -1798,7 +1804,7 @@ function DeliveryFlow() {
                                 </button>
                             </form>
                             {modernDelivery && !accepted && <div className={styles.priceStatus} role="status">
-                                {checkoutPending ? "Calculating your total…" : contactComplete && (identity?.authenticated || guestAllowed) ? "Your total will be checked automatically." : "Confirm your contact details to see the final total."}
+                                {cartEditPending ? "Checking your cart…" : checkoutPending ? "Calculating your total…" : contactComplete && (identity?.authenticated || guestAllowed) ? "Your total will be checked automatically." : "Confirm your contact details to see the final total."}
                                 {!checkoutPending && checkoutMessage && contactComplete && <button type="button" className={styles.outline} onClick={()=>setPriceRetry(value=>value+1)}>Try again</button>}
                             </div>}
                             {checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}

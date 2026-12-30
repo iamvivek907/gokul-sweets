@@ -1064,8 +1064,10 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
         const controller = new AbortController();
         deliveryChange.current = controller;
         setDeliveryBusyId(product.id);
+        const cartIsCurrent = () => getCartSnapshot() === snapshot
+            && getMatchingStoredBranchSnapshot(branch.id) === selectedBranch && deliveryPreview.allows(product.id);
         try {
-            const valid = await deliveryPreview.verifyCart(requested,controller.signal);
+            const valid = await deliveryPreview.verifyCart(requested,controller.signal,cartIsCurrent);
             if (controller.signal.aborted) return;
             if (getCartSnapshot()!==snapshot || validateMenuBranch(branch.id)!==selectedBranch || !deliveryPreview.allows(product.id)) {
                 showCartMessage("Your order changed. Review your cart and try again.");return;
@@ -1086,7 +1088,8 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
             setLastAdded(product.id);
             showCartNotice(product.name);
         } catch {
-            if(!controller.signal.aborted)showCartMessage("Couldn’t check delivery availability. Try again.");
+            if(!controller.signal.aborted)showCartMessage(cartIsCurrent()
+                ? "Couldn’t check delivery availability. Try again." : "Your order changed. Review your cart and try again.");
         } finally {
             if(deliveryChange.current===controller){deliveryChange.current=null;setDeliveryBusyId(null);}
         }

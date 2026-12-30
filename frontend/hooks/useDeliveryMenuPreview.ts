@@ -150,17 +150,17 @@ export function useDeliveryMenuPreview(enabled: boolean, branchId: number | unde
                 && date === businessDateOffset(0);
         },
         /** Recheck the prospective entire cart (actual weights and quantities, common arrival). */
-        verifyCart: async (requested: DeliveryPreviewItem[], signal: AbortSignal) => {
-            if (!enabled || !location || !branchId || expired || getDeliveryLocationDraft() !== location) return false;
-            if (!requested.length || requested.length > 50) return false;
-            const response = await apiClient<{provisionalWindows: ArrivalWindow[]; paymentDeadlines?: Record<string,string>}>("/api/storefront/delivery/quote", {
+        verifyCart: async (requested: DeliveryPreviewItem[], signal: AbortSignal, cartIsCurrent: () => boolean) => {
+            if (!enabled || !location || !branchId || expired || !requested.length || requested.length > 50) return false;
+            const current = () => !signal.aborted && cartIsCurrent() && getDeliveryLocationDraft() === location
+                && (preference ? arrivalPreferenceIsFuture(preference) : date === businessDateOffset(0));
+            if (!current()) return false;
+            const response = await readDeliveryAvailability(attemptSignal => apiClient<{provisionalWindows: ArrivalWindow[]; paymentDeadlines?: Record<string,string>}>("/api/storefront/delivery/quote", {
                 method: "POST", credentials: "omit", body: JSON.stringify({branchId, locality: location.locality,
                     postalCode: location.postalCode, serviceDate: date, preferredArrival: preference?.time, ...location.point, items: requested}),
-                signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
-            });
-            return !signal.aborted && getDeliveryLocationDraft() === location
-                && (preference ? arrivalPreferenceIsFuture(preference) : date === businessDateOffset(0))
-                && !!chooseLiveDeliveryWindow(response, preference);
+                signal: attemptSignal
+            }), AbortSignal.any([signal, AbortSignal.timeout(20_000)]), current, {maxRetries: 1});
+            return current() && !!chooseLiveDeliveryWindow(response, preference);
         },
         pending: enabled && !!location && !expired && (!allFresh || waitingForServiceRefresh) && !error,
         error, complete: allFresh && !waitingForServiceRefresh && !error, expired, hasLocation: !!location,
