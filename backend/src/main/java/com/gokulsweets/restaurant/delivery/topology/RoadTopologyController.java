@@ -80,7 +80,8 @@ FROM generate_series(1,3) AS slot(tier)
 LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
 """,
                             branch));
-            String costStatus = economics.configurationStatus();
+            var surcharge = DeliveryEconomicsService.branchSurcharge(jdbc, branch);
+            String costStatus = economics.configurationStatus(surcharge);
             boolean pilot = "PILOT".equals(value.get("mode"));
             boolean fixed = "PUBLISHED_TIER".equals(value.get("pricing_mode")) && pilot;
             boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
@@ -106,7 +107,7 @@ ORDER BY z.tier
                                 .filter(
                                         t ->
                                                 !economics.strictTierFeeCompatible(
-                                                        (java.math.BigDecimal) t.get("fee")))
+                                                        (java.math.BigDecimal) t.get("fee"), surcharge))
                                 .map(t -> ((Number) t.get("tier")).intValue())
                                 .toList();
                 if (pilot && !fixed)
@@ -117,7 +118,7 @@ ORDER BY z.tier
             value.put(
                     "strict_restore_ready",
                     "READY".equals(costStatus)
-                            && economics.strictTierFeeCompatible(java.math.BigDecimal.ZERO)
+                            && economics.strictTierFeeCompatible(java.math.BigDecimal.ZERO, surcharge)
                             && incompatibleTiers.isEmpty());
             value.put("pricing_ready", pricingReady);
             value.put(
@@ -249,7 +250,7 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
         try {
             staff.requireBranchAccess(branch);
             generation.rollout(
-                    branch, input.pilot(), input.rideMins(), staff.getCurrentStaff().getUsername());
+                    branch, input.pilot(), input.rideMins(), staff.getCurrentStaff().getUsername(), input.expectedRevision(), input.expectedPublished());
             return generation.status(branch);
         } finally {
             MethodTiming.finish(started, RoadTopologyController.class, "rollout(long,Rollout)");
@@ -257,7 +258,7 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
     }
 
     /** Chooses a branch rollout mode and maximum transit time in minutes. */
-    public record Rollout(boolean pilot, int rideMins) {}
+    public record Rollout(boolean pilot, int rideMins, Long expectedRevision, java.util.UUID expectedPublished) {}
 
     /** Pricing mode changes require explicit owner approval of the current tier prices. */
     @PutMapping(ADMIN + "/pricing")

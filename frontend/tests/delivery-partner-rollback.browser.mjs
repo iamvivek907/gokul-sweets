@@ -274,6 +274,7 @@ try {
     assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"44","saving another tier preserves this draft");
     assert.equal(await secondTier.getByRole("button",{name:"Save tier",exact:true}).isDisabled(),true,"a draft from an earlier pricing revision cannot be saved");
     assert.equal(await coverage.getByLabel("Maximum ride (minutes)").inputValue(),"25","tier save preserves rollout draft");
+    assert.equal(await coverage.getByRole("button",{name:"Save checkout mode",exact:true}).isDisabled(),true,"stale rollout draft must be reviewed again");
     page.once("dialog",dialog=>dialog.dismiss());
     await page.getByRole("button",{name:"Riders",exact:true}).click();
     assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"44");

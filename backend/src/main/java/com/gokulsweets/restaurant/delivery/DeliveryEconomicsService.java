@@ -16,6 +16,8 @@ import java.math.RoundingMode;
 @Service
 public class DeliveryEconomicsService {
 
+    private static final BigDecimal SNAPSHOT_MAX = new BigDecimal("9999999999.99");
+
     private final EnhancementProperties flags;
 
     private final java.time.Clock clock;
@@ -147,7 +149,8 @@ public class DeliveryEconomicsService {
                 if (input == null) return "MISSING_COST_INPUTS";
                 if (input.signum() < 0) return "INVALID_COST_POLICY";
             }
-            return foodRate.compareTo(BigDecimal.ONE) > 0
+            return fixedCosts().compareTo(SNAPSHOT_MAX) > 0
+                            || foodRate.compareTo(BigDecimal.ONE) > 0
                             || paymentRate.compareTo(BigDecimal.ONE) > 0
                     ? "INVALID_COST_POLICY"
                     : "READY";
@@ -160,6 +163,16 @@ public class DeliveryEconomicsService {
     public String configurationStatus() {
         long started = MethodTiming.start(DeliveryEconomicsService.class, "configurationStatus()");
         try {
+            return configurationStatus(BigDecimal.ZERO);
+        } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus()");
+        }
+    }
+
+    /** Conservative cart-independent feasibility bound including the customer payment surcharge. */
+    public String configurationStatus(BigDecimal surchargeRate) {
+        long started = MethodTiming.start(DeliveryEconomicsService.class, "configurationStatus(BigDecimal)");
+        try {
             String costs = costSnapshotStatus();
             if (!"READY".equals(costs)) return costs;
             for (BigDecimal input : new BigDecimal[] {feeFloor, feeCap, minimumContribution}) {
@@ -169,18 +182,29 @@ public class DeliveryEconomicsService {
             if (feeFloor.setScale(2, RoundingMode.CEILING).compareTo(feeCap) > 0
                     || feeCap.compareTo(new BigDecimal("99999999.99")) > 0)
                 return "INVALID_COST_POLICY";
-            // For food + processing rates of at least 100%, no basket size can cover
-            // fixed costs. Ignoring customer surcharge and tax gives an optimistic bound.
-            if (foodRate.add(paymentRate).compareTo(BigDecimal.ONE) >= 0) {
+            // Ignore tax and allow for all rounding errors to obtain a safe upper bound.
+            BigDecimal effectiveRate = paymentRate.multiply(BigDecimal.ONE.add(surchargeRate.movePointLeft(2)));
+            if (foodRate.add(effectiveRate).compareTo(BigDecimal.ONE) >= 0) {
                 BigDecimal cap = feeCap.setScale(2, RoundingMode.DOWN);
-                BigDecimal maximumNetFee =
-                        cap.subtract(cap.multiply(paymentRate).setScale(2, RoundingMode.DOWN));
+                BigDecimal maximumNetFee = cap.multiply(BigDecimal.ONE.subtract(effectiveRate))
+                        .max(BigDecimal.ZERO).add(new BigDecimal("0.005").multiply(new BigDecimal("2").add(paymentRate)))
+                        .setScale(2, RoundingMode.FLOOR);
                 if (maximumNetFee.subtract(fixedCosts()).compareTo(minimumContribution) < 0)
                     return "IMPOSSIBLE_COST_POLICY";
             }
             return "READY";
         } finally {
-            MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus()");
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus(BigDecimal)");
+        }
+    }
+
+    /** Reads the exact configured customer payment fee, as used at checkout. */
+    public static BigDecimal branchSurcharge(org.springframework.jdbc.core.JdbcTemplate jdbc, long branch) {
+        long started = MethodTiming.start(DeliveryEconomicsService.class, "branchSurcharge(JdbcTemplate,long)");
+        try {
+            return jdbc.queryForObject("SELECT CASE WHEN online_payment_fee_enabled THEN online_payment_fee_rate ELSE 0 END FROM branches WHERE id=?", BigDecimal.class, branch);
+        } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "branchSurcharge(JdbcTemplate,long)");
         }
     }
 
@@ -190,15 +214,27 @@ public class DeliveryEconomicsService {
                 MethodTiming.start(
                         DeliveryEconomicsService.class, "pricingFeasible(ZoneLookupService.Offer)");
         try {
+            return pricingFeasible(road, BigDecimal.ZERO);
+        } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "pricingFeasible(ZoneLookupService.Offer)");
+        }
+    }
+
+    /** Applies the actual branch surcharge policy. */
+    public boolean pricingFeasible(ZoneLookupService.Offer road, BigDecimal surchargeRate) {
+        long started =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class, "pricingFeasible(ZoneLookupService.Offer,BigDecimal)");
+        try {
             if (!flags.isDeliveryEconomics()) return road == null;
-            if (road == null) return strictTierFeeCompatible(BigDecimal.ZERO);
+            if (road == null) return strictTierFeeCompatible(BigDecimal.ZERO, surchargeRate);
             if (road.publishedTierPricing()) return road.fee() != null && road.fee().signum() >= 0;
-            return strictTierFeeCompatible(road.fee());
+            return strictTierFeeCompatible(road.fee(), surchargeRate);
         } finally {
             MethodTiming.finish(
                     started,
                     DeliveryEconomicsService.class,
-                    "pricingFeasible(ZoneLookupService.Offer)");
+                    "pricingFeasible(ZoneLookupService.Offer,BigDecimal)");
         }
     }
 
@@ -208,14 +244,26 @@ public class DeliveryEconomicsService {
                 MethodTiming.start(
                         DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal)");
         try {
-            return "READY".equals(configurationStatus())
+            return strictTierFeeCompatible(roadFee, BigDecimal.ZERO);
+        } finally {
+            MethodTiming.finish(started, DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal)");
+        }
+    }
+
+    /** Applies the actual branch surcharge policy. */
+    public boolean strictTierFeeCompatible(BigDecimal roadFee, BigDecimal surchargeRate) {
+        long started =
+                MethodTiming.start(
+                        DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal,BigDecimal)");
+        try {
+            return "READY".equals(configurationStatus(surchargeRate))
                     && roadFee != null
                     && roadFee.signum() >= 0
                     && feeFloor.max(roadFee).setScale(2, RoundingMode.CEILING).compareTo(feeCap)
                             <= 0;
         } finally {
             MethodTiming.finish(
-                    started, DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal)");
+                    started, DeliveryEconomicsService.class, "strictTierFeeCompatible(BigDecimal,BigDecimal)");
         }
     }
 
@@ -249,7 +297,14 @@ public class DeliveryEconomicsService {
             if (!flags.isDeliveryEconomics() || roadFee == null || roadFee.signum() < 0)
                 throw new IllegalStateException("Delivery pricing is not configured.");
             BigDecimal fee = money(roadFee);
-            if (!"READY".equals(costSnapshotStatus())) {
+            boolean known = "READY".equals(costSnapshotStatus());
+            BigDecimal food = known ? money(price.subtotal().multiply(foodRate)) : BigDecimal.ZERO;
+            BigDecimal processing = known ? processingCost(price, fee, surchargeRate) : BigDecimal.ZERO;
+            BigDecimal costs = known ? food.add(fixedCosts()).add(processing) : BigDecimal.ZERO;
+            BigDecimal contribution = money(price.subtotal().add(fee).subtract(costs));
+            if (!known || food.abs().compareTo(SNAPSHOT_MAX) > 0
+                    || processing.abs().compareTo(SNAPSHOT_MAX) > 0
+                    || contribution.abs().compareTo(SNAPSHOT_MAX) > 0) {
                 return new Assessment(
                         "published-tier-no-cost",
                         BigDecimal.ZERO,
@@ -265,9 +320,6 @@ public class DeliveryEconomicsService {
                         null,
                         false);
             }
-            BigDecimal food = money(price.subtotal().multiply(foodRate));
-            BigDecimal processing = processingCost(price, fee, surchargeRate);
-            BigDecimal costs = food.add(fixedCosts()).add(processing);
             return new Assessment(
                     version,
                     food,
@@ -278,7 +330,7 @@ public class DeliveryEconomicsService {
                     money(journey),
                     money(remedy),
                     fee,
-                    money(price.subtotal().add(fee).subtract(costs)),
+                    contribution,
                     true,
                     null,
                     true);
@@ -354,7 +406,7 @@ public class DeliveryEconomicsService {
                         BigDecimal.ZERO,
                         true,
                         null);
-            switch (configurationStatus()) {
+            switch (configurationStatus(surchargeRate)) {
                 case "READY" -> {}
                 case "MISSING_COST_VERSION" ->
                         throw new IllegalStateException(
@@ -383,6 +435,9 @@ public class DeliveryEconomicsService {
             BigDecimal processing = processingCost(price, fee, surchargeRate);
             BigDecimal contribution =
                     money(price.subtotal().add(fee).subtract(fixed).subtract(processing));
+            if (food.abs().compareTo(SNAPSHOT_MAX) > 0 || processing.abs().compareTo(SNAPSHOT_MAX) > 0
+                    || contribution.abs().compareTo(SNAPSHOT_MAX) > 0)
+                throw new IllegalStateException("Delivery cost exceeds supported limits.");
             return new Assessment(
                     version,
                     food,

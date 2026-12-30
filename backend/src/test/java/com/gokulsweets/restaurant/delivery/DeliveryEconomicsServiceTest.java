@@ -251,4 +251,20 @@ class DeliveryEconomicsServiceTest {
         ReflectionTestUtils.setField(service, "packaging", null);
         assertFalse(service.assessPublishedTier(price("100"), new BigDecimal("45")).costsKnown());
     }
+    @Test
+    void impossibleSurchargeAdjustedPolicyAndOversizedSnapshotAreHandled() {
+        configure();
+        set("foodRate", "0.98");
+        set("paymentRate", "0.02");
+        for (String field : java.util.List.of("packaging", "labour", "waste", "journey", "remedy"))
+            set(field, "0");
+        set("minimumContribution", "39.20");
+        assertEquals("READY", service.configurationStatus());
+        assertEquals("IMPOSSIBLE_COST_POLICY", service.configurationStatus(BigDecimal.TEN));
+        set("packaging", "10000000000");
+        assertEquals("INVALID_COST_POLICY", service.costSnapshotStatus());
+        var fixed = service.assessPublishedTier(price("100"), BigDecimal.TEN);
+        assertTrue(fixed.viable());
+        assertFalse(fixed.costsKnown());
+    }
 }

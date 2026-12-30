@@ -10,7 +10,7 @@ import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/serv
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
 const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
-const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
+const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins, status.pricing_revision]);
 const coverageLabels = {
     REVIEW_ONLY: "Road-based checkout in review mode",
     BRANCH_CLOSED: "Branch closed or inactive",
@@ -313,6 +313,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     <dt>{label}</dt><dd className={`rounded-md px-2 py-1 font-semibold ${fresh && value===true ? "bg-emerald-50 text-emerald-950" : "bg-amber-50 text-amber-950"}`}>
                         {!fresh || value===undefined ? "Not confirmed" : value ? "Ready" : problem}</dd>
                 </div>)}</dl>
+                {fresh && status.published_id && status.boundary_required && status.boundary_ready === false && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Road coverage is published, but no reviewed delivery zone boundary is ready. Pins inside the road coverage still cannot order until a delivery zone is reviewed and enabled.</p>}
                 {fresh && incompatiblePricingText && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{incompatiblePricingText}</p>}
                 <div className="flex flex-wrap gap-2">
                     <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Zones, products &amp; schedules</a>
@@ -441,13 +442,15 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         </div>}
         {status.published_id && (() => {
             const baseline = rolloutBaseline(status);
+            const expectedRevision = status.pricing_revision;
+            const expectedPublished = status.published_id;
             const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
             const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
             const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
             return <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
                 onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
-                        pilot: values.mode === "PILOT", rideMins: Number(values.rideMins),
+                        pilot: values.mode === "PILOT", rideMins: Number(values.rideMins), expectedRevision, expectedPublished,
                     }, "rollout");}}>
                 <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={disabled} value={values.mode} onChange={e => editDraft("rollout", baseline, {...values, mode: e.target.value})}>
                     <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>

@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -173,7 +175,7 @@ class DeliveryCapacityServiceIntegrationTest {
                 .isEqualTo(
                         new DeliveryCapacityService.LocationAvailability(
                                 true, false, false, "PAUSED"));
-        verifyNoInteractions(roadLookup);
+        verify(roadLookup, never()).check(26.85, 80.94, null, branch, List.of());
         jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
         when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
                 .thenReturn(new ZoneLookupService.Result("UNVERIFIED_COVERAGE", List.of(), null));
@@ -244,6 +246,11 @@ class DeliveryCapacityServiceIntegrationTest {
                 .thenReturn(fixedRoad);
         assertThat(duringService.locationAvailability(location).reason())
                 .isNotEqualTo("PRICING_UNAVAILABLE");
+        var wrongPostal = new DeliveryCapacityService.LocationRequest(branch, "226002", 26.85, 80.94);
+        assertThat(duringService.locationAvailability(wrongPostal).covered()).isTrue();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+        assertThat(duringService.locationAvailability(wrongPostal).reason()).isEqualTo("ZONE_SETUP_REQUIRED");
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         flags.setDeliveryEconomics(false);
         ReflectionTestUtils.setField(duringService, "topology", null);
         // A scheduled request can be checked before today's delivery hours open.

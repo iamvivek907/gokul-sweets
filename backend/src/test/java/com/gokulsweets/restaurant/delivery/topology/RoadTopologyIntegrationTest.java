@@ -59,6 +59,36 @@ class RoadTopologyIntegrationTest {
     @Autowired RoadTopologySettings settings;
     @Autowired DeliveryEconomicsService liveEconomics;
 
+    private void rollout(long branch, boolean pilot, int mins, String actor) {
+        var status = generation.status(branch);
+        generation.rollout(branch, pilot, mins, actor,
+                ((Number) status.get("pricing_revision")).longValue(), (UUID) status.get("published_id"));
+    }
+
+    @Test
+    void disconnectedCoreIsNotAcceptedAsVerifiedCoverage() {
+        long branch = branch("Incorrect routing origin", 26, 84);
+        var job = claim(branch);
+        assertThatThrownBy(() -> generation.finish(job, contours(27, 85), List.of()))
+                .hasMessageContaining("core does not cover the branch origin");
+        assertThat(generation.status(branch).get("published_id")).isNull();
+    }
+
+    @Test
+    void liveStrictTierCannotSaveAnIncompatibleFeeAndStaleRolloutCannotOverwrite() {
+        long branch = branch("Strict pricing guard", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long revision = pricingRevision(branch);
+        assertThatThrownBy(() -> generation.tier(branch, 1,
+                new ZoneGenerationService.Tier(true, new BigDecimal("40.01"), BigDecimal.ZERO, currentTierBaseline(branch, 1)), "owner", true))
+                .hasMessageContaining("strict pricing limits");
+        assertThat(currentTierBaseline(branch, 1).fee()).isEqualByComparingTo(BigDecimal.ZERO);
+        rollout(branch, false, 30, "owner");
+        assertThatThrownBy(() -> generation.rollout(branch, true, 20, "owner", revision, version))
+                .hasMessageContaining("Checkout settings changed");
+        assertThat(generation.status(branch)).containsEntry("mode", "SHADOW");
+    }
+
     private ZoneGenerationService.TierBaseline tierBaseline(
             long branch, boolean enabled, BigDecimal fee, BigDecimal minimum, String mode) {
         var status = generation.status(branch);
@@ -366,7 +396,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .containsExactly(1, 3);
 
         generation.publish(branch, new ZoneGenerationService.Publication(approved, false), "test");
-        generation.rollout(branch, true, 30, "test");
+        rollout(branch, true, 30, "test");
         assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates())
                 .extracting(ZoneLookupService.Offer::tier)
                 .containsExactly(1);
@@ -409,7 +439,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .containsEntry("coverage_status", "EXPIRED");
         assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates()).isEmpty();
 
-        generation.rollout(branch, false, 30, "test");
+        rollout(branch, false, 30, "test");
         assertThat(generation.status(branch))
                 .containsEntry("mode", "SHADOW")
                 .containsEntry("coverage_status", "REVIEW_ONLY");
@@ -419,7 +449,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
         long branch = branch("Shadow", 26, 84);
         publish(branch, 26, 84);
-        generation.rollout(branch, false, 30, "test");
+        rollout(branch, false, 30, "test");
         var unverified = spy(settings);
         doReturn(false).when(unverified).verified();
         var routing = mock(TopologyRouting.class);
@@ -677,7 +707,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .isInstanceOfSatisfying(
                         ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
-        generation.rollout(branch, true, 30, "owner");
+        rollout(branch, true, 30, "owner");
         assertThatThrownBy(
                         () ->
                                 controller.tier(
@@ -691,7 +721,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
         assertThat(currentTierBaseline(branch, 1).enabled()).isTrue();
-        generation.rollout(branch, false, 30, "owner");
+        rollout(branch, false, 30, "owner");
         role.setName("MANAGER");
         assertThatThrownBy(
                         () ->
@@ -863,7 +893,7 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
         controller.pricing(branch, pricing);
         assertThat(controller.status(branch)).containsEntry("pricing_ready", true);
         flags.setDeliveryEconomics(false);
-        generation.rollout(branch, false, 30, "owner");
+        rollout(branch, false, 30, "owner");
         flags.setDeliveryAddressBoundaries(false);
         jdbc.update("UPDATE delivery_zone_boundaries SET reviewed=false WHERE zone_id=?", zone);
         assertThat(controller.status(branch))
@@ -1122,7 +1152,7 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
         generation.finish(job, contours(latitude, longitude), pairs);
         UUID draft = (UUID) generation.status(branch).get("draft_id");
         generation.publish(branch, new ZoneGenerationService.Publication(draft, false), "test");
-        generation.rollout(branch, true, 30, "test");
+        rollout(branch, true, 30, "test");
         return draft;
     }
 

@@ -356,6 +356,18 @@ WHERE id=? AND input_revision=? AND expires_at>now())
                                     contours.get(3)))) {
                 throw new IllegalStateException("Routing must provide all three usable contours.");
             }
+            // A disconnected or incorrectly centred provider result must never be published.
+            // Preserve the existing live version while a corrected draft is generated.
+            if (!contours.isEmpty()
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT ST_Covers(%s,ST_SetSRID(ST_MakePoint(?,?),4326))"
+                                            .formatted(NORMALIZE),
+                                    Boolean.class,
+                                    contours.get(1),
+                                    job.origin().longitude(),
+                                    job.origin().latitude())))
+                throw new IllegalStateException("The generated core does not cover the branch origin.");
             UUID version = UUID.randomUUID();
             jdbc.update(
                     """
@@ -834,6 +846,15 @@ WHERE b.id=?
                     || !current.pricingMode().equals(expected.pricingMode()))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Tier settings changed. Refresh and review again.");
+            var surcharge = DeliveryEconomicsService.branchSurcharge(jdbc, branch);
+            if (!fixed
+                    && input.enabled()
+                    && "PILOT".equals(status(branch).get("mode"))
+                    && "READY".equals(economics.configurationStatus(surcharge))
+                    && (!current.enabled() || input.fee().compareTo(current.fee()) > 0)
+                    && !economics.strictTierFeeCompatible(input.fee(), surcharge))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "The fee exceeds strict pricing limits. Review costs or approve published tier pricing first.");
             jdbc.update(
                     """
 INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
@@ -868,12 +889,16 @@ ON CONFLICT(branch_id) DO UPDATE SET pricing_revision=branch_zone_policy.pricing
      * accepted orders.
      */
     @Transactional
-    public void rollout(long branch, boolean pilot, int rideMins, String actor) {
+    public void rollout(long branch, boolean pilot, int rideMins, String actor, Long expectedRevision, UUID expectedPublished) {
         long started =
-                MethodTiming.start(ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+                MethodTiming.start(ZoneGenerationService.class, "rollout(long,boolean,int,String,Long,UUID)");
         try {
             requireSchema();
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            var current = status(branch);
+            if (expectedRevision == null || expectedRevision != ((Number) current.get("pricing_revision")).longValue()
+                    || !java.util.Objects.equals(expectedPublished, current.get("published_id")))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Checkout settings changed. Refresh and review again.");
             if (rideMins < 1 || rideMins > 30)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "The ride cap must be between 1 and 30 minutes.");
@@ -905,7 +930,7 @@ ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.m
             audit(branch, pilot ? "PILOT_ENABLED" : "SWITCHBACK", actor, null);
         } finally {
             MethodTiming.finish(
-                    started, ZoneGenerationService.class, "rollout(long,boolean,int,String)");
+                    started, ZoneGenerationService.class, "rollout(long,boolean,int,String,Long,UUID)");
         }
     }
 
@@ -936,8 +961,8 @@ ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.m
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Pricing settings changed. Refresh and review again.");
             if ("STRICT_COST".equals(input.mode())) {
-                if (!"READY".equals(economics.configurationStatus())
-                        || !economics.strictTierFeeCompatible(BigDecimal.ZERO)
+                if (!"READY".equals(economics.configurationStatus(DeliveryEconomicsService.branchSurcharge(jdbc, branch)))
+                        || !economics.strictTierFeeCompatible(BigDecimal.ZERO, DeliveryEconomicsService.branchSurcharge(jdbc, branch))
                         || !incompatibleStrictTiers(branch).isEmpty())
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT,
@@ -1031,7 +1056,7 @@ ORDER BY z.tier
 """,
                             branch)
                     .stream()
-                    .filter(t -> !economics.strictTierFeeCompatible((BigDecimal) t.get("fee")))
+                    .filter(t -> !economics.strictTierFeeCompatible((BigDecimal) t.get("fee"), DeliveryEconomicsService.branchSurcharge(jdbc, branch)))
                     .map(t -> ((Number) t.get("tier")).intValue())
                     .toList();
         } finally {
