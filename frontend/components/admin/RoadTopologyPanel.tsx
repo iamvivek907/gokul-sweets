@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect, useRef, useState} from "react";
+import Link from "next/link";
 import type {FeatureCollection} from "geojson";
 import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap";
 import {adminFetch} from "@/services/adminApi";
@@ -11,13 +12,13 @@ type SettingsDraft = {baseline: string; values: Record<string, string>; submitte
 const tierBaseline = (item: Tier, publishedId?: string) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum]);
 const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
 const coverageLabels = {
-    REVIEW_ONLY: "Review only",
-    BRANCH_CLOSED: "Pilot configured · Branch closed",
-    PAUSED: "Pilot configured · Checkout paused",
-    EXPIRED: "Pilot configured · Coverage expired",
-    UNVERIFIED: "Pilot configured · Coverage unverified",
-    NO_ENABLED_TIERS: "Pilot configured · No open tiers",
-    ACTIVE: "Live pilot",
+    REVIEW_ONLY: "Delivery checkout not enabled",
+    BRANCH_CLOSED: "Branch closed or inactive",
+    PAUSED: "Delivery checkout paused",
+    EXPIRED: "Published coverage expired",
+    UNVERIFIED: "Published coverage needs verification",
+    NO_ENABLED_TIERS: "No coverage tiers enabled",
+    ACTIVE: "Road coverage active",
 } as const;
 type Status = {
     state?: string; draft_id?: string; published_id?: string; previous_id?: string;
@@ -41,7 +42,6 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const [drawingVersion, setDrawingVersion] = useState<string>();
     const [review, setReview] = useState("");
     const [reviewedVersion, setReviewedVersion] = useState<string>();
-    const [showRouting, setShowRouting] = useState(false);
     const [revision, setRevision] = useState(0);
     const [loadedRevision, setLoadedRevision] = useState(-1);
     const savingRef = useRef(false);
@@ -205,19 +205,20 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const currentDraftVisible = !!status.draft_id && status.state === "READY"
         && loadedRevision === revision && !loadError && !mapError && !!center && draft.length > 0;
     const drawingStale = drawing && drawingVersion !== status.draft_id;
+    const alreadyPublished = !!status.published_id && status.draft_id === status.published_id;
     const canPublish = !!status.draft_id && status.draft_id !== status.published_id
         && status.state === "READY" && loadedRevision === revision && !loadError && !mapError && !!center
-        && status.routing_verified === true && status.draft_has_verified_geometry === true
+        && status.routing_configured === true && status.routing_verified === true && status.draft_has_verified_geometry === true
         && draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
     const blockedReason = loadedRevision !== revision ? "Refreshing coverage status…"
-        : !center ? "Set the branch location before reviewing coverage."
         : loadError || mapError ? "Refresh the coverage status and map before publishing."
-        : status.routing_configured === false ? "The road routing service is not configured."
+        : !features ? "Loading the coverage map…"
+        : !center ? "Set the branch location before reviewing coverage."
+        : status.routing_configured !== true ? "The road routing service configuration is not confirmed."
         : status.routing_verified !== true ? "The road routing profile has not been verified."
         : !status.draft_id || status.state !== "READY" ? "Generate a current coverage draft first."
-        : status.draft_id === status.published_id ? "This draft is already published."
         : "No current verified road geometry is available. Check the routing service and regenerate.";
-    const coverageStatus = loadError ? undefined : status.coverage_status;
+    const coverageStatus = loadError || loadedRevision !== revision ? undefined : status.coverage_status;
     const live = coverageStatus === "ACTIVE";
     const configured = status.mode === "PILOT";
     const displayed: FeatureCollection = {type: "FeatureCollection", features: mapFeatures.filter(item => item.properties?.kind !== "pair"
@@ -227,15 +228,9 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const pick = (point: DeliveryPoint) => setPoints(current => current.length < 100 ? [...current, point] : current);
 
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-            <div><h2 className="text-2xl font-bold">Road-aware coverage</h2>
-                <p className="mt-1 text-stone-700">Review drive-time zones once before publishing them. Draft estimates are not live coverage.</p></div>
-            <span role="status" className={`rounded-full px-3 py-1 font-semibold ${live
-                ? "bg-emerald-50 text-emerald-900" : configured
-                    ? "bg-amber-50 text-amber-950" : "bg-stone-100 text-stone-700"}`}>
-                {coverageStatus ? coverageLabels[coverageStatus]
-                    : configured ? "Pilot configured · Status unavailable" : "Review only"}
-            </span>
+        <header>
+            <h2 className="text-2xl font-bold text-stone-900">Road-aware coverage</h2>
+            <p className="mt-1 text-sm text-stone-700">Manage the area your riders can reach.</p>
         </header>
         {loadError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{loadError}</p>}
         {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{error}</p>}
@@ -243,25 +238,52 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         <div className="flex flex-wrap items-center gap-2">
             <button className={primary} disabled={busy || drawing || hasDrafts} onClick={() => void save(`${base}/regenerate`, "POST", "Generation queued.")}>Generate road zones</button>
             <button className={control} disabled={busy} onClick={() => setRevision(current => current + 1)}>Refresh</button>
-            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
+            <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? alreadyPublished ? "Current version published" : status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
         </div>
-        <div className="space-y-3 rounded-xl border border-stone-300 bg-stone-50 p-4" aria-label="Coverage readiness">
-            <h3 className="font-bold">{live ? "Coverage is live" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
-            {live && <p className="text-sm text-stone-800">Published road coverage alone does not open checkout. Enable an eligible zone, its products and operating hours, and schedule rider availability.</p>}
-            {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
-            <dl className="grid gap-2 text-sm">
-                {[["Branch location", center ? "Available" : "Required"], ["Coverage draft", status.draft_id ? "Generated" : "Required"],
-                    ["Verified road routing", status.routing_verified === true && status.draft_has_verified_geometry === true ? "Available" : "Required"],
-                    ["Coverage approval", status.draft_id && status.draft_id !== status.published_id ? "Pending" : status.published_id ? "Published" : "Pending"]].map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-2"><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
-            </dl>
-            <button type="button" className={control} aria-expanded={showRouting} onClick={()=>setShowRouting(v=>!v)}>Check routing configuration</button>
-            {showRouting && <div className="text-sm text-stone-800 space-y-2"><p>PostGIS spatial schema: Ready</p><p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
-                <p>Routing profile: {status.routing_verified ? "Verified" : "Not verified"}</p>
-                <p>Draft road geometry: {status.draft_has_verified_geometry ? "Verified geometry available" : "No verified geometry"}</p>
-                <p>{status.routing_configured === false ? "Configure the private Valhalla service in the DEV backend. PostGIS alone cannot calculate road travel times." : status.draft_has_verified_geometry === false ? "Valhalla has not produced current usable road geometry. Check the service, dataset and branch pin, then regenerate." : "Verify measured two-wheeler routes before enabling the live pilot."} Unverified estimates cannot enable delivery.</p>
-                <ul className="list-disc pl-5 break-all"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul></div>}
-            <button type="button" className={primary} disabled={busy || drawing || hasDrafts || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
+        <div className="min-w-0 space-y-3" aria-label="Coverage readiness">
+            {status.published_id && <div role="status" className={`rounded-xl border p-4 ${live ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
+                <h3 className="text-lg font-bold">{live ? "Coverage published" : coverageStatus ? coverageLabels[coverageStatus] : "Coverage status unavailable"}</h3>
+                <p className="mt-1 text-sm">{live ? "Your road coverage is active." : coverageStatus === "REVIEW_ONLY"
+                    ? "Coverage has been published. Enable live checkout when your branch is ready."
+                    : coverageStatus === "EXPIRED" || coverageStatus === "UNVERIFIED"
+                        ? "Review or regenerate verified road coverage before accepting delivery orders."
+                        : coverageStatus === "NO_ENABLED_TIERS" ? "Enable a published coverage tier below."
+                            : coverageStatus === "PAUSED" || coverageStatus === "BRANCH_CLOSED"
+                                ? "Published coverage is saved; review branch operations before reopening delivery."
+                                : "Refresh to check the current coverage status."}</p>
+            </div>}
+            {!alreadyPublished && <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50 p-4 text-stone-900">
+                <h3 className="font-bold">{status.published_id ? canPublish ? "New coverage draft ready" : "New coverage draft not ready" : canPublish ? "Coverage is ready for review" : "Coverage is not ready"}</h3>
+                {!canPublish && <p role="status" className="text-sm text-amber-950">{blockedReason}</p>}
+                <button type="button" className={`${primary} w-full whitespace-normal`} disabled={busy || drawing || hasDrafts || !canPublish} onClick={()=>{setReviewedVersion(status.draft_id);setReview("publish");}}>Review &amp; publish coverage</button>
+            </div>}
+            <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-4 text-stone-900" aria-label="Delivery readiness">
+                <h3 className="font-bold">Delivery readiness</h3>
+                {!status.published_id && <p className="text-sm font-semibold text-amber-950">Publish verified coverage before enabling road-based checkout.</p>}
+                <p className="text-sm text-stone-700">Coverage alone does not confirm that customers can order. Checkout also checks opening hours, eligible items, pricing and rider capacity for the selected address and time.</p>
+                <div className="flex flex-wrap gap-2">
+                    <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Zones, products &amp; schedules</a>
+                    {status.published_id && <a href="#coverage-checkout-mode" className={`${control} inline-flex items-center text-stone-900`}>Checkout settings</a>}
+                    <Link href="/admin/delivery-dispatch" className={`${control} inline-flex items-center text-stone-900`}>Delivery dispatch</Link>
+                </div>
+            </div>
+            <details key={String(alreadyPublished)} className="rounded-xl border border-stone-200 bg-white p-3 text-stone-900">
+                <summary className="min-h-11 cursor-pointer content-center font-semibold">Advanced routing diagnostics</summary>
+                <div className="space-y-2 pt-2 text-sm text-stone-800">
+                    <p>Branch location: {center ? "Available" : "Required"}</p>
+                    <p>PostGIS spatial schema: Ready</p>
+                    <p>Routing service: {status.routing_configured === undefined ? "Unknown" : status.routing_configured ? "Configured" : "Missing"}</p>
+                    <p>Routing profile: {status.routing_verified === true ? "Verified" : status.routing_verified === false ? "Not verified" : "Unknown"}</p>
+                    <p>Draft road geometry: {status.draft_has_verified_geometry === true ? "Verified geometry available" : status.draft_has_verified_geometry === false ? "No verified geometry" : "Unknown"}</p>
+                    {status.routing_configured !== true || status.routing_verified !== true || status.draft_has_verified_geometry !== true ? <>
+                        <p>{status.routing_configured !== true ? "Check the road routing service configuration." : status.routing_verified !== true
+                            ? "Verify measured two-wheeler routes before enabling live coverage."
+                            : "Check the routing service, dataset and branch pin, then regenerate."} Unverified estimates cannot enable delivery.</p>
+                        <ul className="list-disc space-y-1 pl-5 [overflow-wrap:anywhere]"><li>GOKUL_DELIVERY_VALHALLA_URL</li><li>GOKUL_DELIVERY_VALHALLA_DATASET</li><li>GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED</li></ul>
+                    </> : <p className="font-medium text-emerald-900">Routing verification is complete.</p>}
+                </div>
+            </details>
         </div>
         {center ? <DeliveryMap key={String(drawing)} center={center} boundary={drawing} points={points} features={displayed}
             readOnly={!drawing || busy} onPick={pick} onMovePoint={busy ? undefined : (index, point) => setPoints(current => current.map((p, i) => i === index ? point : p))} />
@@ -341,7 +363,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
             const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
             const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
-            return <form className="flex flex-wrap items-end gap-3"
+            return <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
                 onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
                         pilot: values.mode === "PILOT", rideMins: Number(values.rideMins),
