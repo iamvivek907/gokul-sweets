@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -574,15 +575,10 @@ VALUES (?,(now() AT TIME ZONE 'Asia/Kolkata')::date,'00:00','23:59:59',1,false)
         actor.setUsername("owner");
         when(staff.getCurrentStaff()).thenReturn(actor);
         var flags = new EnhancementProperties();
+        var economics = new DeliveryEconomicsService(flags, java.time.Clock.systemUTC());
         var controller =
                 new RoadTopologyController(
-                        generation,
-                        lookup(450),
-                        staff,
-                        jdbc,
-                        null,
-                        new DeliveryEconomicsService(flags, java.time.Clock.systemUTC()),
-                        flags);
+                        generation, lookup(450), staff, jdbc, null, economics, flags);
         flags.setDeliveryEconomics(false);
         flags.setDeliveryDispatchPilot(false);
         assertThat(controller.status(branch))
@@ -605,8 +601,77 @@ VALUES (?,(now() AT TIME ZONE 'Asia/Kolkata')::date,'00:00','23:59:59',1,false)
                         "capacity_today",
                         jdbc.queryForObject(
                                 "SELECT (now() AT TIME ZONE 'Asia/Kolkata')::time < time"
-                                    + " '23:59:59'",
+                                        + " '23:59:59'",
                                 Boolean.class));
+        // Operational pauses and product availability must not invalidate reviewed geography.
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(controller.status(branch))
+                .containsEntry("branch_accepting_orders", false)
+                .containsEntry("boundary_ready", true)
+                .containsEntry("products_ready", true)
+                .containsEntry("eligible_zone_ready", false)
+                .containsEntry("capacity_today", false);
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        jdbc.update("UPDATE branch_products SET available=false WHERE branch_id=?", branch);
+        var unavailable = controller.status(branch);
+        assertThat(unavailable)
+                .containsEntry("branch_accepting_orders", true)
+                .containsEntry("boundary_ready", true)
+                .containsEntry("products_ready", false)
+                .containsEntry("eligible_zone_ready", false)
+                .containsEntry("capacity_today", false);
+        assertThat(unavailable.get("within_hours"))
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                "SELECT (now() AT TIME ZONE 'Asia/Kolkata')::time < time"
+                                        + " '23:59:59'",
+                                Boolean.class));
+        jdbc.update("UPDATE branch_products SET available=true WHERE branch_id=?", branch);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=true WHERE id=?", zone);
+        assertThat(controller.status(branch))
+                .containsEntry("zone_unpaused_ready", false)
+                .containsEntry("boundary_ready", true)
+                .containsEntry("eligible_zone_ready", false);
+        jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone);
+
+        flags.setDeliveryEconomics(true);
+        ReflectionTestUtils.setField(economics, "version", "reviewed");
+        ReflectionTestUtils.setField(economics, "costValidUntil", "2099-12-31");
+        for (String field :
+                List.of(
+                        "foodRate",
+                        "packaging",
+                        "labour",
+                        "waste",
+                        "paymentRate",
+                        "journey",
+                        "remedy",
+                        "feeFloor",
+                        "minimumContribution")) {
+            ReflectionTestUtils.setField(economics, field, BigDecimal.ZERO);
+        }
+        ReflectionTestUtils.setField(economics, "feeCap", new BigDecimal("40"));
+        jdbc.update(
+                """
+INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order)
+SELECT ?,tier,true,50,0 FROM generate_series(1,3) AS slots(tier)
+ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
+""",
+                branch);
+        assertThat(controller.status(branch))
+                .containsEntry("pricing_ready", false)
+                .containsEntry("incompatible_pricing_tiers", List.of(1, 2, 3));
+        jdbc.update("UPDATE branch_zone_tiers SET fee=40 WHERE branch_id=? AND tier=1", branch);
+        assertThat(controller.status(branch))
+                .containsEntry("pricing_ready", true)
+                .containsEntry("incompatible_pricing_tiers", List.of(2, 3));
+        jdbc.update(
+                "UPDATE branch_zone_tiers SET enabled=false WHERE branch_id=? AND tier=1", branch);
+        assertThat(controller.status(branch))
+                .containsEntry("pricing_ready", false)
+                .containsEntry("incompatible_pricing_tiers", List.of(2, 3));
+        jdbc.update("UPDATE branch_zone_tiers SET enabled=true,fee=0 WHERE branch_id=?", branch);
+        flags.setDeliveryEconomics(false);
         var pricing =
                 new ZoneGenerationService.PricingPolicy(
                         "PUBLISHED_TIER",

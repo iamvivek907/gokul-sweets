@@ -86,30 +86,63 @@ LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slo
             boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
             value.put("boundary_required", boundaryRequired);
             value.put("cost_status", costStatus);
-            value.put(
-                    "pricing_ready",
-                    flags.isDeliveryEconomics() ? fixed || "READY".equals(costStatus) : !pilot);
+            boolean pricingReady =
+                    flags.isDeliveryEconomics() ? fixed || "READY".equals(costStatus) : !pilot;
+            List<Integer> incompatibleTiers = List.of();
+            if (pilot && !fixed && pricingReady) {
+                var publishedTiers =
+                        jdbc.queryForList(
+                                """
+SELECT DISTINCT z.tier,coalesce(t.fee,0) AS fee
+FROM branch_zone_jobs j JOIN branch_zones z ON z.version_id=j.published_id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=j.branch_id AND t.tier=z.tier
+WHERE j.branch_id=? AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+ORDER BY z.tier
+""",
+                                branch);
+                incompatibleTiers =
+                        publishedTiers.stream()
+                                .filter(
+                                        t ->
+                                                !economics.strictTierFeeCompatible(
+                                                        (java.math.BigDecimal) t.get("fee")))
+                                .map(t -> ((Number) t.get("tier")).intValue())
+                                .toList();
+                pricingReady =
+                        incompatibleTiers.isEmpty()
+                                || incompatibleTiers.size() < publishedTiers.size();
+            }
+            value.put("pricing_ready", pricingReady);
+            value.put("incompatible_pricing_tiers", incompatibleTiers);
             value.put("checkout_enabled", flags.deliveryCheckoutReady());
             value.putAll(
                     jdbc.queryForMap(
                             """
-WITH configured AS (
- SELECT z.id,z.opens_at,z.closes_at,b.opening_time,b.closing_time
- FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
- WHERE b.id=? AND b.active AND b.operational AND z.active AND NOT z.rider_paused
+WITH branch_state AS (
+ SELECT b.*, (b.active AND b.operational
  AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
- AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
- AND EXISTS (SELECT 1 FROM delivery_zone_products zp
+ AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)) AS accepting
+ FROM branches b WHERE b.id=?
+), active_zones AS (
+ SELECT z.id,z.opens_at,z.closes_at,b.opening_time,b.closing_time,b.accepting,z.rider_paused,
+ EXISTS (SELECT 1 FROM delivery_zone_products zp
     JOIN branch_products bp ON bp.branch_id=b.id AND bp.product_id=zp.product_id AND bp.available
     JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
-    WHERE zp.zone_id=z.id)
+    WHERE zp.zone_id=z.id) AS has_products,
+ EXISTS (SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=z.id AND d.reviewed) AS reviewed
+ FROM delivery_zones z JOIN branch_state b ON b.id=z.branch_id WHERE z.active
+), configured AS (
+ SELECT * FROM active_zones WHERE accepting AND NOT rider_paused AND has_products
 ), eligible AS (
- SELECT c.* FROM configured c WHERE NOT ? OR EXISTS (
-   SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=c.id AND d.reviewed)
+ SELECT * FROM configured WHERE NOT ? OR reviewed
 ), clock AS (SELECT now() AT TIME ZONE 'Asia/Kolkata' AS local_now)
 SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
- EXISTS (SELECT 1 FROM eligible) AS boundary_ready,
- EXISTS (SELECT 1 FROM configured e CROSS JOIN clock c
+ EXISTS (SELECT 1 FROM branch_state WHERE accepting) AS branch_accepting_orders,
+ EXISTS (SELECT 1 FROM active_zones) AS active_zone_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE NOT rider_paused) AS zone_unpaused_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE has_products) AS products_ready,
+ EXISTS (SELECT 1 FROM active_zones WHERE reviewed) AS boundary_ready,
+ EXISTS (SELECT 1 FROM active_zones e CROSS JOIN clock c
     WHERE c.local_now::time>=e.opens_at AND c.local_now::time<e.closes_at
     AND c.local_now::time>=e.opening_time AND c.local_now::time<e.closing_time) AS within_hours,
  EXISTS (SELECT 1 FROM eligible e JOIN delivery_capacity_windows w ON w.zone_id=e.id CROSS JOIN clock c

@@ -6,6 +6,10 @@ import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.order.service.model.OrderCalculationResult;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.core.io.support.ResourcePropertySource;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
@@ -91,6 +95,68 @@ class DeliveryEconomicsServiceTest {
         assertThrows(
                 IllegalStateException.class,
                 () -> service.assessPublishedTier(price("250"), new BigDecimal("20")));
+    }
+
+    @Test
+    void missingCostsFromApplicationPropertiesDoNotMasqueradeAsExplicitZero() throws Exception {
+        var environment =
+                new MockEnvironment()
+                        .withProperty("DELIVERY_ECONOMICS_VERSION", "reviewed")
+                        .withProperty("DELIVERY_ECONOMICS_COST_VALID_UNTIL", "2099-12-31");
+        environment
+                .getPropertySources()
+                .addLast(new ResourcePropertySource("classpath:application.properties"));
+        flags.setDeliveryEconomics(true);
+        assertCostBinding(environment, false);
+
+        for (String key :
+                List.of(
+                        "FOOD_COST_RATE",
+                        "PACKAGING_COST",
+                        "LABOUR_COST",
+                        "WASTE_COST",
+                        "PAYMENT_COST_RATE",
+                        "JOURNEY_COST",
+                        "REMEDY_COST",
+                        "FEE_FLOOR",
+                        "FEE_CAP",
+                        "MINIMUM_CONTRIBUTION")) {
+            environment.setProperty("DELIVERY_ECONOMICS_" + key, "0");
+        }
+        assertCostBinding(environment, true);
+        environment.setProperty("DELIVERY_ECONOMICS_PACKAGING_COST", "");
+        assertCostBinding(environment, false);
+    }
+
+    private void assertCostBinding(MockEnvironment environment, boolean known) {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.setEnvironment(environment);
+            context.registerBean(EnhancementProperties.class, () -> flags);
+            context.registerBean(java.time.Clock.class, java.time.Clock::systemUTC);
+            context.registerBean(PropertySourcesPlaceholderConfigurer.class);
+            context.register(DeliveryEconomicsService.class);
+            context.refresh();
+            var configured = context.getBean(DeliveryEconomicsService.class);
+            assertEquals(known ? "READY" : "MISSING_COST_INPUTS", configured.configurationStatus());
+            var fixed = configured.assessPublishedTier(price("250"), new BigDecimal("20"));
+            assertTrue(fixed.viable());
+            assertEquals(new BigDecimal("20.00"), fixed.fee());
+            assertEquals(known, fixed.costsKnown());
+            if (!known) {
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> configured.assess(price("250"), new BigDecimal("20")));
+            }
+        }
+    }
+
+    @Test
+    void tierCompatibilityUsesStrictCheckoutFeeCapOnly() {
+        configure();
+        assertTrue(service.strictTierFeeCompatible(new BigDecimal("40.00")));
+        assertFalse(service.strictTierFeeCompatible(new BigDecimal("40.01")));
+        assertTrue(service.assessPublishedTier(price("250"), new BigDecimal("50")).viable());
+        assertFalse(service.assess(price("250"), new BigDecimal("50")).viable());
     }
 
     @Test

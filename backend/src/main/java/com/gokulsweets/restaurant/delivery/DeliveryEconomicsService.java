@@ -24,34 +24,34 @@ public class DeliveryEconomicsService {
     @Value("${delivery.economics.version:}")
     private String version;
 
-    @Value("${delivery.economics.food-cost-rate:0}")
+    @Value("${delivery.economics.food-cost-rate:}")
     private BigDecimal foodRate;
 
-    @Value("${delivery.economics.packaging-cost:0}")
+    @Value("${delivery.economics.packaging-cost:}")
     private BigDecimal packaging;
 
-    @Value("${delivery.economics.labour-cost:0}")
+    @Value("${delivery.economics.labour-cost:}")
     private BigDecimal labour;
 
-    @Value("${delivery.economics.waste-cost:0}")
+    @Value("${delivery.economics.waste-cost:}")
     private BigDecimal waste;
 
-    @Value("${delivery.economics.payment-cost-rate:0}")
+    @Value("${delivery.economics.payment-cost-rate:}")
     private BigDecimal paymentRate;
 
-    @Value("${delivery.economics.journey-cost:0}")
+    @Value("${delivery.economics.journey-cost:}")
     private BigDecimal journey;
 
-    @Value("${delivery.economics.remedy-cost:0}")
+    @Value("${delivery.economics.remedy-cost:}")
     private BigDecimal remedy;
 
-    @Value("${delivery.economics.fee-floor:0}")
+    @Value("${delivery.economics.fee-floor:}")
     private BigDecimal feeFloor;
 
-    @Value("${delivery.economics.fee-cap:0}")
+    @Value("${delivery.economics.fee-cap:}")
     private BigDecimal feeCap;
 
-    @Value("${delivery.economics.minimum-contribution:0}")
+    @Value("${delivery.economics.minimum-contribution:}")
     private BigDecimal minimumContribution;
 
     /**
@@ -151,7 +151,8 @@ public class DeliveryEconomicsService {
                         feeCap,
                         minimumContribution
                     }) {
-                if (input == null || input.signum() < 0) return "INVALID_COST_POLICY";
+                if (input == null) return "MISSING_COST_INPUTS";
+                if (input.signum() < 0) return "INVALID_COST_POLICY";
             }
             return foodRate.compareTo(BigDecimal.ONE) > 0
                             || paymentRate.compareTo(BigDecimal.ONE) > 0
@@ -161,6 +162,14 @@ public class DeliveryEconomicsService {
         } finally {
             MethodTiming.finish(started, DeliveryEconomicsService.class, "configurationStatus()");
         }
+    }
+
+    /** Checks the cart-independent part of strict pricing using checkout's rounding rule. */
+    public boolean strictTierFeeCompatible(BigDecimal roadFee) {
+        return "READY".equals(configurationStatus())
+                && roadFee != null
+                && roadFee.signum() >= 0
+                && money(feeFloor.max(roadFee)).compareTo(feeCap) <= 0;
     }
 
     /**

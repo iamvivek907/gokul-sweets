@@ -26,6 +26,7 @@ try {
     let branchRace = false;
     let routingReady = false;
     let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0, economicsDisabled = false, boundaryReady = true, tierEnabled = true;
+    let branchAccepting = true, productsReady = true, incompatiblePricingTiers = [];
     let published = false, coverageStatus = "ACTIVE", tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
     const tierReload = new Promise(resolve => {releaseTierReload = resolve;});
     let draftVersion = "draft-2", publishedVersion;
@@ -52,7 +53,7 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",cost_status:economicsDisabled?"DISABLED":"MISSING_COST_VERSION",checkout_enabled:true,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady,within_hours:true,capacity_today:boundaryReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
         if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
@@ -297,6 +298,16 @@ try {
     await policy.getByText("Existing locality-based pricing is used at checkout.",{exact:true}).waitFor();
     assert.equal(await policy.getByRole("alert").count(),0);
     coverageStatus="ACTIVE"; economicsDisabled=false; boundaryReady=true;
+    branchAccepting=false; productsReady=false; incompatiblePricingTiers=[1,2];
+    await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readiness.getByText("Branch closed or checkout paused",{exact:true}).waitFor();
+    await readiness.getByText("No eligible products available",{exact:true}).waitFor();
+    await readiness.getByText("Tier fees exceed cap",{exact:true}).waitFor();
+    await policy.getByText("Saved delivery fees exceed the strict fee cap for:",{exact:false}).waitFor();
+    assert.equal(await readiness.getByText("Review a zone boundary",{exact:true}).count(),0);
+    assert.equal(await readiness.getByText("Outside configured hours",{exact:true}).count(),0);
+    assert.equal(await readiness.getByRole("link",{name:"Review zone coverage map"}).count(),0);
+    branchAccepting=true; productsReady=true; incompatiblePricingTiers=[];
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
     await reviewPrices.click();
     assert.equal(pricingWrites,0,"opening the review never approves pricing");

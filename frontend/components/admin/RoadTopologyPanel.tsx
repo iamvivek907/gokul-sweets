@@ -25,8 +25,8 @@ type Status = {
     mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
     coverage_status?: keyof typeof coverageLabels; published_expires_at_ms?: number;
     routing_configured?: boolean; routing_verified?: boolean; draft_has_verified_geometry?: boolean;
-    pricing_mode?: "STRICT_COST" | "PUBLISHED_TIER"; pricing_ready?: boolean; cost_status?: string;
-    checkout_enabled?: boolean; eligible_zone_ready?: boolean; boundary_required?: boolean; boundary_ready?: boolean; within_hours?: boolean; capacity_today?: boolean;
+    pricing_mode?: "STRICT_COST" | "PUBLISHED_TIER"; pricing_ready?: boolean; cost_status?: string; incompatible_pricing_tiers?: number[];
+    checkout_enabled?: boolean; branch_accepting_orders?: boolean; active_zone_ready?: boolean; zone_unpaused_ready?: boolean; products_ready?: boolean; eligible_zone_ready?: boolean; boundary_required?: boolean; boundary_ready?: boolean; within_hours?: boolean; capacity_today?: boolean;
 };
 
 const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up to 30 min"];
@@ -257,13 +257,21 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const fixedPricing = approvedPricing && status.mode === "PILOT";
     const economicsDisabled = status.cost_status === "DISABLED";
     const legacyPricing = status.mode === "SHADOW" && economicsDisabled;
+    const incompatiblePricingTiers = status.incompatible_pricing_tiers ?? [];
+    const incompatiblePricingText = incompatiblePricingTiers.length > 0
+        ? `Saved delivery fees exceed the strict fee cap for: ${incompatiblePricingTiers.map(t => tiers[t-1]).join(", ")}. Review those tier fees or the strict pricing policy.`
+        : undefined;
     const readinessRows: [string, boolean | undefined, string][] = [
         ["Checkout feature",status.checkout_enabled,"Not enabled"],
-        ["Eligible delivery zone & products",status.eligible_zone_ready,"Check zone, products and boundary"],
-        ...(status.boundary_required === false ? [] : [["Reviewed address boundary",status.boundary_ready,"Review a zone boundary"] as [string, boolean | undefined, string]]),
-        ["Operating hours right now",status.within_hours,"Outside configured hours"],
-        ["Upcoming capacity today",status.capacity_today,"Check schedule and riders"],
-        ["Delivery pricing",status.pricing_ready,"Action required"],
+        ["Branch accepting orders",status.branch_accepting_orders,"Branch closed or checkout paused"],
+        ["Active delivery zone",status.active_zone_ready,"Enable a delivery zone"],
+        ["Zone delivery enabled",status.zone_unpaused_ready,"All active zones paused"],
+        ["Eligible products",status.products_ready,"No eligible products available"],
+        ...(status.boundary_required === false ? [] : [["Reviewed address boundary",status.boundary_ready,status.active_zone_ready === false ? "No active zone" : "Review a zone boundary"] as [string, boolean | undefined, string]]),
+        ["Operating hours right now",status.within_hours,status.active_zone_ready === false ? "No active zone hours" : "Outside configured hours"],
+        ["Eligible delivery zone & products",status.eligible_zone_ready,"No zone meets all requirements"],
+        ["Upcoming capacity today",status.capacity_today,"No bookable windows"],
+        ["Delivery pricing",status.pricing_ready,incompatiblePricingText ? "Tier fees exceed cap" : "Action required"],
     ];
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header>
@@ -305,9 +313,10 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     <dt>{label}</dt><dd className={`rounded-md px-2 py-1 font-semibold ${fresh && value===true ? "bg-emerald-50 text-emerald-950" : "bg-amber-50 text-amber-950"}`}>
                         {!fresh || value===undefined ? "Not confirmed" : value ? "Ready" : problem}</dd>
                 </div>)}</dl>
+                {fresh && incompatiblePricingText && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{incompatiblePricingText}</p>}
                 <div className="flex flex-wrap gap-2">
                     <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Zones, products &amp; schedules</a>
-                    {fresh && status.boundary_required && status.boundary_ready === false && <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Review zone coverage map</a>}
+                    {fresh && status.boundary_required && status.boundary_ready === false && status.active_zone_ready !== false && <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Review zone coverage map</a>}
                     {status.published_id && <a href="#coverage-pricing" className={`${control} inline-flex items-center text-stone-900`}>Delivery pricing</a>}
                     {status.published_id && <a href="#coverage-checkout-mode" className={`${control} inline-flex items-center text-stone-900`}>Checkout settings</a>}
                     <Link href="/admin/delivery-dispatch" className={`${control} inline-flex items-center text-stone-900`}>Delivery dispatch</Link>
@@ -382,7 +391,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         {status.published_id && <section id="coverage-pricing" className="scroll-mt-28 space-y-3 rounded-xl border border-stone-200 p-4 text-stone-900" aria-label="Delivery pricing policy">
             <h3 className="text-lg font-bold">Delivery pricing</h3>
             <p className="text-sm">{!fresh ? "Refreshing pricing settings…" : fixedPricing ? "Published tier fees and minimums are used at checkout." : legacyPricing ? "Existing locality-based pricing is used at checkout." : "Strict cost policy is used at checkout."}</p>
-            {fresh && status.pricing_ready === false && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">{economicsDisabled ? "Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout." : "Delivery pricing is not ready. The owner can approve the saved tier prices or restore valid cost inputs."}</p>}
+            {fresh && status.pricing_ready === false && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">{economicsDisabled ? "Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout." : incompatiblePricingText ?? "Delivery pricing is not ready. The owner can approve the saved tier prices or restore valid cost inputs."}</p>}
             {fixedPricing && status.cost_status !== "READY" && <p className="text-sm text-stone-700">Cost estimates are unavailable; contribution reporting will exclude orders without a verified cost snapshot.</p>}
             {canReset && status.pricing_mode && <>
                 {!pricingReview && <div className="flex flex-wrap gap-2">
