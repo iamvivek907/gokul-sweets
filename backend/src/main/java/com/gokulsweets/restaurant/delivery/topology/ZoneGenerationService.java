@@ -67,7 +67,12 @@ coalesce(ST_Multi(ST_CollectionExtract(ST_ReducePrecision(ST_MakeValid(ST_SetSRI
 
     /** Snapshot of the settings and pricing mode shown when a tier edit started. */
     public record TierBaseline(
-            boolean enabled, BigDecimal fee, BigDecimal minimum, String pricingMode) {}
+            boolean enabled,
+            BigDecimal fee,
+            BigDecimal minimum,
+            String pricingMode,
+            UUID publishedVersion,
+            Long pricingRevision) {}
 
     /** Confirmation ties publication and rollback to the draft the supervisor reviewed. */
     public record Publication(UUID expectedDraft, boolean rollback) {}
@@ -791,8 +796,9 @@ ORDER BY least(j.branch_id,e.other_branch),greatest(j.branch_id,e.other_branch),
                     jdbc.queryForObject(
                             """
 SELECT coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0),
-       coalesce(p.pricing_mode,'STRICT_COST')
+       coalesce(p.pricing_mode,'STRICT_COST'),j.published_id,coalesce(p.pricing_revision,0)
 FROM branches b LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
+LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
 LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=?
 WHERE b.id=?
 """,
@@ -801,7 +807,9 @@ WHERE b.id=?
                                             rs.getBoolean(1),
                                             rs.getBigDecimal(2),
                                             rs.getBigDecimal(3),
-                                            rs.getString(4)),
+                                            rs.getString(4),
+                                            rs.getObject(5, UUID.class),
+                                            rs.getLong(6)),
                             tier,
                             branch);
             boolean fixed = "PUBLISHED_TIER".equals(current.pricingMode());
@@ -814,14 +822,16 @@ WHERE b.id=?
                         HttpStatus.FORBIDDEN,
                         "Only the owner can edit approved fees and minimums.");
             var expected = input.expected();
-            if ((fixed && expected == null)
-                    || (expected != null
-                            && (expected.enabled() != current.enabled()
-                                    || expected.fee() == null
-                                    || expected.minimum() == null
-                                    || expected.fee().compareTo(current.fee()) != 0
-                                    || expected.minimum().compareTo(current.minimum()) != 0
-                                    || !current.pricingMode().equals(expected.pricingMode()))))
+            if (expected == null
+                    || current.publishedVersion() == null
+                    || !current.publishedVersion().equals(expected.publishedVersion())
+                    || !current.pricingRevision().equals(expected.pricingRevision())
+                    || expected.enabled() != current.enabled()
+                    || expected.fee() == null
+                    || expected.minimum() == null
+                    || expected.fee().compareTo(current.fee()) != 0
+                    || expected.minimum().compareTo(current.minimum()) != 0
+                    || !current.pricingMode().equals(expected.pricingMode()))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Tier settings changed. Refresh and review again.");
             jdbc.update(

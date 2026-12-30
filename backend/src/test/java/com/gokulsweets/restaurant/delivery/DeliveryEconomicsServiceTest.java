@@ -59,7 +59,7 @@ class DeliveryEconomicsServiceTest {
         var assessment = service.assess(price("100"));
         assertTrue(assessment.viable());
         assertEquals(new BigDecimal("15.00"), assessment.fee());
-        assertEquals(new BigDecimal("16.00"), assessment.contribution());
+        assertEquals(new BigDecimal("15.70"), assessment.contribution());
     }
 
     @Test
@@ -166,8 +166,75 @@ class DeliveryEconomicsServiceTest {
         assertTrue(fixed.viable());
         assertTrue(fixed.costsKnown());
         assertEquals(new BigDecimal("45.00"), fixed.fee());
-        assertEquals(new BigDecimal("46.00"), fixed.contribution());
+        assertEquals(new BigDecimal("45.10"), fixed.contribution());
         assertFalse(service.assess(price("100"), new BigDecimal("45")).viable());
+    }
+
+    @Test
+    void impossibleStrictPolicyDoesNotDisableFixedPricing() {
+        configure();
+        set("foodRate", "1");
+        set("paymentRate", "0");
+        assertEquals("IMPOSSIBLE_COST_POLICY", service.configurationStatus());
+        assertFalse(service.strictTierFeeCompatible(BigDecimal.ZERO));
+        assertThrows(IllegalStateException.class, () -> service.assess(price("1000")));
+        assertTrue(service.assessPublishedTier(price("1000"), BigDecimal.TEN).viable());
+        set("feeCap", "67");
+        assertEquals("READY", service.configurationStatus());
+        assertEquals(new BigDecimal("67.00"), service.assess(price("1000")).fee());
+    }
+
+    @Test
+    void fullPaymentCostIncludesDeliveryAndCustomerSurcharge() {
+        configure();
+        var fixed =
+                service.assessPublishedTier(
+                        price("500"), new BigDecimal("50"), new BigDecimal("2"));
+        assertEquals(new BigDecimal("50.00"), fixed.fee());
+        assertEquals(new BigDecimal("11.22"), fixed.paymentCost());
+        set("minimumContribution", "41");
+        assertFalse(service.assess(price("100")).viable());
+        set("feeCap", "50");
+        assertEquals(new BigDecimal("40.82"), service.assess(price("100")).fee());
+        var strict = service.assess(price("100"), BigDecimal.ZERO, new BigDecimal("2"));
+        assertTrue(strict.viable());
+        assertEquals(new BigDecimal("40.87"), strict.fee());
+        assertEquals(new BigDecimal("41.00"), strict.contribution());
+    }
+
+    @Test
+    void extremeProcessingRateStillFindsExactLowestPaise() {
+        configure();
+        for (String field :
+                List.of(
+                        "foodRate",
+                        "packaging",
+                        "labour",
+                        "waste",
+                        "journey",
+                        "remedy",
+                        "feeFloor")) set(field, "0");
+        set("paymentRate", "0.90");
+        set("feeCap", "200");
+        set("minimumContribution", "2.50");
+        BigDecimal expected = null;
+        for (int cents = 0; cents <= 20000; cents++) {
+            BigDecimal fee = BigDecimal.valueOf(cents, 2);
+            BigDecimal base = new BigDecimal("100").add(fee);
+            BigDecimal surcharge =
+                    base.multiply(new BigDecimal("0.10"))
+                            .setScale(2, java.math.RoundingMode.HALF_UP);
+            BigDecimal processing =
+                    base.add(surcharge)
+                            .multiply(new BigDecimal("0.90"))
+                            .setScale(2, java.math.RoundingMode.HALF_UP);
+            if (base.subtract(processing).compareTo(new BigDecimal("2.50")) >= 0) {
+                expected = fee;
+                break;
+            }
+        }
+        assertNotNull(expected);
+        assertEquals(expected, service.assess(price("100"), BigDecimal.ZERO, BigDecimal.TEN).fee());
     }
 
     @Test

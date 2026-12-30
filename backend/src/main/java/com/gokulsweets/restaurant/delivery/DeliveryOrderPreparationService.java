@@ -178,12 +178,18 @@ public class DeliveryOrderPreparationService {
             if (road != null && price.subtotal().compareTo(road.minimum()) < 0)
                 throw new MinimumOrderException(
                         "This delivery area requires a cart subtotal of ₹" + road.minimum() + ".");
+            // Read the same customer-visible surcharge rate that the final total will use.
+            var surchargeRate =
+                    calculation
+                            .withPaymentFee(price, branch, java.math.BigDecimal.ZERO, collectTax)
+                            .paymentFeeRate();
             var assessment =
                     road == null
-                            ? economics.assess(price)
+                            ? economics.assess(price, null, surchargeRate)
                             : road.publishedTierPricing()
-                                    ? economics.assessPublishedTier(price, road.fee())
-                                    : economics.assess(price, road.fee());
+                                    ? economics.assessPublishedTier(
+                                            price, road.fee(), surchargeRate)
+                                    : economics.assess(price, road.fee(), surchargeRate);
             if (!assessment.viable()) throw new IllegalStateException(assessment.alternative());
             return new Prepared(
                     validated,

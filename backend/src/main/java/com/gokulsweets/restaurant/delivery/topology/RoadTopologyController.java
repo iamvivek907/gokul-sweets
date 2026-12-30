@@ -343,7 +343,7 @@ ON CONFLICT(branch_id,product_id) DO UPDATE SET max_ride_mins=excluded.max_ride_
             var rows =
                     jdbc.queryForList(
                             """
-SELECT v.branch_id,z.tier FROM branch_zones z JOIN branch_zone_versions v ON v.id=z.version_id
+SELECT v.branch_id,z.tier,z.version_id FROM branch_zones z JOIN branch_zone_versions v ON v.id=z.version_id
 WHERE z.id=?
 """,
                             zoneId);
@@ -351,6 +351,13 @@ WHERE z.id=?
             long branch = ((Number) rows.getFirst().get("branch_id")).longValue();
             staff.requireBranchAccess(branch);
             var actor = staff.getCurrentStaff();
+            if (input != null
+                    && input.expected() != null
+                    && !rows.getFirst()
+                            .get("version_id")
+                            .equals(input.expected().publishedVersion()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Coverage changed. Refresh and review again.");
             generation.tier(
                     branch,
                     ((Number) rows.getFirst().get("tier")).intValue(),

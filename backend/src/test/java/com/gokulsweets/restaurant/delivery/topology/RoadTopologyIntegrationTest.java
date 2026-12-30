@@ -59,6 +59,40 @@ class RoadTopologyIntegrationTest {
     @Autowired RoadTopologySettings settings;
     @Autowired DeliveryEconomicsService liveEconomics;
 
+    private ZoneGenerationService.TierBaseline tierBaseline(
+            long branch, boolean enabled, BigDecimal fee, BigDecimal minimum, String mode) {
+        var status = generation.status(branch);
+        return new ZoneGenerationService.TierBaseline(
+                enabled,
+                fee,
+                minimum,
+                mode,
+                (UUID) status.get("published_id"),
+                ((Number) status.get("pricing_revision")).longValue());
+    }
+
+    private ZoneGenerationService.TierBaseline currentTierBaseline(long branch, int tier) {
+        return jdbc.queryForObject(
+                """
+SELECT coalesce(t.enabled,true),coalesce(t.fee,0),coalesce(t.min_order,0),
+       coalesce(p.pricing_mode,'STRICT_COST'),j.published_id,coalesce(p.pricing_revision,0)
+FROM branches b LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
+LEFT JOIN branch_zone_jobs j ON j.branch_id=b.id
+LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=?
+WHERE b.id=?
+""",
+                (rs, n) ->
+                        new ZoneGenerationService.TierBaseline(
+                                rs.getBoolean(1),
+                                rs.getBigDecimal(2),
+                                rs.getBigDecimal(3),
+                                rs.getString(4),
+                                rs.getObject(5, UUID.class),
+                                rs.getLong(6)),
+                tier,
+                branch);
+    }
+
     private long pricingRevision(long branch) {
         return ((Number) generation.status(branch).get("pricing_revision")).longValue();
     }
@@ -406,7 +440,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         generation.tier(
                 branch,
                 1,
-                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.TEN, BigDecimal.TEN, currentTierBaseline(branch, 1)),
                 "test",
                 true);
         var lookup = lookup(450);
@@ -447,8 +482,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         true,
                         new BigDecimal("50"),
                         BigDecimal.TEN,
-                        new ZoneGenerationService.TierBaseline(
-                                true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER")),
+                        tierBaseline(
+                                branch, true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER")),
                 "owner",
                 true);
         assertThatThrownBy(
@@ -475,10 +510,35 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         true,
                         BigDecimal.TEN,
                         BigDecimal.TEN,
-                        new ZoneGenerationService.TierBaseline(
-                                true, new BigDecimal("50"), BigDecimal.TEN, "PUBLISHED_TIER")),
+                        tierBaseline(
+                                branch,
+                                true,
+                                new BigDecimal("50"),
+                                BigDecimal.TEN,
+                                "PUBLISHED_TIER")),
                 "owner",
                 true);
+        var priorFood = ReflectionTestUtils.getField(liveEconomics, "foodRate");
+        var priorPackaging = ReflectionTestUtils.getField(liveEconomics, "packaging");
+        try {
+            ReflectionTestUtils.setField(liveEconomics, "foodRate", BigDecimal.ONE);
+            ReflectionTestUtils.setField(liveEconomics, "packaging", new BigDecimal("60"));
+            assertThat(liveEconomics.configurationStatus()).isEqualTo("IMPOSSIBLE_COST_POLICY");
+            assertThatThrownBy(
+                            () ->
+                                    generation.pricing(
+                                            branch,
+                                            new ZoneGenerationService.PricingPolicy(
+                                                    "STRICT_COST",
+                                                    List.of(),
+                                                    pricingRevision(branch)),
+                                            "owner"))
+                    .hasMessageContaining("Strict pricing is not ready");
+            assertThat(generation.status(branch)).containsEntry("pricing_mode", "PUBLISHED_TIER");
+        } finally {
+            ReflectionTestUtils.setField(liveEconomics, "foodRate", priorFood);
+            ReflectionTestUtils.setField(liveEconomics, "packaging", priorPackaging);
+        }
         generation.pricing(
                 branch,
                 new ZoneGenerationService.PricingPolicy(
@@ -494,7 +554,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         generation.tier(
                 branch,
                 1,
-                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.TEN, BigDecimal.TEN, currentTierBaseline(branch, 1)),
                 "owner",
                 true);
         generation.pricing(
@@ -532,9 +593,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         null,
                         new DeliveryEconomicsService(flags, java.time.Clock.systemUTC()),
                         flags);
-        var baseline =
-                new ZoneGenerationService.TierBaseline(
-                        true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
+        var baseline = tierBaseline(branch, true, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
         assertThatThrownBy(
                         () ->
                                 controller.tier(
@@ -547,9 +606,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         controller.tier(
                 zone,
                 new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN, baseline));
-        var paused =
-                new ZoneGenerationService.TierBaseline(
-                        false, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
+        var paused = tierBaseline(branch, false, BigDecimal.TEN, BigDecimal.TEN, "PUBLISHED_TIER");
         role.setName("OWNER_ADMIN");
         controller.tier(
                 zone,
@@ -564,8 +621,8 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                                                 true, BigDecimal.TEN, BigDecimal.TEN, paused)))
                 .isInstanceOf(ResponseStatusException.class);
         var updated =
-                new ZoneGenerationService.TierBaseline(
-                        false, BigDecimal.valueOf(20), BigDecimal.TEN, "PUBLISHED_TIER");
+                tierBaseline(
+                        branch, false, BigDecimal.valueOf(20), BigDecimal.TEN, "PUBLISHED_TIER");
         controller.tier(
                 zone,
                 new ZoneGenerationService.Tier(
@@ -587,6 +644,53 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .isInstanceOfSatisfying(
                         ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        var beforePublication = currentTierBaseline(branch, 1);
+        UUID next = generation.override(branch, 1, square(26, 84, .025), version, "owner");
+        generation.publish(branch, new ZoneGenerationService.Publication(next, false), "owner");
+        long newZone =
+                jdbc.queryForObject(
+                        "SELECT id FROM branch_zones WHERE version_id=? AND tier=1",
+                        Long.class,
+                        next);
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                false,
+                                                BigDecimal.valueOf(20),
+                                                BigDecimal.TEN,
+                                                beforePublication)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        var current = currentTierBaseline(branch, 1);
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        zone,
+                                        new ZoneGenerationService.Tier(
+                                                false,
+                                                BigDecimal.valueOf(20),
+                                                BigDecimal.TEN,
+                                                current)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        generation.rollout(branch, true, 30, "owner");
+        assertThatThrownBy(
+                        () ->
+                                controller.tier(
+                                        newZone,
+                                        new ZoneGenerationService.Tier(
+                                                false,
+                                                BigDecimal.valueOf(20),
+                                                BigDecimal.TEN,
+                                                current)))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
+        assertThat(currentTierBaseline(branch, 1).enabled()).isTrue();
         generation.rollout(branch, false, 30, "owner");
         role.setName("MANAGER");
         assertThatThrownBy(
@@ -861,7 +965,8 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         generation.tier(
                 branch,
                 1,
-                new ZoneGenerationService.Tier(false, BigDecimal.TEN, BigDecimal.TEN),
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.TEN, BigDecimal.TEN, currentTierBaseline(branch, 1)),
                 "test",
                 true);
         generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
@@ -878,7 +983,8 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         generation.tier(
                 branch,
                 1,
-                new ZoneGenerationService.Tier(true, BigDecimal.TEN, BigDecimal.TEN),
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.TEN, BigDecimal.TEN, currentTierBaseline(branch, 1)),
                 "test",
                 true);
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).hasSize(1);

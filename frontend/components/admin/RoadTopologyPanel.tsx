@@ -9,7 +9,7 @@ import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/serv
 
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
-const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode]);
+const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
 const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
 const coverageLabels = {
     REVIEW_ONLY: "Road-based checkout in review mode",
@@ -398,7 +398,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     {!fixedPricing && status.mode === "PILOT" && <button type="button" className={primary} disabled={pricingBusy || economicsDisabled || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"PUBLISHED_TIER",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Review saved tier prices</button>}
                     {status.pricing_mode === "PUBLISHED_TIER" && <button type="button" className={control} disabled={pricingBusy || status.strict_restore_ready !== true || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"STRICT_COST",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Restore strict cost pricing</button>}
                 </div>}
-                {status.pricing_mode === "PUBLISHED_TIER" && status.strict_restore_ready !== true && <p className="text-sm text-stone-700">Strict pricing cannot be restored until cost inputs are valid and every enabled published tier fits the strict fee cap.</p>}
+                {status.pricing_mode === "PUBLISHED_TIER" && status.strict_restore_ready !== true && <p className="text-sm text-stone-700">{status.cost_status === "IMPOSSIBLE_COST_POLICY" ? "Strict pricing cannot be restored: even the maximum delivery fee cannot cover the configured costs and minimum contribution. Review the cost inputs or keep approved tier pricing." : "Strict pricing cannot be restored until cost inputs are valid and every enabled published tier fits the strict fee cap."}</p>}
                 {pricingReview && <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3" role="group" aria-label={pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier prices"}>
                     {pricingReview.mode === "PUBLISHED_TIER" ? <>
                     <p className="text-sm font-semibold">Approve these saved fees and minimum orders. ₹0 means free delivery or no minimum.</p>
@@ -418,16 +418,16 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
                 if (!zone) return null;
                 const key = String(item.tier);
-                const baseline = tierBaseline(item, status.published_id, status.pricing_mode);
+                const baseline = tierBaseline(item, status.published_id, status.pricing_mode, status.pricing_revision);
                 const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
                 const values = drafts[key]?.values ?? initial;
                 const conflict = !!drafts[key] && drafts[key].baseline !== baseline;
-                const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
+                const disabled = busy || drawing || loadedRevision !== revision || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
                 return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
                         void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
                             enabled: values.enabled === "true", fee: Number(values.fee), minimum: Number(values.minimum),
-                            expected: status.pricing_mode ? {enabled:item.enabled, fee:item.fee, minimum:item.minimum, pricingMode:status.pricing_mode} : undefined,
+                            expected: {enabled:item.enabled, fee:item.fee, minimum:item.minimum, pricingMode:status.pricing_mode, publishedVersion:status.published_id, pricingRevision:status.pricing_revision},
                         }, key);}}>
                     <strong className="w-full">{tiers[item.tier - 1]}</strong>
                     <label className="flex min-h-11 items-center gap-2"><input name="enabled" type="checkbox" disabled={disabled} checked={values.enabled === "true"} onChange={e => editDraft(key, baseline, {...values, enabled: String(e.target.checked)})} /> Open</label>

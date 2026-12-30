@@ -26,7 +26,7 @@ try {
     let branchRace = false;
     let routingReady = false;
     let strictReady = false;
-    let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0, economicsDisabled = false, boundaryReady = true, tierEnabled = true;
+    let owner = false, pricingMode = "STRICT_COST", pricingWrites = 0, pricingRevision = 0, economicsDisabled = false, boundaryReady = true, tierEnabled = true;
     let branchAccepting = true, productsReady = true, incompatiblePricingTiers = [];
     let published = false, coverageStatus = "ACTIVE", tierFee = 0, tierMinimum = 0, holdTierReload = false, releaseTierReload;
     const tierReload = new Promise(resolve => {releaseTierReload = resolve;});
@@ -54,29 +54,29 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_revision:pricingWrites,strict_restore_ready:strictReady,cost_snapshot_status:"MISSING_COST_INPUTS",pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_revision:pricingRevision,strict_restore_ready:strictReady,cost_snapshot_status:"MISSING_COST_INPUTS",pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
         if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
             const body=request.postDataJSON();
             if(body.mode==="STRICT_COST"){
-                assert.equal(body.expectedRevision,pricingWrites);
+                assert.equal(body.expectedRevision,pricingRevision);
                 assert.equal(strictReady,true);
-                pricingMode="STRICT_COST"; pricingWrites++;
+                pricingMode="STRICT_COST"; pricingWrites++; pricingRevision++;
                 return route.fulfill({headers,status:204});
             }
-            assert.deepEqual(body, {mode:"PUBLISHED_TIER",expectedRevision:0,tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
-            pricingMode="PUBLISHED_TIER"; pricingWrites++;
+            assert.deepEqual(body, {mode:"PUBLISHED_TIER",expectedRevision:pricingRevision,tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
+            pricingMode="PUBLISHED_TIER"; pricingWrites++; pricingRevision++;
             return route.fulfill({headers,status:204});
         }
         if(path==="/api/admin/zones/1/status" && request.method()==="PATCH"){
             const body=request.postDataJSON();
-            assert.deepEqual(body.expected,{enabled:tierEnabled,fee:tierFee,minimum:tierMinimum,pricingMode});
+            assert.deepEqual(body.expected,{enabled:tierEnabled,fee:tierFee,minimum:tierMinimum,pricingMode,publishedVersion,pricingRevision});
             if (pricingMode==="PUBLISHED_TIER" && !owner) {
                 assert.equal(body.fee,tierFee);
                 assert.equal(body.minimum,tierMinimum);
             }
-            tierEnabled=body.enabled; tierFee=body.fee; tierMinimum=body.minimum; holdTierReload=true;
+            pricingRevision++; tierEnabled=body.enabled; tierFee=body.fee; tierMinimum=body.minimum; holdTierReload=true;
             return route.fulfill({headers,status:204});
         }
         if (path === "/api/admin/topology/map") {
@@ -272,6 +272,7 @@ try {
     assert.equal(tierFee,37.5);
     assert.equal(tierMinimum,100);
     assert.equal(await secondTier.getByLabel("Fee floor ₹",{exact:true}).inputValue(),"44","saving another tier preserves this draft");
+    assert.equal(await secondTier.getByRole("button",{name:"Save tier",exact:true}).isDisabled(),true,"a draft from an earlier pricing revision cannot be saved");
     assert.equal(await coverage.getByLabel("Maximum ride (minutes)").inputValue(),"25","tier save preserves rollout draft");
     page.once("dialog",dialog=>dialog.dismiss());
     await page.getByRole("button",{name:"Riders",exact:true}).click();
