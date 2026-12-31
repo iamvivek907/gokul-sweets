@@ -1172,7 +1172,7 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         var lookup = lookup(300);
         jdbc.update(
                 "UPDATE branches SET opening_time='10:00',closing_time='20:00',operational=false"
-                    + " WHERE id=?",
+                        + " WHERE id=?",
                 branch);
         generation.observe();
         assertThat(generation.status(branch))
