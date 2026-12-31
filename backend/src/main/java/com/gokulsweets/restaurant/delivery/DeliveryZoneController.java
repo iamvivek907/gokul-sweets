@@ -79,6 +79,37 @@ public class DeliveryZoneController {
         }
     }
 
+    /** Creates a fresh zone rather than reviving historical schedules. */
+    @PostMapping("/api/admin/branches/{branchId}/delivery-zones")
+    @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
+    public ResponseEntity<DeliveryZoneService.Zone> create(
+            @PathVariable long branchId, @Valid @RequestBody DeliveryZoneService.Configuration request) {
+        long started = MethodTiming.start(DeliveryZoneController.class, "create(long,DeliveryZoneService.Configuration)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            if (!service.enabled()) return ResponseEntity.notFound().build();
+            return ResponseEntity.ok(service.create(branchId, request));
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneController.class, "create(long,DeliveryZoneService.Configuration)");
+        }
+    }
+
+    /** Updates the selected identity, never a newly created replacement. */
+    @PutMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
+    @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
+    public ResponseEntity<DeliveryZoneService.Zone> edit(
+            @PathVariable long branchId, @PathVariable long zoneId,
+            @Valid @RequestBody DeliveryZoneService.Configuration request) {
+        long started = MethodTiming.start(DeliveryZoneController.class, "edit(long,long,DeliveryZoneService.Configuration)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            if (!service.enabled()) return ResponseEntity.notFound().build();
+            return ResponseEntity.ok(service.edit(branchId, zoneId, request));
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneController.class, "edit(long,long,DeliveryZoneService.Configuration)");
+        }
+    }
+
     /** Removes a zone from setup while preserving orders and reservation history. */
     @DeleteMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")

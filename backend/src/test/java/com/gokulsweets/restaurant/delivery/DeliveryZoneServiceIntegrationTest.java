@@ -186,6 +186,23 @@ RETURNING id
         assertThatThrownBy(() -> service.configure(branch, request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("removed");
+        var replacement = service.create(branch, request);
+        assertThat(replacement.id()).isNotEqualTo(zone.id());
+        assertThat(service.list(branch)).containsExactly(replacement);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM delivery_capacity_windows WHERE zone_id=?",
+                Long.class, replacement.id())).isZero();
+        assertThatThrownBy(() -> service.create(branch, request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("already exists");
+        assertThatThrownBy(() -> service.edit(branch, zone.id(), request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("removed");
+        assertThatThrownBy(() -> service.configure(branch, request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("removed");
+        assertThat(service.edit(branch, replacement.id(), request)).isEqualTo(replacement);
+        assertThat(service.list(branch)).containsExactly(replacement);
     }
 
     private static void enable(EnhancementProperties flags) {

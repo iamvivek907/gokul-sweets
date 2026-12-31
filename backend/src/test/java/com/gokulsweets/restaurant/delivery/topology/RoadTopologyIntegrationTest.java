@@ -18,12 +18,15 @@ import com.gokulsweets.restaurant.staff.StaffUser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -534,7 +537,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         doReturn(false).when(unverified).verified();
         var routing = mock(TopologyRouting.class);
         when(routing.deliveryRoute(any(), any()))
-                .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
+                .thenReturn(new TopologyRouting.RouteAttempt(Optional.of(new TopologyRouting.Ride(450, 4000)), false));
         var lookup = new ZoneLookupService(jdbc, unverified, routing);
 
         assertThat(lookup.shadow(26., 84., branch, List.of()).status()).isEqualTo("COVERED");
@@ -988,12 +991,27 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
     }
 
     @Test
+    void inaccessiblePinIsDistinctFromRoutingOutage() {
+        long branch = branch("Access status", 26, 84);
+        publish(branch, 26, 84);
+        var routing = mock(TopologyRouting.class);
+        when(routing.deliveryRoute(any(), any()))
+                .thenReturn(new TopologyRouting.RouteAttempt(Optional.empty(), true))
+                .thenReturn(new TopologyRouting.RouteAttempt(Optional.empty(), false));
+        var lookup = new ZoneLookupService(jdbc, settings, routing);
+        assertThat(lookup.check(26., 84., null, branch, List.of()).status())
+                .isEqualTo("PIN_UNREACHABLE");
+        assertThat(lookup.check(26., 84., null, branch, List.of()).status())
+                .isEqualTo("ROUTING_UNAVAILABLE");
+    }
+
+    @Test
     void reservationRevalidatesWithoutRepeatingProviderCall() {
         long branch = branch("Reservation", 26, 84);
         UUID published = publish(branch, 26, 84);
         var routing = mock(TopologyRouting.class);
         when(routing.deliveryRoute(any(), any()))
-                .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
+                .thenReturn(new TopologyRouting.RouteAttempt(Optional.of(new TopologyRouting.Ride(450, 4000)), false));
         var lookup = new ZoneLookupService(jdbc, settings, routing);
         var offer = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
 
@@ -1189,6 +1207,80 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
     }
 
     @Test
+    void upgradePreservesReviewedCoverageAndRejectsMovedOrigin() throws IOException {
+        long branch = branch("Existing reviewed coverage", 26, 84);
+        UUID published = publish(branch, 26, 84);
+        long moved = branch("Existing moved coverage", 27, 85);
+        UUID movedVersion = publish(moved, 27, 85);
+        // Seed exact pre-V6 revisions, including branch hours and operation state.
+        for (long id : List.of(branch, moved)) {
+            String previousRevision =
+                    jdbc.queryForObject(
+                            """
+SELECT concat_ws('|',b.latitude,b.longitude,b.active,b.operational,
+                 coalesce(b.opening_time::text,'-'),coalesce(b.closing_time::text,'-'),?::text)
+FROM branches b WHERE b.id=?
+""",
+                            String.class,
+                            settings.revision(),
+                            id);
+            jdbc.update(
+                    "UPDATE branch_zone_versions SET input_revision=? WHERE branch_id=?",
+                    previousRevision,
+                    id);
+            jdbc.update(
+                    "UPDATE branch_zone_jobs SET input_revision=? WHERE branch_id=?",
+                    previousRevision,
+                    id);
+        }
+        jdbc.update(
+                "UPDATE branch_zones SET source='MANUAL_OVERRIDE' WHERE version_id=? AND tier=1",
+                published);
+        jdbc.update(
+                """
+INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,1,true,12.50,0)
+ON CONFLICT (branch_id,tier) DO UPDATE SET fee=excluded.fee
+""",
+                branch);
+        jdbc.update(
+                """
+UPDATE branch_zone_jobs SET state='RUNNING',claim=?,lease_until=now()+interval '4 minutes'
+WHERE branch_id=?
+""",
+                UUID.randomUUID(),
+                branch);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        jdbc.update("UPDATE branches SET latitude=28 WHERE id=?", moved);
+        jdbc.execute(
+                new ClassPathResource("db/topology/V6__separate_geographic_coverage_revision.sql")
+                        .getContentAsString(StandardCharsets.UTF_8));
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", published)
+                .containsEntry("state", "QUEUED");
+        assertThat(
+                        jdbc.queryForMap(
+                                "SELECT claim,lease_until FROM branch_zone_jobs WHERE branch_id=?",
+                                branch))
+                .containsEntry("claim", null)
+                .containsEntry("lease_until", null);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT source FROM branch_zones WHERE version_id=? AND tier=1",
+                                String.class,
+                                published))
+                .isEqualTo("MANUAL_OVERRIDE");
+        assertThat(currentTierBaseline(branch, 1).fee())
+                .isEqualByComparingTo(new BigDecimal("12.50"));
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        assertThat(generation.status(branch)).containsEntry("coverage_status", "ACTIVE");
+        assertThat(lookup(300).check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
+        assertThat(generation.status(moved))
+                .containsEntry("published_id", movedVersion)
+                .containsEntry("coverage_status", "UNVERIFIED");
+        assertThat(lookup(300).check(27., 85., null, moved, List.of()).candidates()).isEmpty();
+    }
+
+    @Test
     void closedBranchRetainsGeographicContextButMovedBranchDoesNot() {
         long branch = branch("Closed branch", 26, 84);
         publish(branch, 26, 84);
@@ -1350,9 +1442,11 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
         var routing = mock(TopologyRouting.class);
         when(routing.deliveryRoute(any(), any()))
                 .thenReturn(
-                        seconds == null
-                                ? Optional.empty()
-                                : Optional.of(new TopologyRouting.Ride(seconds, 4000)));
+                        new TopologyRouting.RouteAttempt(
+                                seconds == null
+                                        ? Optional.empty()
+                                        : Optional.of(new TopologyRouting.Ride(seconds, 4000)),
+                                false));
         return new ZoneLookupService(jdbc, settings, routing);
     }
 

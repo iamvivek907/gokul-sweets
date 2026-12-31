@@ -284,12 +284,13 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             }
             var allowed = new ArrayList<Offer>();
             boolean missing = false;
+            boolean unreachable = false;
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 var point = new TopologyRouting.Point(lat, lng);
                 var routes =
                         new HashMap<
                                 Long,
-                                CompletableFuture<java.util.Optional<TopologyRouting.Ride>>>();
+                                CompletableFuture<TopologyRouting.RouteAttempt>>();
                 var offered = new HashSet<Long>();
                 for (var candidate : candidates) {
                     routes.computeIfAbsent(
@@ -302,9 +303,11 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                 for (var candidate : candidates) {
                     if (offered.contains(candidate.id())) continue;
                     int max = rideLimit(candidate, hint, products);
-                    var ride = routes.get(candidate.id()).join();
+                    var attempt = routes.get(candidate.id()).join();
+                    var ride = attempt.ride();
                     if (ride.isEmpty()) {
-                        missing = true;
+                        if (attempt.unreachable()) unreachable = true;
+                        else missing = true;
                         continue;
                     }
                     long seconds = (long) Math.ceil(ride.get().seconds());
@@ -336,7 +339,7 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             return new Result(
                     !allowed.isEmpty()
                             ? "COVERED"
-                            : missing ? "ROUTING_UNAVAILABLE" : "TRANSIT_LIMIT",
+                            : missing ? "ROUTING_UNAVAILABLE" : unreachable ? "PIN_UNREACHABLE" : "TRANSIT_LIMIT",
                     List.copyOf(allowed),
                     pickup);
         } finally {

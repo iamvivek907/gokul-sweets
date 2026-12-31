@@ -359,6 +359,8 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of());
                     if (!coverage.candidates().isEmpty())
                         return new LocationAvailability(true, false, false, "ZONE_SETUP_REQUIRED");
+                    if ("PIN_UNREACHABLE".equals(coverage.status()))
+                        return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                     if ("ROUTING_UNAVAILABLE".equals(coverage.status())
                             || "UNVERIFIED_COVERAGE".equals(coverage.status()))
                         throw new ResponseStatusException(
@@ -398,6 +400,8 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of())
                             : null;
             if (roadResult != null && roadResult.candidates().isEmpty()) {
+                if ("PIN_UNREACHABLE".equals(roadResult.status()))
+                    return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                 if ("ROUTING_UNAVAILABLE".equals(roadResult.status())
                         || "UNVERIFIED_COVERAGE".equals(roadResult.status()))
                     throw new ResponseStatusException(
@@ -945,6 +949,8 @@ AND (?::bigint IS NULL OR z.id=?)
                             case "OUTSIDE_DELIVERY_ZONE" ->
                                     "This pin is outside our delivery area. You can still choose"
                                             + " pickup.";
+                            case "PIN_UNREACHABLE" ->
+                                    "Choose an accessible entrance on the map, or select pickup.";
                             case "TRANSIT_LIMIT" ->
                                     "The ride is too long for this cart. Choose pickup or review"
                                             + " your items.";

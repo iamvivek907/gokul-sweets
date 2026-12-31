@@ -109,7 +109,7 @@ class ValhallaTopologyRoutingTest {
     }
 
     @Test
-    void actualProviderMissingFootpathStillAcceptsShortDoorstepButNotOutageOrLongSnap()
+    void widerSearchRequiresMappedConnectionAndDistinguishesOutage()
             throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var pedestrianStatus = new java.util.concurrent.atomic.AtomicInteger(400);
@@ -117,16 +117,21 @@ class ValhallaTopologyRoutingTest {
                 new java.util.concurrent.atomic.AtomicReference<>(
                         "No suitable edges near location");
         var roadStatus = new java.util.concurrent.atomic.AtomicInteger(200);
+        var mapped = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var wrongEndpoint = new java.util.concurrent.atomic.AtomicBoolean(false);
         server.createContext(
                 "/route",
                 exchange -> {
                     var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
                     boolean pedestrian = "pedestrian".equals(input.path("costing").asText());
-                    int status = pedestrian ? pedestrianStatus.get() : roadStatus.get();
+                    boolean retry = pedestrian && input.path("locations").get(1).path("radius").asInt() > 10;
+                    int status = retry && mapped.get() ? 200 : pedestrian ? pedestrianStatus.get() : roadStatus.get();
+                    var walking = Map.of("summary", Map.of("time", 45, "length", 0.04),
+                            "legs", List.of(Map.of("shape", "_g|qp@_`qf_D?wQ")));
                     byte[] body =
                             MAPPER.writeValueAsString(
                                             status == 200
-                                                    ? Map.of("trip", trip(SHAPE))
+                                                    ? Map.of("trip", pedestrian && !wrongEndpoint.get() ? walking : trip(SHAPE))
                                                     : Map.of("error", pedestrianError.get()))
                                     .getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(status, body.length);
@@ -148,19 +153,25 @@ class ValhallaTopologyRoutingTest {
                             MAPPER);
             var doorstep = new TopologyRouting.Point(26, 84.0103);
             assertThat(routing.route(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
+            mapped.set(true);
             var accepted = routing.deliveryRoute(START, doorstep);
-            assertThat(accepted).isPresent();
-            assertThat(accepted.orElseThrow().seconds()).isGreaterThan(400);
-            assertThat(accepted.orElseThrow().metres()).isGreaterThan(1050);
-            assertThat(routing.deliveryRoute(START, new TopologyRouting.Point(26, 84.01075)))
-                    .isEmpty();
+            assertThat(accepted.ride()).isPresent();
+            assertThat(accepted.ride().orElseThrow().seconds()).isEqualTo(345);
+            wrongEndpoint.set(true);
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
+            wrongEndpoint.set(false);
+            mapped.set(false);
+            assertThat(routing.deliveryRoute(START, new TopologyRouting.Point(26, 84.01075)).unreachable()).isTrue();
             pedestrianError.set("No path could be found for input");
-            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
             pedestrianError.set("No suitable edges near location");
             pedestrianStatus.set(503);
-            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
+            var outage = routing.deliveryRoute(START, doorstep);
+            assertThat(outage.ride()).isEmpty();
+            assertThat(outage.unreachable()).isFalse();
             roadStatus.set(400);
-            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
         } finally {
             server.stop(0);
         }

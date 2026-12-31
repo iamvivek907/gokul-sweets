@@ -56,6 +56,7 @@ try {
     let modernDelivery = false;
     let locationCovered = true;
     let locationPaused = false;
+    let pinUnreachable = false;
     let locationChecks = 0;
     let locationThrottleResponses = 0;
     let quoteThrottleResponses = 0;
@@ -254,7 +255,7 @@ try {
             if (locationRequest.branchId===alternate.id) alternateLocationStarted?.();
             const covered=locationCovered&&(!onlyAlternateCovered||locationRequest.branchId===alternate.id);
             const timeOpen=locationRequest.preferredArrival!=="03:00" && (!scheduledOnlyBranch || !locationRequest.preferredArrival || locationRequest.branchId===scheduledOnlyBranch);
-            json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu&&!locationPaused,menuCheckRequired:covered&&timeOpen&&deferLocationMenu&&!locationPaused,reason:locationPaused?"PAUSED":undefined};
+            json = {covered,availableNow:covered&&timeOpen&&!deferLocationMenu&&!locationPaused,menuCheckRequired:covered&&timeOpen&&deferLocationMenu&&!locationPaused,reason:pinUnreachable?"PIN_UNREACHABLE":locationPaused?"PAUSED":undefined};
         } else if (path === "/api/storefront/delivery/menu-preview") {
             await heldMenuPreview;
             json = {availableProductIds: request.postDataJSON().items.map(item=>item.productId)};
@@ -1161,6 +1162,10 @@ try {
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.getByText("Delivery is not available at this address. Choose another location or pickup.").waitFor();
     assert.equal(locationChecks,1);
+    pinUnreachable=true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.getByText("Move your map pin to an accessible entrance, or choose pickup.").waitFor();
+    pinUnreachable=false;
     locationCovered=true;
     locationPaused=true;
     await page.getByRole("button", {name: "Use this location"}).click();
@@ -1169,7 +1174,7 @@ try {
     locationPaused=false;
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
-    assert.equal(locationChecks,3);
+    assert.equal(locationChecks,4);
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();

@@ -92,7 +92,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
         try {
             const updated = await saveDeliveryZone(branchId, authorization, {
                 ...form, locality: form.locality.trim(), postalCode: form.postalCode.trim(),
-            });
+            }, zoneId);
             setZones(current => [...current.filter(zone => zone.id !== updated.id), updated]
                 .sort((a, b) => a.locality.localeCompare(b.locality)));
             edit(updated, true);

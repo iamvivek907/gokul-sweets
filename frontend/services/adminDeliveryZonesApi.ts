@@ -17,6 +17,10 @@ export type ZoneConfiguration = Omit<DeliveryZone, "id" | "branchId">;
 async function checked(response: Response) {
     if (response.status === 404) throw new Error("Delivery zone configuration is disabled.");
     if (response.status === 401 || response.status === 403) throw new Error("You cannot manage delivery zones.");
+    if (response.status === 409) {
+        const details = await response.json().catch(() => null);
+        throw new Error(typeof details?.message === "string" ? details.message : "Delivery zone changed. Refresh and try again.");
+    }
     if (!response.ok) throw new Error("Unable to save or load delivery zones. Check the zone and product settings.");
     return response;
 }
@@ -26,9 +30,10 @@ export async function listDeliveryZones(branchId: number, auth: string, signal?:
     return response.json() as Promise<DeliveryZone[]>;
 }
 
-export async function saveDeliveryZone(branchId: number, auth: string, zone: ZoneConfiguration) {
-    const response = await checked(await adminFetch(`/api/admin/branches/${branchId}/delivery-zones`, auth,
-        {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(zone)}));
+export async function saveDeliveryZone(branchId: number, auth: string, zone: ZoneConfiguration, zoneId?: number) {
+    const path = `/api/admin/branches/${branchId}/delivery-zones` + (zoneId === undefined ? "" : `/${zoneId}`);
+    const response = await checked(await adminFetch(path, auth,
+        {method: zoneId === undefined ? "POST" : "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(zone)}));
     return response.json() as Promise<DeliveryZone>;
 }
 

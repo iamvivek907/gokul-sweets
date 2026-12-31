@@ -6,7 +6,7 @@ const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
 const headers = {
     "Access-Control-Allow-Origin": base,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET,PUT,DELETE,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "content-type,x-staff-csrf",
     "Access-Control-Expose-Headers": "X-Staff-CSRF",
 };
@@ -21,6 +21,8 @@ try {
     let saves = 0;
     let removeCalls = 0;
     let removeConflict = true;
+    let createCalls = 0;
+    let editCalls = 0;
     let manualSaved = null;
     let windowReads = 0;
     let releaseStale, staleStarted;
@@ -46,7 +48,18 @@ try {
         if (path === "/api/branches/1") return json({id: 1, name: "Gokul Tamkuhi Road"});
         if (path === "/api/storefront/features") return json({deliveryLocalityCheck:true, deliveryCapacity:true});
         if (path.endsWith("/zones/generation")) return route.fulfill({headers,status:404,json:{}});
-        if (path === branch + "/delivery-zones") return json(zones);
+        if (path === branch + "/delivery-zones") {
+            if (request.method() === "POST") {
+                createCalls++;
+                if (createCalls === 1) return route.fulfill({headers,status:409,json:{message:"A live zone already exists."}});
+                return json({id:13,branchId:1,...request.postDataJSON()});
+            }
+            return json(zones);
+        }
+        if (path === branch + "/delivery-zones/13" && request.method() === "PUT") {
+            editCalls++;
+            return json({id:13,branchId:1,...request.postDataJSON()});
+        }
         if (path === branch + "/delivery-zones/12" && request.method() === "DELETE") {
             removeCalls++;
             if (removeConflict) return route.fulfill({headers, status:409, json:{message:"Zone has reservations."}});
@@ -152,6 +165,21 @@ try {
     assert.equal(await remove.count(),0);
     assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
     assert.equal(removeCalls,2);
+    await page.getByRole("button",{name:"New zone",exact:true}).click();
+    await page.getByLabel("Locality",{exact:true}).fill("Market Road");
+    await page.getByLabel("Six-digit PIN",{exact:true}).fill("274406");
+    await page.getByLabel("Opens (IST)",{exact:true}).fill("10:00");
+    await page.getByLabel("Closes (IST)",{exact:true}).fill("20:00");
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByRole("alert").filter({hasText:"A live zone already exists."}).waitFor();
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByText("Zone saved. Review coverage", {exact:false}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Market Road"}).count(),1);
+    await page.getByLabel("Closes (IST)",{exact:true}).fill("19:00");
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByText("Zone saved. Review coverage", {exact:false}).waitFor();
+    assert.equal(createCalls,2);
+    assert.equal(editCalls,1);
     console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();

@@ -67,7 +67,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     priceStatus?: DeliveryPriceStatus | null;
     paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
-type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED" | "PRICING_UNAVAILABLE" | "ZONE_SETUP_REQUIRED"; branch?: Branch};
+type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED" | "PRICING_UNAVAILABLE" | "ZONE_SETUP_REQUIRED" | "PIN_UNREACHABLE"; branch?: Branch};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
 
@@ -890,6 +890,7 @@ function DeliveryFlow() {
                             for (const settled of outcome.outcomes) {
                                 if (settled.status === "rejected") {failed=true; continue;}
                                 const checked = settled.value;
+                                if (!result.covered && checked.reason === "PIN_UNREACHABLE") result=checked;
                                 if (checked.availableNow && checked.covered) {result=checked; break;}
                                 if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired
                                     || !result.menuCheckRequired && (result.reason === "PAUSED" || result.reason === "PRICING_UNAVAILABLE" || result.reason === "ZONE_SETUP_REQUIRED") && checked.reason !== "PAUSED" && checked.reason !== "PRICING_UNAVAILABLE" && checked.reason !== "ZONE_SETUP_REQUIRED")) result=checked;
@@ -900,7 +901,9 @@ function DeliveryFlow() {
                         if (!current()) return;
                         if (failed && !result.covered) throw new Error("Incomplete coverage check");
                         setLocationAvailability(result);
-                        if (!result.covered) {setMessage("Delivery is not available at this address. Choose another location or pickup."); return;}
+                        if (!result.covered) {setMessage(result.reason === "PIN_UNREACHABLE"
+                            ? "Move your map pin to an accessible entrance, or choose pickup."
+                            : "Delivery is not available at this address. Choose another location or pickup."); return;}
                         if (!result.availableNow && !result.menuCheckRequired) {
                             setMessage(failed
                                 ? "We couldn't confirm current delivery. You can check another date or choose pickup."
@@ -1019,6 +1022,8 @@ function DeliveryFlow() {
                         let deferred: Branch | undefined;
                         let unavailableReason: LocationAvailability["reason"];
                         let openButUnavailable = false;
+                        let pinUnreachable = false;
+                        let coveredAddress = false;
                         for (let index=0; index<candidates.length && current() && !signal.aborted; index+=2) {
                             const wave = new AbortController();
                             const reads = candidates.slice(index,index+2).map(async candidate => {
@@ -1042,6 +1047,8 @@ function DeliveryFlow() {
                             for (const read of outcome.results) {
                                 if (read.status==="rejected") {failed=true;continue;}
                                 const {candidate,result}=read.value;
+                                if (result.reason === "PIN_UNREACHABLE") pinUnreachable = true;
+                                if (result.covered) coveredAddress = true;
                                 if (result.covered && result.availableNow) {scheduledBranch=candidate;break;}
                                 if (result.covered && result.menuCheckRequired && !deferred) deferred=candidate;
                                 if (result.covered && !result.reason) openButUnavailable=true;
@@ -1054,7 +1061,8 @@ function DeliveryFlow() {
                         if (!scheduledBranch) {
                             if (failed || signal.aborted) throw new Error("Incomplete scheduled delivery check");
                             if (scheduleOnly) setQuote(null);
-                            setMessage(!openButUnavailable && (unavailableReason === "PRICING_UNAVAILABLE" || unavailableReason === "ZONE_SETUP_REQUIRED") ? "Delivery is temporarily unavailable at this address. Choose another location or pickup."
+                            setMessage(pinUnreachable && !coveredAddress ? "Move your map pin to an accessible entrance, or choose pickup."
+                                : !openButUnavailable && (unavailableReason === "PRICING_UNAVAILABLE" || unavailableReason === "ZONE_SETUP_REQUIRED") ? "Delivery is temporarily unavailable at this address. Choose another location or pickup."
                                 : !openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
                                 : !openButUnavailable && unavailableReason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."
                                 : asap ? "Delivery is not available right now. Choose another time or pickup."

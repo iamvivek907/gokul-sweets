@@ -23,9 +23,7 @@ import java.util.function.BiFunction;
 public class ValhallaTopologyRouting implements TopologyRouting {
     static final int MAX_ACCESS_METRES = 100;
     private static final int ENTRANCE_METRES = 10;
-    // Only an explicitly unmapped footpath may use this bounded doorstep estimate.
-    // The routed vehicle leg and both of its actual endpoints must still be verified.
-    static final int UNMAPPED_DOORSTEP_METRES = 50;
+    private static final int RETRY_SEARCH_METRES = 50;
     private final RoadTopologySettings settings;
     private final ObjectMapper mapper;
     private final HttpClient http =
@@ -85,15 +83,15 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     public Optional<Ride> route(Point from, Point to) {
         long started = MethodTiming.start(ValhallaTopologyRouting.class, "route(Point,Point)");
         try {
-            return routeWithAccess(from, to, false);
+            return routeWithAccess(from, to, false).ride();
         } finally {
             MethodTiming.finish(started, ValhallaTopologyRouting.class, "route(Point,Point)");
         }
     }
 
-    /** Allows a bounded unmapped connection only at a confirmed customer destination. */
+    /** Retries customer access correlation without accepting an unverified walking connection. */
     @Override
-    public Optional<Ride> deliveryRoute(Point from, Point to) {
+    public RouteAttempt deliveryRoute(Point from, Point to) {
         long started =
                 MethodTiming.start(ValhallaTopologyRouting.class, "deliveryRoute(Point,Point)");
         try {
@@ -105,14 +103,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Applies the requested access policy without relaxing branch-to-branch routing. */
-    private Optional<Ride> routeWithAccess(Point from, Point to, boolean allowDoorstep) {
+    private RouteAttempt routeWithAccess(Point from, Point to, boolean retryDestination) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class, "routeWithAccess(Point,Point,boolean)");
         try {
             long deadline = System.nanoTime() + Duration.ofSeconds(4).toNanos();
             var data =
-                    request(
+                    requestResult(
                             "/route",
                             Map.of(
                                     "locations",
@@ -120,14 +118,23 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     "costing",
                                     settings.costing(),
                                     "units",
-                                    "kilometers"));
-            if (data.isEmpty()) return Optional.empty();
-            return verifiedRide(
-                    data.get().path("trip"),
-                    from,
-                    to,
-                    (a, b) -> pedestrianRide(a, b, deadline, false),
-                    (a, b) -> pedestrianRide(a, b, deadline, allowDoorstep));
+                                    "kilometers"),
+                            Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
+            if (data.data().isEmpty())
+                return new RouteAttempt(Optional.empty(), data.unreachable());
+            var parsed = parseRoute(data.data().get().path("trip"));
+            if (parsed.isEmpty()) return new RouteAttempt(Optional.empty(), false);
+            var route = parsed.get();
+            var start = accessResult(from, route.first(), deadline, false);
+            // A failure at the branch is an operational problem, not a customer pin problem.
+            if (start.ride().isEmpty()) return new RouteAttempt(Optional.empty(), false);
+            var end = accessResult(route.last(), to, deadline, retryDestination);
+            if (end.ride().isEmpty()) return end;
+            return new RouteAttempt(
+                    Optional.of(new Ride(
+                            route.ride().seconds() + start.ride().get().seconds() + end.ride().get().seconds(),
+                            route.ride().metres() + start.ride().get().metres() + end.ride().get().metres())),
+                    false);
         } finally {
             MethodTiming.finish(
                     started, ValhallaTopologyRouting.class, "routeWithAccess(Point,Point,boolean)");
@@ -263,93 +270,60 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
-    /**
-     * Measures walkable access; permits a short, conservative doorstep estimate only when Valhalla
-     * explicitly reports missing mapped edges, not when a route is disconnected or the provider is
-     * unavailable. The original customer pin is never replaced.
-     */
-    private Optional<Ride> pedestrianRide(
-            Point from, Point to, long deadline, boolean allowDoorstep) {
-        long started =
-                MethodTiming.start(
-                        ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,boolean)");
+    /** Applies the same bounded access validation to classified routing outcomes. */
+    private RouteAttempt accessResult(Point from, Point to, long deadline, boolean retryDestination) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
         try {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) return Optional.empty();
-            var result =
-                    requestResult(
-                            "/route",
-                            Map.of(
-                                    "locations",
-                                    List.of(
-                                            Map.of(
-                                                    "lat",
-                                                    from.latitude(),
-                                                    "lon",
-                                                    from.longitude(),
-                                                    "radius",
-                                                    ENTRANCE_METRES,
-                                                    "search_cutoff",
-                                                    ENTRANCE_METRES),
-                                            Map.of(
-                                                    "lat",
-                                                    to.latitude(),
-                                                    "lon",
-                                                    to.longitude(),
-                                                    "radius",
-                                                    ENTRANCE_METRES,
-                                                    "search_cutoff",
-                                                    ENTRANCE_METRES)),
-                                    "costing",
-                                    "pedestrian",
-                                    "units",
-                                    "kilometers"),
-                            Duration.ofNanos(remaining));
-            if (allowDoorstep && result.missingEdges()) return unmappedDoorstep(from, to);
-            if (result.data().isEmpty()) return Optional.empty();
-            var parsed = parseRoute(result.data().get().path("trip"));
-            if (parsed.isEmpty()) return Optional.empty();
+            double gap = distance(from, to);
+            if (!Double.isFinite(gap)) return new RouteAttempt(Optional.empty(), false);
+            if (gap > MAX_ACCESS_METRES) return new RouteAttempt(Optional.empty(), true);
+            if (gap <= ENTRANCE_METRES)
+                return new RouteAttempt(Optional.of(new Ride(Math.ceil(gap), gap)), false);
+            var attempt = pedestrianRide(from, to, deadline, ENTRANCE_METRES);
+            if (retryDestination && attempt.missingEdges()) {
+                // A wider candidate search may find a mapped entrance. It must still return
+                // geometry within the original entrance tolerance at both endpoints.
+                attempt = pedestrianRide(from, to, deadline, RETRY_SEARCH_METRES);
+            }
+            if (attempt.data().isEmpty())
+                return new RouteAttempt(Optional.empty(), attempt.unreachable());
+            var parsed = parseRoute(attempt.data().get().path("trip"));
+            if (parsed.isEmpty()) return new RouteAttempt(Optional.empty(), false);
             var route = parsed.get();
             double start = distance(from, route.first());
             double end = distance(to, route.last());
-            if (start > ENTRANCE_METRES || end > ENTRANCE_METRES) return Optional.empty();
-            return Optional.of(
-                    new Ride(
-                            route.ride().seconds() + Math.ceil(start + end),
-                            route.ride().metres() + start + end));
+            if (start > ENTRANCE_METRES || end > ENTRANCE_METRES)
+                return new RouteAttempt(Optional.empty(), true);
+            var measured = new Ride(
+                    route.ride().seconds() + Math.ceil(start + end),
+                    route.ride().metres() + start + end);
+            var verified = accessLeg(from, to, (a, b) -> Optional.of(measured));
+            return new RouteAttempt(verified, verified.isEmpty());
         } finally {
-            MethodTiming.finish(
-                    started,
-                    ValhallaTopologyRouting.class,
-                    "pedestrianRide(Point,Point,long,boolean)");
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
         }
     }
 
-    /** Estimates a short unmapped connection with conservative walking and handoff time. */
-    static Optional<Ride> unmappedDoorstep(Point from, Point to) {
-        long started =
-                MethodTiming.start(ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
+    /** Queries a pedestrian connection with the original pin and a shared deadline. */
+    private RoutingResponse pedestrianRide(Point from, Point to, long deadline, int destinationSearch) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
         try {
-            double gap = distance(from, to);
-            if (!Double.isFinite(gap) || gap > UNMAPPED_DOORSTEP_METRES) return Optional.empty();
-            // Budget twice the direct distance at a slow walking pace, plus a handoff buffer.
-            return Optional.of(new Ride(Math.ceil(gap * 4 + 60), gap * 2));
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return new RoutingResponse(Optional.empty(), false, false);
+            return requestResult(
+                    "/route",
+                    Map.of(
+                            "locations",
+                            List.of(
+                                    Map.of("lat", from.latitude(), "lon", from.longitude(),
+                                            "radius", ENTRANCE_METRES, "search_cutoff", ENTRANCE_METRES),
+                                    Map.of("lat", to.latitude(), "lon", to.longitude(),
+                                            "radius", destinationSearch, "search_cutoff", destinationSearch)),
+                            "costing", "pedestrian",
+                            "units", "kilometers"),
+                    Duration.ofNanos(remaining));
         } finally {
-            MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
-        }
-    }
-
-    /** Classify only the provider's missing-edge error, never unrelated 400/5xx responses. */
-    static boolean missingEdges(int status, JsonNode body) {
-        long started =
-                MethodTiming.start(ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
-        try {
-            return status == 400
-                    && "No suitable edges near location".equals(body.path("error").asText());
-        } finally {
-            MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
         }
     }
 
@@ -435,7 +409,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Parsed provider response or a classified missing-edge result. */
-    private record RoutingResponse(Optional<JsonNode> data, boolean missingEdges) {}
+    private record RoutingResponse(Optional<JsonNode> data, boolean missingEdges, boolean unreachable) {}
 
     /** Sends a bounded provider request and distinguishes missing mapped edges from failure. */
     private RoutingResponse requestResult(
@@ -447,7 +421,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         try {
             try {
                 if (settings.routingUrl().isBlank())
-                    return new RoutingResponse(Optional.empty(), false);
+                    return new RoutingResponse(Optional.empty(), false, false);
                 var uri = URI.create(settings.routingUrl().replaceAll("/+$", "") + path);
                 var message =
                         HttpRequest.newBuilder(uri)
@@ -459,19 +433,22 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                 .build();
                 var response = http.send(message, HttpResponse.BodyHandlers.ofByteArray());
                 if (response.body().length > 2_000_000)
-                    return new RoutingResponse(Optional.empty(), false);
+                    return new RoutingResponse(Optional.empty(), false, false);
                 if (response.statusCode() != 200) {
-                    if (response.statusCode() == 400
-                            && missingEdges(400, mapper.readTree(response.body())))
-                        return new RoutingResponse(Optional.empty(), true);
-                    return new RoutingResponse(Optional.empty(), false);
+                    if (response.statusCode() == 400) {
+                        String error = mapper.readTree(response.body()).path("error").asText();
+                        boolean missing = "No suitable edges near location".equals(error);
+                        boolean disconnected = "No path could be found for input".equals(error);
+                        return new RoutingResponse(Optional.empty(), missing, missing || disconnected);
+                    }
+                    return new RoutingResponse(Optional.empty(), false, false);
                 }
-                return new RoutingResponse(Optional.of(mapper.readTree(response.body())), false);
+                return new RoutingResponse(Optional.of(mapper.readTree(response.body())), false, false);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return new RoutingResponse(Optional.empty(), false);
+                return new RoutingResponse(Optional.empty(), false, false);
             } catch (Exception unavailable) {
-                return new RoutingResponse(Optional.empty(), false);
+                return new RoutingResponse(Optional.empty(), false, false);
             }
         } finally {
             MethodTiming.finish(
