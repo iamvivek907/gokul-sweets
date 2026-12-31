@@ -39,7 +39,7 @@ try {
    if(req.method()!=='GET'&&['/api/orders','/api/payments'].includes(path))mutations++;
    if(path==='/api/storefront/features')json={futuristicStorefrontV2:true,checkoutExperienceV2:true,simplifiedCheckout:enabled,acceptedCheckoutQuote:true,truthfulOrderTracking:true,paidCartRecovery:true,paymentPollingV2:true,branchExperience:true};
    else if(path==='/api/storefront/customer-identity')json={enabled:true,guestCheckoutEnabled:false};
-   else if(path==='/api/customer/identity/me')json={authenticated:true,phone:'+919876543210'};
+   else if(path==='/api/customer/identity/me')json={authenticated:true,phone:'+919876543210',checkoutScope:'mobile-orders-test'};
    else if(path==='/api/customer/identity/orders/page'){const q=new URL(req.url()).searchParams.get('q')?.trim().toLowerCase().replace('#','');json={orders:!q||order.orderNumber.toLowerCase().includes(q)||String(order.customerOrderNumber).includes(q)?[{...order,reviewRating:completed?rating:null}]:[],nextBefore:null,previousAfter:null};}
    else if(path==='/api/branches')json=[branch];else if(path==='/api/branches/1')json=branch;
    else if(path==='/api/orders/TEST-ORDER')json=order;

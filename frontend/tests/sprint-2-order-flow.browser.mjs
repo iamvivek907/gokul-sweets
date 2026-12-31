@@ -69,6 +69,7 @@ try {
     let onlyAlternateCovered = false;
     let scheduledOnlyBranch;
     let acceptedPriceRequests = 0;
+    let privateIdentityReads = 0;
     let rejectDeliveryPrice = false;
     let changedDeliveryPrice = false;
     let nextAsapWindow = false;
@@ -157,6 +158,7 @@ try {
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
             if (url.searchParams.get("includeAddresses") === "true") {
+                privateIdentityReads++;
                 if (failNextPrivateIdentity) {
                     failNextPrivateIdentity = false;
                     return route.fulfill({status: 503, headers, json: {message: "Temporary identity outage"}});
@@ -599,9 +601,20 @@ try {
     });
     failNextPrivateIdentity = true;
     const finishInitialIdentity = delayIdentityResponses();
+    const firstIdentityFailure = page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
+        && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 503);
     const finishInitialQuote = delayNextAreaQuote(false);
     await page.goto(`${base}/delivery/check?restore=1`);
+    await firstIdentityFailure;
     await recover.waitFor();
+    // Release the retry before interactive map steps: its production timeout must not
+    // depend on how long a loaded CI worker takes to fill and confirm the address.
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
+            && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 200),
+        Promise.resolve().then(finishInitialIdentity)
+    ]);
+    await recover.waitFor({state: "hidden"});
     if (!await page.locator("#delivery-locality").isVisible()) {
         await page.getByRole("button", {name: "Enter address details"}).click();
     }
@@ -613,12 +626,6 @@ try {
         page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
         checkArea.click()
     ]);
-    await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
-            && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 200),
-        Promise.resolve().then(finishInitialIdentity)
-    ]);
-    await recover.waitFor({state: "hidden"});
     finishInitialQuote();
     await review.and(page.locator("button:enabled")).waitFor();
     await page.getByLabel("Full delivery address").fill("House 20 Main Road");
@@ -1216,8 +1223,11 @@ try {
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isEnabled(),true);
     rejectDeliveryPrice = false;
     changedDeliveryPrice = true;
+    const beforeValidEstimate = quotes;
     await page.getByRole("button",{name:"Check delivery estimate"}).click();
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(quotes, beforeValidEstimate + 1, "account revalidation must not restart a successful public estimate");
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
 
@@ -1226,8 +1236,10 @@ try {
     await page.getByRole("button",{name:"Edit",exact:true}).click();
     const contactName=page.getByLabel("Your name",{exact:true});
     const originalName=await contactName.inputValue();
-    await contactName.fill(originalName+" test");
-    await contactName.fill(originalName);
+    const editedRecipient = originalName + " recipient";
+    await contactName.fill(editedRecipient);
+    const beforeQuantityQuotes = quotes;
+    const beforeQuantityIdentityReads = privateIdentityReads;
     const completeQuantity=delayNextAreaQuote(false);
     const quantityRequest=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/quote"
         && r.method()==="POST" && r.postDataJSON().items[0].quantity===2);
@@ -1241,8 +1253,13 @@ try {
         && r.method()==="POST" && r.postDataJSON().quote.items[0].quantity===2);
     completeQuantity();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
-    await updatedPrice;
+    assert.equal((await updatedPrice).postDataJSON().customerName, editedRecipient,
+        "same-account estimate refresh must retain the edited recipient in the price request");
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.getByText(editedRecipient,{exact:true}).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(quotes, beforeQuantityQuotes + 2, "quantity preflight and one new estimate, without a quote loop");
+    assert.equal(privateIdentityReads, beforeQuantityIdentityReads + 1, "new estimate still checks the authoritative account once");
     await page.getByRole("button",{name:"Reduce "+product.name}).click();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();

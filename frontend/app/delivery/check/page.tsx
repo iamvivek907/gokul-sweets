@@ -136,6 +136,8 @@ function DeliveryFlow() {
     const [guestAllowed, setGuestAllowed] = useState(false);
     const [identity, setIdentity] = useState<CustomerSession | null>(null);
     const [identityRevision, setIdentityRevision] = useState(0);
+    // A quote can require a fresh private session without invalidating the public quote itself.
+    const [quoteIdentityRevision, setQuoteIdentityRevision] = useState(0);
     const [identityChecked, setIdentityChecked] = useState(false);
     const [recheckingAccount, setRecheckingAccount] = useState(false);
     const [customerName, setCustomerName] = useState("");
@@ -159,6 +161,7 @@ function DeliveryFlow() {
     const observedPhone = useRef<string | undefined | null>(null);
     const [currentAddressOwner, setCurrentAddressOwner] = useState<string | undefined>();
     const verifiedAccountScope = useRef<string | null>(null);
+    const quoteIdentityCheck = useRef<{generation: number; scope: string | null} | null>(null);
     const identityGeneration = useRef(0);
     const revision = useRef(0);
     const leftPage = useRef(false);
@@ -417,10 +420,22 @@ function DeliveryFlow() {
             if (!current()) return;
             if (session.authenticated && (!phone || !session.checkoutScope)) throw new Error("Incomplete customer session");
             const previousPhone = observedPhone.current;
+            const quoteCheck = quoteIdentityCheck.current?.generation === generationAtStart ? quoteIdentityCheck.current : null;
+            quoteIdentityCheck.current = null;
+            const sameQuoteAccount = !!quoteCheck && previousPhone === phone
+                && quoteCheck.scope === (phone ? session.checkoutScope : null);
             observeCustomerPhone(phone);
-            if (previousPhone !== phone || !verifiedAccountScope.current) {
+            // A quote refresh must not overwrite a recipient name for the same verified account.
+            // A changed subject (even with the same phone) must not reuse its previous address.
+            if (quoteCheck && !sameQuoteAccount && previousPhone === phone) {
+                clearCustomerAddress();
+                setDeliveryLocationDraft(undefined);
+            }
+            if (!sameQuoteAccount && (previousPhone !== phone || !verifiedAccountScope.current)) {
                 const contact = verifiedCheckoutContact(session);
-                if (contact) {setCustomerName(contact.name); setCustomerPhone(contact.phone);}
+                setCustomerName(contact?.name ?? "");
+                setCustomerPhone(contact?.phone ?? "");
+                setContactEditing(false);
             }
             verifiedAccountScope.current = phone ? session.checkoutScope ?? null : null;
             setIdentity(session);
@@ -461,7 +476,7 @@ function DeliveryFlow() {
             setSavedAddressError("We could not verify your account. Try again to use saved addresses or continue checkout.");
         });
         return () => controller.abort();
-    }, [features?.deliveryCheckout, identityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress, locationOnly]);
+    }, [features?.deliveryCheckout, identityRevision, quoteIdentityRevision, addressRetry, observeCustomerPhone, clearCustomerAddress, locationOnly]);
 
     function invalidatePrice() {
         autoPriceKey.current = "";
@@ -629,13 +644,13 @@ function DeliveryFlow() {
                 // Do not supersede a foreground or initial account check already in flight.
                 if (!scheduleOnly && !locationOnly && identityChecked && identityAtStart === identityGeneration.current
                     && !recheckOnForeground.current && !checkoutBusy.current) {
+                    quoteIdentityCheck.current = {generation: ++identityGeneration.current, scope: verifiedAccountScope.current};
                     verifiedAccountScope.current = null;
-                    identityGeneration.current++;
                     setIdentityChecked(false);
                     setIdentity(null);
                     setAddressBook(null);
                     setGuestAllowed(false);
-                    setIdentityRevision(value => value + 1);
+                    setQuoteIdentityRevision(value => value + 1);
                 }
                 setChecked({request: {...request, latitude, longitude}, fingerprint});
                 const location = getDeliveryLocationDraft();
@@ -1444,7 +1459,7 @@ function DeliveryFlow() {
         ? hasWindows && selectedWindowId !== null && !dateOutOfRange && !windowExpired && !pricingRejection
         : !chooseLocationFirst && !recheckingAccount && !!features?.deliveryCheckout && !!checked && !!quote?.provisionalWindows.length);
     const priceForm = useRef<HTMLFormElement>(null);
-    const priceKey = JSON.stringify([activeCartKey, selectedWindowId, arrivalDeadline, identityRevision, customerName,customerPhone,addressLine,priceRetry,quoteRefresh]);
+    const priceKey = JSON.stringify([activeCartKey, selectedWindowId, arrivalDeadline, identityRevision, quoteIdentityRevision, customerName,customerPhone,addressLine,priceRetry,quoteRefresh]);
     const contactComplete = /^[6-9][0-9]{9}$/.test(customerPhone.replace(/\D/g,"")) && customerName.trim().length >= 2
         && customerName.trim().length <= 150 && addressLine.trim().length >= 2 && addressLine.trim().length <= 300;
     useEffect(() => {
@@ -1565,7 +1580,7 @@ function DeliveryFlow() {
                             </button>
                         </div>
                         {recoveryMessage && <p role="alert" className={styles.result}>{recoveryMessage}</p>}
-                        {recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={identityRevision}
+                        {recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={`${identityRevision}:${quoteIdentityRevision}`}
                             mode="checkout" onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} />}
                     </section>
                 )}
@@ -1823,13 +1838,13 @@ function DeliveryFlow() {
                             {!modernDelivery && quote.road && <p>{modernDelivery&&"Prepared by "}<strong>{quote.road.branchName}</strong>
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
                             {!modernDelivery && <p>Rider windows remain provisional until your order is created. All times are IST.</p>}
-                            {!recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={identityRevision} mode="checkout" compactVerified={modernDelivery}
+                            {!recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={`${identityRevision}:${quoteIdentityRevision}`} mode="checkout" compactVerified={modernDelivery}
                                 onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} onVerified={modernDelivery ? completeDeliveryVerification : undefined} onGuestCheckoutChange={setGuestAllowed} />}
                             {modernDelivery && identity?.authenticated && contactComplete && !contactEditing && <div className={styles.contactSummary}>
                                 <div><strong>{customerName}</strong><span>Phone verified · {customerPhone.slice(-4).padStart(10,"•")}</span></div>
                                 <button type="button" className={styles.outline} onClick={()=>setContactEditing(true)} disabled={checkoutPending || !!recovery}>Edit</button>
                             </div>}
-                            <form ref={priceForm} onSubmit={reviewPrice}>
+                            <form ref={priceForm} onSubmit={reviewPrice} hidden={!identityChecked}>
                                 {modernDelivery && selectedArrival ? null : <fieldset className={styles.windows}>
                                     <legend>Available windows</legend>
                                     {quote.provisionalWindows.map(window => <label key={window.id} className={styles.window}>
