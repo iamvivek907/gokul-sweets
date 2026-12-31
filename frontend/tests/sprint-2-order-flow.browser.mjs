@@ -115,6 +115,7 @@ try {
     }
     let heldIdentityResponses;
     let heldAddressResponses;
+    let failNextPrivateIdentity = false;
     function delayIdentityResponses(addressesOnly = false) {
         let finish;
         const gate = new Promise(resolve => {finish = resolve;});
@@ -153,6 +154,10 @@ try {
         else if (path === "/api/customer/identity/start") json = {};
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
+            if (failNextPrivateIdentity && url.searchParams.get("includeAddresses") === "true") {
+                failNextPrivateIdentity = false;
+                return route.abort("failed");
+            }
             await heldIdentityResponses;
             if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
             json = customerSignedIn
@@ -571,6 +576,7 @@ try {
             accountScope: "guest", cartFingerprint: "test-cart", draftDigest: "0".repeat(64)
         }]));
     });
+    failNextPrivateIdentity = true;
     const finishInitialIdentity = delayIdentityResponses();
     const finishInitialQuote = delayNextAreaQuote(false);
     await page.goto(`${base}/delivery/check?restore=1`);

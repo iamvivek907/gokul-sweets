@@ -16,11 +16,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiFunction;
 
 /** Uses outbound two-wheeler routes. Both pair directions are measured by the caller. */
 @Component
 public class ValhallaTopologyRouting implements TopologyRouting {
     static final int MAX_ACCESS_METRES = 100;
+    private static final int ENTRANCE_METRES = 10;
     private final RoadTopologySettings settings;
     private final ObjectMapper mapper;
     private final HttpClient http =
@@ -80,6 +82,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     public Optional<Ride> route(Point from, Point to) {
         long started = MethodTiming.start(ValhallaTopologyRouting.class, "route(Point,Point)");
         try {
+            long deadline = System.nanoTime() + Duration.ofSeconds(4).toNanos();
             var data =
                     request(
                             "/route",
@@ -91,12 +94,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     "units",
                                     "kilometers"));
             if (data.isEmpty()) return Optional.empty();
-            return verifiedRide(data.get().path("trip"), from, to);
+            return verifiedRide(
+                    data.get().path("trip"), from, to, (a, b) -> pedestrianRide(a, b, deadline));
         } finally {
             MethodTiming.finish(started, ValhallaTopologyRouting.class, "route(Point,Point)");
         }
     }
 
+    /** Uses the same bounded correlation settings for every vehicle location. */
     private static Map<String, Object> location(Point point) {
         long started = MethodTiming.start(ValhallaTopologyRouting.class, "location(Point)");
         try {
@@ -114,11 +119,12 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
-    /** Independently checks actual snapped endpoints and includes estimated last-metre access. */
-    static Optional<Ride> verifiedRide(JsonNode trip, Point from, Point to) {
-        long started =
-                MethodTiming.start(
-                        ValhallaTopologyRouting.class, "verifiedRide(JsonNode,Point,Point)");
+    /** A measured route and the actual road coordinates returned by Valhalla. */
+    private record RouteShape(Ride ride, Point first, Point last) {}
+
+    /** Rejects malformed route summaries and missing endpoint geometry. */
+    private static Optional<RouteShape> parseRoute(JsonNode trip) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "parseRoute(JsonNode)");
         try {
             var total = trip.path("summary");
             double seconds = total.path("time").asDouble(Double.NaN);
@@ -130,17 +136,127 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     || metres < 0
                     || !legs.isArray()
                     || legs.size() != 1) return Optional.empty();
-            var endpoints = endpoints(legs.get(0).path("shape").asText(""));
-            if (endpoints.isEmpty()) return Optional.empty();
-            double startGap = distance(from, endpoints.getFirst());
-            double endGap = distance(to, endpoints.getLast());
-            if (startGap > MAX_ACCESS_METRES || endGap > MAX_ACCESS_METRES) return Optional.empty();
-            double access = startGap + endGap;
-            // Conservative access allowance at one metre per second; keep the original pin.
-            return Optional.of(new Ride(seconds + Math.ceil(access), metres + access));
+            var ends = endpoints(legs.get(0).path("shape").asText(""));
+            return ends.isEmpty()
+                    ? Optional.empty()
+                    : Optional.of(
+                            new RouteShape(
+                                    new Ride(seconds, metres), ends.getFirst(), ends.getLast()));
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "parseRoute(JsonNode)");
+        }
+    }
+
+    /** Requires a measured pedestrian connection for meaningful off-road endpoint gaps. */
+    static Optional<Ride> verifiedRide(
+            JsonNode trip,
+            Point from,
+            Point to,
+            BiFunction<Point, Point, Optional<Ride>> pedestrian) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+        try {
+            var parsed = parseRoute(trip);
+            if (parsed.isEmpty()) return Optional.empty();
+            var route = parsed.get();
+            var start = accessLeg(from, route.first(), pedestrian);
+            if (start.isEmpty()) return Optional.empty();
+            var end = accessLeg(route.last(), to, pedestrian);
+            if (end.isEmpty()) return Optional.empty();
+            return Optional.of(
+                    new Ride(
+                            route.ride().seconds() + start.get().seconds() + end.get().seconds(),
+                            route.ride().metres() + start.get().metres() + end.get().metres()));
         } finally {
             MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "verifiedRide(JsonNode,Point,Point)");
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+        }
+    }
+
+    /** Allows only entrance-scale uncertainty without a mapped pedestrian connection. */
+    private static Optional<Ride> accessLeg(
+            Point from, Point to, BiFunction<Point, Point, Optional<Ride>> pedestrian) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "accessLeg(Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+        try {
+            double gap = distance(from, to);
+            if (gap > MAX_ACCESS_METRES) return Optional.empty();
+            if (gap <= ENTRANCE_METRES) return Optional.of(new Ride(Math.ceil(gap), gap));
+            return pedestrian
+                    .apply(from, to)
+                    .filter(
+                            ride ->
+                                    Double.isFinite(ride.seconds())
+                                            && Double.isFinite(ride.metres())
+                                            && ride.seconds() > 0
+                                            && ride.seconds() <= 300
+                                            && ride.metres() >= gap - 2
+                                            && ride.metres() <= 300);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "accessLeg(Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+        }
+    }
+
+    /** Measures walkable access without permitting another large snap across an obstacle. */
+    private Optional<Ride> pedestrianRide(Point from, Point to, long deadline) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long)");
+        try {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return Optional.empty();
+            var data =
+                    request(
+                            "/route",
+                            Map.of(
+                                    "locations",
+                                    List.of(
+                                            Map.of(
+                                                    "lat",
+                                                    from.latitude(),
+                                                    "lon",
+                                                    from.longitude(),
+                                                    "radius",
+                                                    ENTRANCE_METRES,
+                                                    "search_cutoff",
+                                                    ENTRANCE_METRES),
+                                            Map.of(
+                                                    "lat",
+                                                    to.latitude(),
+                                                    "lon",
+                                                    to.longitude(),
+                                                    "radius",
+                                                    ENTRANCE_METRES,
+                                                    "search_cutoff",
+                                                    ENTRANCE_METRES)),
+                                    "costing",
+                                    "pedestrian",
+                                    "units",
+                                    "kilometers"),
+                            Duration.ofNanos(remaining));
+            if (data.isEmpty()) return Optional.empty();
+            var parsed = parseRoute(data.get().path("trip"));
+            if (parsed.isEmpty()) return Optional.empty();
+            var route = parsed.get();
+            double start = distance(from, route.first());
+            double end = distance(to, route.last());
+            if (start > ENTRANCE_METRES || end > ENTRANCE_METRES) return Optional.empty();
+            return Optional.of(
+                    new Ride(
+                            route.ride().seconds() + Math.ceil(start + end),
+                            route.ride().metres() + start + end));
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long)");
         }
     }
 
@@ -179,6 +295,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
+    /** Computes great-circle distance in metres for endpoint validation. */
     private static double distance(Point a, Point b) {
         long started = MethodTiming.start(ValhallaTopologyRouting.class, "distance(Point,Point)");
         try {
@@ -201,12 +318,26 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                 MethodTiming.start(
                         ValhallaTopologyRouting.class, "request(String,Map<String,Object>)");
         try {
+            return request(path, payload, Duration.ofSeconds(4));
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "request(String,Map<String,Object>)");
+        }
+    }
+
+    /** Shares a bounded routing deadline with subsequent pedestrian access checks. */
+    private Optional<JsonNode> request(String path, Map<String, Object> payload, Duration timeout) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "request(String,Map<String,Object>,Duration)");
+        try {
             try {
                 if (settings.routingUrl().isBlank()) return Optional.empty();
                 var uri = URI.create(settings.routingUrl().replaceAll("/+$", "") + path);
                 var message =
                         HttpRequest.newBuilder(uri)
-                                .timeout(Duration.ofSeconds(4))
+                                .timeout(timeout)
                                 .header("Content-Type", "application/json")
                                 .POST(
                                         HttpRequest.BodyPublishers.ofByteArray(
@@ -224,7 +355,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             }
         } finally {
             MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "request(String,Map<String,Object>)");
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "request(String,Map<String,Object>,Duration)");
         }
     }
 }

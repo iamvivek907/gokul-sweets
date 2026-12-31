@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 class ValhallaTopologyRoutingTest {
     // Polyline6 for (26,84) to (26,84.01).
@@ -19,10 +20,15 @@ class ValhallaTopologyRoutingTest {
     @Test
     void nearbyResidentialPinRetainsAccessTimeAndDistance() {
         var destination = new TopologyRouting.Point(26, 84.0103);
-        var ride = ValhallaTopologyRouting.verifiedRide(trip(SHAPE), START, destination);
+        var ride =
+                ValhallaTopologyRouting.verifiedRide(
+                        trip(SHAPE),
+                        START,
+                        destination,
+                        (from, to) -> Optional.of(new TopologyRouting.Ride(45, 40)));
         assertThat(ride).isPresent();
-        assertThat(ride.orElseThrow().seconds()).isBetween(329.0, 332.0);
-        assertThat(ride.orElseThrow().metres()).isBetween(1029.0, 1032.0);
+        assertThat(ride.orElseThrow().seconds()).isEqualTo(345.0);
+        assertThat(ride.orElseThrow().metres()).isEqualTo(1040.0);
     }
 
     @Test
@@ -30,16 +36,57 @@ class ValhallaTopologyRoutingTest {
         var destination = new TopologyRouting.Point(26, 84.01);
         assertThat(
                         ValhallaTopologyRouting.verifiedRide(
-                                trip(SHAPE), START, new TopologyRouting.Point(26, 84.012)))
+                                trip(SHAPE),
+                                START,
+                                new TopologyRouting.Point(26, 84.012),
+                                (a, b) -> Optional.empty()))
                 .isEmpty();
         assertThat(
                         ValhallaTopologyRouting.verifiedRide(
-                                trip(SHAPE), new TopologyRouting.Point(26.002, 84), destination))
+                                trip(SHAPE),
+                                new TopologyRouting.Point(26.002, 84),
+                                destination,
+                                (a, b) -> Optional.empty()))
                 .isEmpty();
         for (String malformed : List.of("", "?", SHAPE + "_", SHAPE + "!")) {
-            assertThat(ValhallaTopologyRouting.verifiedRide(trip(malformed), START, destination))
+            assertThat(
+                            ValhallaTopologyRouting.verifiedRide(
+                                    trip(malformed),
+                                    START,
+                                    destination,
+                                    (a, b) -> Optional.empty()))
                     .isEmpty();
         }
+    }
+
+    @Test
+    void rejectsNearbyPinWithoutWalkableConnectionAndAllowsEntranceTolerance() {
+        var destination = new TopologyRouting.Point(26, 84.0103);
+        assertThat(
+                        ValhallaTopologyRouting.verifiedRide(
+                                trip(SHAPE), START, destination, (a, b) -> Optional.empty()))
+                .isEmpty();
+        assertThat(
+                        ValhallaTopologyRouting.verifiedRide(
+                                trip(SHAPE),
+                                START,
+                                destination,
+                                (a, b) -> Optional.of(new TopologyRouting.Ride(1, 1))))
+                .isEmpty();
+        assertThat(
+                        ValhallaTopologyRouting.verifiedRide(
+                                trip(SHAPE),
+                                START,
+                                destination,
+                                (a, b) -> Optional.of(new TopologyRouting.Ride(400, 350))))
+                .isEmpty();
+        assertThat(
+                        ValhallaTopologyRouting.verifiedRide(
+                                trip(SHAPE),
+                                START,
+                                new TopologyRouting.Point(26, 84.01005),
+                                (a, b) -> Optional.empty()))
+                .isPresent();
     }
 
     private static JsonNode trip(String shape) {

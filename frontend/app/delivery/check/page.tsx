@@ -402,8 +402,16 @@ function DeliveryFlow() {
         const controller = new AbortController();
         const scopeAtStart = scopeRevision.current;
         const generationAtStart = identityGeneration.current;
-        void apiClient<DeliverySession>("/api/customer/identity/me?includeAddresses=true", {
+        const current = () => !controller.signal.aborted
+            && generationAtStart === identityGeneration.current && !recheckOnForeground.current;
+        const readSession = () => apiClient<DeliverySession>("/api/customer/identity/me?includeAddresses=true", {
             credentials: "include", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+        });
+        // A slow address-book request must not permanently hide saved addresses after a
+        // concurrent identity or quote check. Retry once under the same account generation.
+        void readSession().catch(error => {
+            if (!current() || !(error instanceof ApiError) || (error.status !== 0 && error.status < 500)) throw error;
+            return readSession();
         }).then(async session => {
             const phone = session.authenticated ? session.phone : undefined;
             const scope = await deliveryAccountScope(phone);
@@ -441,7 +449,7 @@ function DeliveryFlow() {
             if (controller.signal.aborted || generationAtStart !== identityGeneration.current || recheckOnForeground.current) return;
             setAddressBook(null);
             if (scopeAtStart === scopeRevision.current && observedPhone.current) {
-                clearCustomerAddress();
+                if (selectedSavedAddress.current) clearCustomerAddress();
                 setSavedAddressError("Saved addresses are unavailable. You can enter your address manually.");
             }
         }).finally(() => {

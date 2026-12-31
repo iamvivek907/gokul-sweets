@@ -948,7 +948,9 @@ WHERE j.branch_id=? AND v.input_revision=(%s) AND v.expires_at>now()
                             ? (Long) current.get("operating_zone_id")
                             : requestedOperatingZone == 0 ? null : requestedOperatingZone;
             if (operatingZone != null
-                    && (pilot || requestedOperatingZone != null)
+                    && (pilot
+                            || !java.util.Objects.equals(
+                                    operatingZone, current.get("operating_zone_id")))
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=?"

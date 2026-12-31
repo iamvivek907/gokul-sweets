@@ -1139,6 +1139,76 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
     }
 
     @Test
+    void exactCorePinCanUseNextApprovedTierButCannotSkipDisabledTier() {
+        long branch = branch("Access adjusted tier", 26, 84);
+        publish(branch, 26, 84);
+        generation.tier(
+                branch,
+                2,
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.TEN, BigDecimal.ZERO, currentTierBaseline(branch, 2)),
+                "test",
+                true);
+        var lookup = lookup(620);
+        var offer = lookup.check(26., 84.0498, null, branch, List.of()).candidates().getFirst();
+        assertThat(offer.tier()).isEqualTo(2);
+        assertThat(offer.fee()).isEqualByComparingTo(BigDecimal.TEN);
+        assertThat(lookup.revalidate(offer, 26, 84.0498, List.of())).isEqualTo(offer);
+        generation.tier(
+                branch,
+                2,
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.TEN, BigDecimal.ZERO, currentTierBaseline(branch, 2)),
+                "test",
+                true);
+        assertThat(lookup.check(26., 84.0498, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup.revalidate(offer, 26, 84.0498, List.of())).isNull();
+    }
+
+    @Test
+    void closedBranchRetainsGeographicContextButMovedBranchDoesNot() {
+        long branch = branch("Closed branch", 26, 84);
+        publish(branch, 26, 84);
+        var lookup = lookup(300);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).isEmpty();
+        jdbc.update("UPDATE branches SET latitude=27 WHERE id=?", branch);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isFalse();
+    }
+
+    @Test
+    void switchbackCanRetainAnInactiveOperatingZone() {
+        long branch = branch("Inactive operating zone", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long zone =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active)
+VALUES (?,'test','274406','09:00','21:00',true) RETURNING id
+""",
+                        Long.class,
+                        branch);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, zone);
+        jdbc.update("UPDATE delivery_zones SET active=false WHERE id=?", zone);
+        generation.rollout(branch, false, 30, "owner", pricingRevision(branch), version, zone);
+        assertThat(generation.status(branch))
+                .containsEntry("mode", "SHADOW")
+                .containsEntry("operating_zone_id", zone);
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        branch,
+                                        true,
+                                        30,
+                                        "owner",
+                                        pricingRevision(branch),
+                                        version,
+                                        zone))
+                .hasMessageContaining("Choose an active operating zone");
+    }
+
+    @Test
     void exteriorFallbackDoesNotFillAnUnreachableHole() {
         long branch = branch("Contour hole", 26, 84);
         var job = claim(branch);
