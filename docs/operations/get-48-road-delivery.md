@@ -11,9 +11,15 @@ Enable the spatial schema on a disposable copy of the DEV database first. Record
 | `GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED=true` | Enable live route checks only after measuring local routes in both directions. |
 | `GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED` | Defaults to true. Disable temporarily to stop background generation while investigating. |
 
+Example only: `GOKUL_DELIVERY_VALHALLA_URL=http://valhalla.internal.example.invalid:8002`.
+Replace this with the actual private service URL when provisioning a new environment; never
+deploy the placeholder or overwrite a working verified service. Leave
+`GOKUL_DELIVERY_ROUTING_URL` empty to reuse the verified Valhalla service for dispatch. See
+[grouped delivery dispatch](../grouped-delivery-dispatch.md) for the optional OSRM override.
+
 ## Prepare a branch
 
-Open **Delivery Dispatch → Delivery setup → Zones and windows → Road-aware coverage**. Set the branch pin under Branches if missing. Generate a draft, inspect the linked branches and source labels, and draw any manual correction. Publish the reviewed draft. Shadow comparisons are available while the branch remains in **Review only**. Amber fallback buffers are for Admin review. They provide neither a customer ETA nor eligibility.
+Open **Delivery Dispatch → Delivery setup → Coverage & schedule → Road-aware coverage**. Set the branch pin under Branches if missing. Generate a draft, inspect the linked branches and source labels, and draw any manual correction. Publish the reviewed draft. Shadow comparisons are available while the branch remains in **Review only**. Amber fallback buffers are for Admin review. They provide neither a customer ETA nor eligibility.
 
 Keep locality and PIN configuration, eligible products, business hours and staffed windows current in the existing setup. Those controls still establish which products and rider windows the branch can promise. Publish the relevant cost policy and verify fee caps and validity dates. Set product-specific ride limits for products that need them. An unclassified product has a 15-minute limit.
 
@@ -25,7 +31,7 @@ New automatic drafts request high-detail (10 m generalization), polygonal 10/20/
 
 For a pin just outside all automatic tier shells, the backend can shortlist the closest tier within 100 m of the published exterior. This is not a new delivery zone. It still requires a verified outbound route, both route endpoints within 100 m of their original locations, and the existing tier, product, pricing and capacity rules. The same shortlist applies at checkout revalidation. Interior holes, manual boundaries, disabled tiers and unverified fallback estimates cannot use this relaxation. The original customer pin is unchanged, including for rider navigation.
 
-The endpoint gap is an estimated access allowance (one second per metre), not a verified pedestrian path. Before rollout, use test pins at the restaurant entrance, houses next to mapped lanes, near the outer boundary, across physical barriers and inside intentional exclusion areas. Compare actual rider travel and handover times; revise the routing dataset or reviewed manual coverage where roads or entrances are missing.
+An endpoint gap of up to 10 m uses a small entrance allowance of one second per metre. Longer gaps, up to 100 m, require a mapped pedestrian route of at most 300 m and 300 seconds, with its actual endpoints within 10 m of the two requested points. A missing-edge response permits a wider 50 m candidate search, but the original endpoint and walking limits are unchanged. A routing failure at the branch is not presented as an invalid customer pin. Before rollout, use test pins at the restaurant entrance, houses next to mapped lanes, near the outer boundary, across physical barriers and inside intentional exclusion areas. Compare actual rider travel and handover times; revise the routing dataset or reviewed manual coverage where roads or entrances are missing.
 
 ## Integration endpoints
 

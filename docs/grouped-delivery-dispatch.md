@@ -4,7 +4,8 @@
 
 The existing delivery pilot remains available. Enable grouped trips separately with
 `GOKUL_DELIVERY_TRIPS_ENABLED=true` after DEV validation, and `GOKUL_DELIVERY_TRIPS_AUTO_ENABLED=true`
-only after staff rehearse trip offers and handoffs. Both default off. The existing delivery pilot
+only after staff rehearse trip offers and handoffs. The declared DEV environment can enable these
+through its mobile enrollment defaults; set explicit overrides when staging a rollout. The existing delivery pilot
 and economics features must also be enabled.
 
 Store verified delivery pins only after order creation, separately from public order summaries.
@@ -22,7 +23,11 @@ Only send coordinates to an approved private provider. The URL examples below ar
 placeholders**, not live endpoints, and must not be deployed.
 
 ```dotenv
+# Examples only; do not replace a working deployment's values.
+GOKUL_DELIVERY_TOPOLOGY_ENABLED=true
+GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED=true
 GOKUL_DELIVERY_VALHALLA_URL=http://valhalla.internal.example.invalid:8002
+GOKUL_DELIVERY_VALHALLA_COSTING=motor_scooter
 GOKUL_DELIVERY_VALHALLA_DATASET=<operator-reviewed-dataset>
 GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED=false
 # Verify against real rider journeys before setting true.
