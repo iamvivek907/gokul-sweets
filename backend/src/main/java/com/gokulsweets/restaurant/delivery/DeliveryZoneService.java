@@ -163,8 +163,8 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=? AND"
-                                            + " branch_id=? AND locality_key=? AND postal_code=? AND"
-                                            + " archived_at IS NULL)",
+                                        + " branch_id=? AND locality_key=? AND postal_code=? AND"
+                                        + " archived_at IS NULL)",
                                     Boolean.class,
                                     expectedZone,
                                     branchId,
@@ -178,8 +178,8 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                     && Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE branch_id=?"
-                                            + " AND locality_key=? AND postal_code=? AND archived_at IS"
-                                            + " NOT NULL)",
+                                        + " AND locality_key=? AND postal_code=? AND archived_at IS"
+                                        + " NOT NULL)",
                                     Boolean.class,
                                     branchId,
                                     locality,
@@ -276,7 +276,7 @@ RETURNING id
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Select another operating zone in Checkout settings before removing this"
-                                    + " zone.");
+                                + " zone.");
             // Lock future/current windows before testing reservations. Hold creation locks the same
             // row.
             jdbc.queryForList(
