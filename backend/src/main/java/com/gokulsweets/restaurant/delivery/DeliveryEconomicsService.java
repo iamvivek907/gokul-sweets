@@ -215,7 +215,7 @@ public class DeliveryEconomicsService {
         try {
             return jdbc.queryForObject(
                     "SELECT CASE WHEN online_payment_fee_enabled THEN online_payment_fee_rate ELSE"
-                        + " 0 END FROM branches WHERE id=?",
+                            + " 0 END FROM branches WHERE id=?",
                     BigDecimal.class,
                     branch);
         } finally {

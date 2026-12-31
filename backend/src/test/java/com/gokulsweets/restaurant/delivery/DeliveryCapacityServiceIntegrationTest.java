@@ -270,8 +270,7 @@ class DeliveryCapacityServiceIntegrationTest {
         assertThat(duringService.locationAvailability(wrongPostal).reason()).isEqualTo("PAUSED");
         jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
         when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
-                .thenReturn(
-                        new ZoneLookupService.Result("OUTSIDE_DELIVERY_ZONE", List.of(), null));
+                .thenReturn(new ZoneLookupService.Result("OUTSIDE_DELIVERY_ZONE", List.of(), null));
         assertThat(duringService.locationAvailability(wrongPostal).covered()).isFalse();
         when(roadLookup.operatingZone(branch)).thenReturn(null);
         when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);

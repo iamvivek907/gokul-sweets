@@ -857,7 +857,7 @@ WHERE b.id=?
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "The fee exceeds strict pricing limits. Review costs or approve published"
-                            + " tier pricing first.");
+                                + " tier pricing first.");
             jdbc.update(
                     """
 INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)

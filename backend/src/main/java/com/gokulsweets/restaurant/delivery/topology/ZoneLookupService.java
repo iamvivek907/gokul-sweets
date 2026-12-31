@@ -136,7 +136,8 @@ public class ZoneLookupService {
         long started = MethodTiming.start(ZoneLookupService.class, "operatingZone(long)");
         try {
             if (!settings.ready()) return null;
-            return jdbc.query(
+            return jdbc
+                    .query(
                             "SELECT operating_zone_id FROM branch_zone_policy WHERE branch_id=?"
                                     + " AND mode='PILOT' AND operating_zone_id IS NOT NULL",
                             (rs, row) -> rs.getObject(1, Long.class),

@@ -101,7 +101,10 @@ class RoadTopologyIntegrationTest {
                 .hasMessageContaining("strict pricing limits");
         assertThat(currentTierBaseline(branch, 1).fee()).isEqualByComparingTo(BigDecimal.ZERO);
         rollout(branch, false, 30, "owner");
-        assertThatThrownBy(() -> generation.rollout(branch, true, 20, "owner", revision, version, null))
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        branch, true, 20, "owner", revision, version, null))
                 .hasMessageContaining("Checkout settings changed");
         assertThat(generation.status(branch)).containsEntry("mode", "SHADOW");
     }

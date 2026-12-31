@@ -368,8 +368,7 @@ ORDER BY z.id
                 return new LocationAvailability(false, false);
             }
             var availableIds =
-                    availableZoneIds(
-                            request.branchId(), request.postalCode(), "", true, roadPilot);
+                    availableZoneIds(request.branchId(), request.postalCode(), "", true, roadPilot);
             var matches =
                     operatingZone == null
                             ? reviewedMatches(availableIds, latitude, longitude)
