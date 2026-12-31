@@ -359,6 +359,8 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of());
                     if (!coverage.candidates().isEmpty())
                         return new LocationAvailability(true, false, false, "ZONE_SETUP_REQUIRED");
+                    if ("TRANSIT_LIMIT".equals(coverage.status()))
+                        return new LocationAvailability(false, false, false, "TRANSIT_LIMIT");
                     if ("PIN_UNREACHABLE".equals(coverage.status()))
                         return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                     if ("ROUTING_UNAVAILABLE".equals(coverage.status())
@@ -400,6 +402,8 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of())
                             : null;
             if (roadResult != null && roadResult.candidates().isEmpty()) {
+                if ("TRANSIT_LIMIT".equals(roadResult.status()))
+                    return new LocationAvailability(false, false, false, "TRANSIT_LIMIT");
                 if ("PIN_UNREACHABLE".equals(roadResult.status()))
                     return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                 if ("ROUTING_UNAVAILABLE".equals(roadResult.status())

@@ -1008,6 +1008,28 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
     }
 
     @Test
+    void verifiedButTooLongRouteTakesPrecedenceOverUnreachableAlternative() {
+        long first = branch("Unreachable alternative", 26, 84);
+        long second = branch("Accessible but too far", 26, 84.001);
+        publish(first, 26, 84);
+        publish(second, 26, 84.001);
+        var routing = mock(TopologyRouting.class);
+        when(routing.deliveryRoute(any(), any()))
+                .thenAnswer(
+                        call -> {
+                            TopologyRouting.Point origin = call.getArgument(0);
+                            return origin.longitude() == 84
+                                    ? new TopologyRouting.RouteAttempt(Optional.empty(), true)
+                                    : new TopologyRouting.RouteAttempt(
+                                            Optional.of(new TopologyRouting.Ride(1900, 5000)),
+                                            false);
+                        });
+        var lookup = new ZoneLookupService(jdbc, settings, routing);
+        assertThat(lookup.check(26., 84., null, null, List.of()).status())
+                .isEqualTo("TRANSIT_LIMIT");
+    }
+
+    @Test
     void reservationRevalidatesWithoutRepeatingProviderCall() {
         long branch = branch("Reservation", 26, 84);
         UUID published = publish(branch, 26, 84);

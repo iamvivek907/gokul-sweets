@@ -285,6 +285,7 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             var allowed = new ArrayList<Offer>();
             boolean missing = false;
             boolean unreachable = false;
+            boolean transitLimited = false;
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 var point = new TopologyRouting.Point(lat, lng);
                 var routes = new HashMap<Long, CompletableFuture<TopologyRouting.RouteAttempt>>();
@@ -324,6 +325,8 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                         candidate.shared(),
                                         candidate.preparation(),
                                         candidate.publishedTierPricing()));
+                    } else {
+                        transitLimited = true;
                     }
                 }
             }
@@ -338,7 +341,9 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                             ? "COVERED"
                             : missing
                                     ? "ROUTING_UNAVAILABLE"
-                                    : unreachable ? "PIN_UNREACHABLE" : "TRANSIT_LIMIT",
+                                    : transitLimited || !unreachable
+                                            ? "TRANSIT_LIMIT"
+                                            : "PIN_UNREACHABLE",
                     List.copyOf(allowed),
                     pickup);
         } finally {

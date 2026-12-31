@@ -14,7 +14,7 @@ const empty: ZoneConfiguration = {locality: "", postalCode: "", opensAt: "10:00"
 const field = "mt-1 block min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-stone-900";
 const secondary = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
 
-export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}: {branchId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void}) {
+export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange, onZonesChanged}: {branchId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void; onZonesChanged?: () => void}) {
     const features = useStorefrontFeatures();
     const [zones, setZones] = useState<DeliveryZone[]>([]);
     const [products, setProducts] = useState<EligibleDeliveryProduct[]>([]);
@@ -95,6 +95,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
             }, zoneId);
             setZones(current => [...current.filter(zone => zone.id !== updated.id), updated]
                 .sort((a, b) => a.locality.localeCompare(b.locality)));
+            onZonesChanged?.();
             edit(updated, true);
             setNotice("Zone saved. Review coverage and configure recurring delivery hours and riders once.");
         } catch (failure) {
@@ -112,9 +113,11 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
             const removed = await removeDeliveryZone(branchId, authorization, zone.id);
             if (removed) {
                 setZones(current => current.filter(item => item.id !== zone.id));
+                onZonesChanged?.();
             } else {
                 const latest = await listDeliveryZones(branchId, authorization);
                 setZones(latest);
+                onZonesChanged?.();
                 if (latest.some(item => item.id === zone.id)) {
                     throw new Error("Could not remove this zone. Review the current delivery settings and try again.");
                 }

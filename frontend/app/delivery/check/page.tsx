@@ -67,7 +67,7 @@ type Quote = {provisionalWindows: import("@/lib/deliveryArrival").ArrivalWindow[
     priceStatus?: DeliveryPriceStatus | null;
     paymentDeadlines?: Record<string,string>;
     pickup?: {branchId: number; branchName: string; openingTime?: string; closingTime?: string}};
-type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED" | "PRICING_UNAVAILABLE" | "ZONE_SETUP_REQUIRED" | "PIN_UNREACHABLE"; branch?: Branch};
+type LocationAvailability = {covered: boolean; availableNow: boolean; menuCheckRequired?: boolean; reason?: "PAUSED" | "CLOSED" | "PRICING_UNAVAILABLE" | "ZONE_SETUP_REQUIRED" | "PIN_UNREACHABLE" | "TRANSIT_LIMIT"; branch?: Branch};
 type DeliveryOption = {branchId: number; branchName: string; window: Quote["provisionalWindows"][number];
     deliveryFee: number; minimum: number};
 
@@ -890,7 +890,7 @@ function DeliveryFlow() {
                             for (const settled of outcome.outcomes) {
                                 if (settled.status === "rejected") {failed=true; continue;}
                                 const checked = settled.value;
-                                if (!result.covered && checked.reason === "PIN_UNREACHABLE") result=checked;
+                                if (!result.covered && (checked.reason === "TRANSIT_LIMIT" || (checked.reason === "PIN_UNREACHABLE" && result.reason !== "TRANSIT_LIMIT"))) result=checked;
                                 if (checked.availableNow && checked.covered) {result=checked; break;}
                                 if (checked.covered && (!result.covered || checked.menuCheckRequired && !result.menuCheckRequired
                                     || !result.menuCheckRequired && (result.reason === "PAUSED" || result.reason === "PRICING_UNAVAILABLE" || result.reason === "ZONE_SETUP_REQUIRED") && checked.reason !== "PAUSED" && checked.reason !== "PRICING_UNAVAILABLE" && checked.reason !== "ZONE_SETUP_REQUIRED")) result=checked;
@@ -903,6 +903,7 @@ function DeliveryFlow() {
                         setLocationAvailability(result);
                         if (!result.covered) {setMessage(result.reason === "PIN_UNREACHABLE"
                             ? "Move your map pin to an accessible entrance, or choose pickup."
+                            : result.reason === "TRANSIT_LIMIT" ? "This address is outside our delivery time range. Choose another location or pickup."
                             : "Delivery is not available at this address. Choose another location or pickup."); return;}
                         if (!result.availableNow && !result.menuCheckRequired) {
                             setMessage(failed
@@ -1023,6 +1024,7 @@ function DeliveryFlow() {
                         let unavailableReason: LocationAvailability["reason"];
                         let openButUnavailable = false;
                         let pinUnreachable = false;
+                        let transitLimited = false;
                         let coveredAddress = false;
                         for (let index=0; index<candidates.length && current() && !signal.aborted; index+=2) {
                             const wave = new AbortController();
@@ -1048,6 +1050,7 @@ function DeliveryFlow() {
                                 if (read.status==="rejected") {failed=true;continue;}
                                 const {candidate,result}=read.value;
                                 if (result.reason === "PIN_UNREACHABLE") pinUnreachable = true;
+                                if (result.reason === "TRANSIT_LIMIT") transitLimited = true;
                                 if (result.covered) coveredAddress = true;
                                 if (result.covered && result.availableNow) {scheduledBranch=candidate;break;}
                                 if (result.covered && result.menuCheckRequired && !deferred) deferred=candidate;
@@ -1061,7 +1064,8 @@ function DeliveryFlow() {
                         if (!scheduledBranch) {
                             if (failed || signal.aborted) throw new Error("Incomplete scheduled delivery check");
                             if (scheduleOnly) setQuote(null);
-                            setMessage(pinUnreachable && !coveredAddress ? "Move your map pin to an accessible entrance, or choose pickup."
+                            setMessage(transitLimited && !coveredAddress ? "This address is outside our delivery time range. Choose another location or pickup."
+                                : pinUnreachable && !coveredAddress ? "Move your map pin to an accessible entrance, or choose pickup."
                                 : !openButUnavailable && (unavailableReason === "PRICING_UNAVAILABLE" || unavailableReason === "ZONE_SETUP_REQUIRED") ? "Delivery is temporarily unavailable at this address. Choose another location or pickup."
                                 : !openButUnavailable && unavailableReason === "PAUSED" ? "Delivery is temporarily paused. Please try again later or choose pickup."
                                 : !openButUnavailable && unavailableReason === "CLOSED" ? "Delivery is currently closed. Choose another time or pickup."

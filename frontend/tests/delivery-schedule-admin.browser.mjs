@@ -23,6 +23,7 @@ try {
     let removeConflict = true;
     let remoteRemoval = false;
     let refreshedZoneReads = 0;
+    let coverageReads = 0;
     let createCalls = 0;
     let editCalls = 0;
     let manualSaved = null;
@@ -49,7 +50,10 @@ try {
         ]);
         if (path === "/api/branches/1") return json({id: 1, name: "Gokul Tamkuhi Road"});
         if (path === "/api/storefront/features") return json({deliveryLocalityCheck:true, deliveryCapacity:true});
-        if (path.endsWith("/zones/generation")) return route.fulfill({headers,status:404,json:{}});
+        if (path.endsWith("/zones/generation")) {
+            coverageReads++;
+            return route.fulfill({headers,status:404,json:{}});
+        }
         if (path === branch + "/delivery-zones") {
             if (request.method() === "POST") {
                 createCalls++;
@@ -167,11 +171,15 @@ try {
     await page.getByRole("alert").filter({hasText:"Zone has reservations."}).waitFor();
     assert.equal(await remove.count(),1);
     removeConflict=false;
+    const coverageBeforeRemoval = coverageReads;
     await remove.click();
     await page.getByText("Delivery zone removed. Order history is preserved.").waitFor();
     assert.equal(await remove.count(),0);
     assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
     assert.equal(removeCalls,2);
+    await page.waitForFunction(() => document.querySelectorAll("button").length > 0);
+    for (let i=0; i<30 && coverageReads===coverageBeforeRemoval; i++) await new Promise(resolve=>setTimeout(resolve,100));
+    assert.ok(coverageReads > coverageBeforeRemoval,"coverage controls refresh after zone removal");
     await page.getByRole("button",{name:"New zone",exact:true}).click();
     await page.getByLabel("Locality",{exact:true}).fill("Market Road");
     await page.getByLabel("Six-digit PIN",{exact:true}).fill("274406");

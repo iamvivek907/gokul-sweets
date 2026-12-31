@@ -22,6 +22,8 @@ import java.util.function.BiFunction;
 @Component
 public class ValhallaTopologyRouting implements TopologyRouting {
     static final int MAX_ACCESS_METRES = 100;
+    private static final int MATRIX_BLOCK = 12;
+    private static final int MAX_MATRIX_POINTS = 100;
     private static final int ENTRANCE_METRES = 10;
     private static final int RETRY_SEARCH_METRES = 50;
     private final RoadTopologySettings settings;
@@ -89,7 +91,10 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
-    /** Retries customer access correlation without accepting an unverified walking connection. */
+    /**
+     * Retries branch and customer access correlation without accepting an unverified walking
+     * connection.
+     */
     @Override
     public RouteAttempt deliveryRoute(Point from, Point to) {
         long started =
@@ -102,8 +107,246 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
+    /** A bounded, directional dispatch matrix with the same access checks as checkout. */
+    public Optional<Ride[][]> dispatchMatrix(List<Point> points) {
+        long started =
+                MethodTiming.start(ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>)");
+        try {
+            if (!settings.ready()
+                    || !settings.verified()
+                    || points.isEmpty()
+                    || points.size() > MAX_MATRIX_POINTS
+                    || points.stream()
+                            .anyMatch(
+                                    p ->
+                                            !Double.isFinite(p.latitude())
+                                                    || !Double.isFinite(p.longitude())
+                                                    || Math.abs(p.latitude()) > 90
+                                                    || Math.abs(p.longitude()) > 180))
+                return Optional.empty();
+            int n = points.size();
+            Ride[][] result = new Ride[n][n];
+            long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
+            var accessCache = new HashMap<AccessPair, RouteAttempt>();
+            var locations = points.stream().map(ValhallaTopologyRouting::location).toList();
+            for (int i = 0; i < n; i += MATRIX_BLOCK) {
+                for (int j = 0; j < n; j += MATRIX_BLOCK) {
+                    if (!matrixBlock(
+                            points,
+                            locations,
+                            result,
+                            accessCache,
+                            deadline,
+                            i,
+                            Math.min(i + MATRIX_BLOCK, n),
+                            j,
+                            Math.min(j + MATRIX_BLOCK, n))) return Optional.empty();
+                }
+            }
+            return Optional.of(result);
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>)");
+        }
+    }
+
+    /** Identifies one directional access connection for this matrix request. */
+    private record AccessPair(Point from, Point to) {}
+
+    /** Isolate an uncorrelatable rider/pin instead of rejecting all other feasible riders. */
+    private boolean matrixBlock(
+            List<Point> points,
+            List<Map<String, Object>> locations,
+            Ride[][] result,
+            Map<AccessPair, RouteAttempt> accessCache,
+            long deadline,
+            int first,
+            int last,
+            int targetFirst,
+            int targetLast) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,int,int,int,int)");
+        try {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return false;
+            var response =
+                    requestResult(
+                            "/sources_to_targets",
+                            Map.of(
+                                    "sources",
+                                    locations.subList(first, last),
+                                    "targets",
+                                    locations.subList(targetFirst, targetLast),
+                                    "costing",
+                                    settings.costing(),
+                                    "units",
+                                    "kilometers",
+                                    "verbose",
+                                    true,
+                                    "shape_format",
+                                    "polyline6"),
+                            Duration.ofNanos(remaining));
+            if (response.data().isEmpty()) {
+                if (!response.unreachable()) return false;
+                if (last - first > 1 && last - first >= targetLast - targetFirst) {
+                    int middle = first + (last - first) / 2;
+                    return matrixBlock(
+                                    points,
+                                    locations,
+                                    result,
+                                    accessCache,
+                                    deadline,
+                                    first,
+                                    middle,
+                                    targetFirst,
+                                    targetLast)
+                            && matrixBlock(
+                                    points,
+                                    locations,
+                                    result,
+                                    accessCache,
+                                    deadline,
+                                    middle,
+                                    last,
+                                    targetFirst,
+                                    targetLast);
+                }
+                if (targetLast - targetFirst > 1) {
+                    int middle = targetFirst + (targetLast - targetFirst) / 2;
+                    return matrixBlock(
+                                    points,
+                                    locations,
+                                    result,
+                                    accessCache,
+                                    deadline,
+                                    first,
+                                    last,
+                                    targetFirst,
+                                    middle)
+                            && matrixBlock(
+                                    points,
+                                    locations,
+                                    result,
+                                    accessCache,
+                                    deadline,
+                                    first,
+                                    last,
+                                    middle,
+                                    targetLast);
+                }
+                if (points.get(first).equals(points.get(targetFirst)))
+                    result[first][targetFirst] = new Ride(0, 0);
+                return true;
+            }
+            JsonNode data = response.data().get();
+            if (!"kilometers".equals(data.path("units").asText())) return false;
+            JsonNode rows = data.path("sources_to_targets");
+            if (!rows.isArray() || rows.size() != last - first) return false;
+            for (int i = first; i < last; i++) {
+                var row = rows.get(i - first);
+                if (!row.isArray() || row.size() != targetLast - targetFirst) return false;
+                for (int j = targetFirst; j < targetLast; j++) {
+                    if (System.nanoTime() >= deadline) return false;
+                    var cell = row.get(j - targetFirst);
+                    if (cell.path("from_index").asInt(-1) != i - first
+                            || cell.path("to_index").asInt(-1) != j - targetFirst) return false;
+                    if (points.get(i).equals(points.get(j))) {
+                        result[i][j] = new Ride(0, 0);
+                        continue;
+                    }
+                    result[i][j] =
+                            matrixRide(cell, points.get(i), points.get(j), accessCache, deadline)
+                                    .orElse(null);
+                }
+            }
+            return true;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,int,int,int,int)");
+        }
+    }
+
+    /** Rejects missing, malformed or unverified matrix legs; caches directional access checks. */
+    private Optional<Ride> matrixRide(
+            JsonNode cell,
+            Point from,
+            Point to,
+            Map<AccessPair, RouteAttempt> cache,
+            long deadline) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long)");
+        try {
+            if (!cell.path("time").isNumber() || !cell.path("distance").isNumber())
+                return Optional.empty();
+            double seconds = cell.path("time").asDouble(Double.NaN);
+            double metres = cell.path("distance").asDouble(Double.NaN) * 1000;
+            if (!Double.isFinite(seconds)
+                    || !Double.isFinite(metres)
+                    || seconds < 0
+                    || metres < 0
+                    || seconds > 86400
+                    || metres > 1000000) return Optional.empty();
+            var shape = endpoints(cell.path("shape").asText(""));
+            Point first = shape.isEmpty() ? matrixPoint(cell, "begin") : shape.getFirst();
+            Point last = shape.isEmpty() ? matrixPoint(cell, "end") : shape.getLast();
+            if (first == null || last == null) return Optional.empty();
+            double displacement = distance(first, last);
+            // Matrix distances are rounded to 0.001 km; keep the same geometric check as routes.
+            if (metres + 2 < displacement || (seconds == 0 && (metres > 2 || displacement > 2)))
+                return Optional.empty();
+            var departure =
+                    cache.computeIfAbsent(
+                                    new AccessPair(from, first),
+                                    key -> accessResult(key.from(), key.to(), deadline, true))
+                            .ride();
+            if (departure.isEmpty()) return Optional.empty();
+            var arrival =
+                    cache.computeIfAbsent(
+                                    new AccessPair(last, to),
+                                    key -> accessResult(key.from(), key.to(), deadline, true))
+                            .ride();
+            if (arrival.isEmpty()) return Optional.empty();
+            return Optional.of(
+                    new Ride(
+                            seconds + departure.get().seconds() + arrival.get().seconds(),
+                            metres + departure.get().metres() + arrival.get().metres()));
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long)");
+        }
+    }
+
+    /** Reads the actual correlated matrix endpoint, never the echoed input location. */
+    private static Point matrixPoint(JsonNode cell, String prefix) {
+        long started =
+                MethodTiming.start(ValhallaTopologyRouting.class, "matrixPoint(JsonNode,String)");
+        try {
+            if (!cell.path(prefix + "_lat").isNumber() || !cell.path(prefix + "_lon").isNumber())
+                return null;
+            double lat = cell.path(prefix + "_lat").asDouble(Double.NaN);
+            double lon = cell.path(prefix + "_lon").asDouble(Double.NaN);
+            return Double.isFinite(lat)
+                            && Double.isFinite(lon)
+                            && Math.abs(lat) <= 90
+                            && Math.abs(lon) <= 180
+                    ? new Point(lat, lon)
+                    : null;
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "matrixPoint(JsonNode,String)");
+        }
+    }
+
     /** Applies the requested access policy without relaxing branch-to-branch routing. */
-    private RouteAttempt routeWithAccess(Point from, Point to, boolean retryDestination) {
+    private RouteAttempt routeWithAccess(Point from, Point to, boolean retryAccess) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class, "routeWithAccess(Point,Point,boolean)");
@@ -126,10 +369,10 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var parsed = parseRoute(data.data().get().path("trip"));
             if (parsed.isEmpty()) return new RouteAttempt(Optional.empty(), false);
             var route = parsed.get();
-            var start = accessResult(from, route.first(), deadline, false);
+            var start = accessResult(from, route.first(), deadline, retryAccess);
             // A failure at the branch is an operational problem, not a customer pin problem.
             if (start.ride().isEmpty()) return new RouteAttempt(Optional.empty(), false);
-            var end = accessResult(route.last(), to, deadline, retryDestination);
+            var end = accessResult(route.last(), to, deadline, retryAccess);
             if (end.ride().isEmpty()) return end;
             return new RouteAttempt(
                     Optional.of(
@@ -277,8 +520,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Applies the same bounded access validation to classified routing outcomes. */
-    private RouteAttempt accessResult(
-            Point from, Point to, long deadline, boolean retryDestination) {
+    private RouteAttempt accessResult(Point from, Point to, long deadline, boolean retryAccess) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
@@ -289,7 +531,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             if (gap <= ENTRANCE_METRES)
                 return new RouteAttempt(Optional.of(new Ride(Math.ceil(gap), gap)), false);
             var attempt = pedestrianRide(from, to, deadline, ENTRANCE_METRES);
-            if (retryDestination && attempt.missingEdges()) {
+            if (retryAccess && attempt.missingEdges()) {
                 // A wider candidate search may find a mapped entrance. It must still return
                 // geometry within the original entrance tolerance at both endpoints.
                 attempt = pedestrianRide(from, to, deadline, RETRY_SEARCH_METRES);
@@ -318,8 +560,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Queries a pedestrian connection with the original pin and a shared deadline. */
-    private RoutingResponse pedestrianRide(
-            Point from, Point to, long deadline, int destinationSearch) {
+    private RoutingResponse pedestrianRide(Point from, Point to, long deadline, int searchRadius) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
@@ -337,18 +578,22 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                             "lon",
                                             from.longitude(),
                                             "radius",
-                                            ENTRANCE_METRES,
+                                            searchRadius,
                                             "search_cutoff",
-                                            ENTRANCE_METRES),
+                                            searchRadius,
+                                            "minimum_reachability",
+                                            1),
                                     Map.of(
                                             "lat",
                                             to.latitude(),
                                             "lon",
                                             to.longitude(),
                                             "radius",
-                                            destinationSearch,
+                                            searchRadius,
                                             "search_cutoff",
-                                            destinationSearch)),
+                                            searchRadius,
+                                            "minimum_reachability",
+                                            1)),
                             "costing",
                             "pedestrian",
                             "units",

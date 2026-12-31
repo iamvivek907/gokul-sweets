@@ -34,7 +34,7 @@ const tiers = ["Core · up to 10 min", "Extended · up to 20 min", "Outer · up 
 const control = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:bg-stone-100 disabled:text-stone-700";
 const primary = "min-h-11 rounded-lg bg-[#165548] px-4 font-semibold text-white disabled:bg-stone-200 disabled:text-stone-700";
 
-export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedChange}: {branchId: number; authorization: string; canReset: boolean; onUnsavedChange?: (dirty: boolean) => void}) {
+export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedChange, zoneRevision = 0}: {branchId: number; authorization: string; canReset: boolean; onUnsavedChange?: (dirty: boolean) => void; zoneRevision?: number}) {
     const base = `/api/admin/branches/${branchId}/zones`;
     const [status, setStatus] = useState<Status>();
     const [features, setFeatures] = useState<FeatureCollection>();
@@ -53,6 +53,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     } }, [review]);
     const [revision, setRevision] = useState(0);
     const [loadedRevision, setLoadedRevision] = useState(-1);
+    const [loadedZoneRevision, setLoadedZoneRevision] = useState(-1);
     const savingRef = useRef(false);
     const [drafts, setDrafts] = useState<Record<string, SettingsDraft>>({});
     const [productDirty, setProductDirty] = useState(false);
@@ -99,6 +100,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                         || tier.fee !== Number(draft.values.fee) || tier.minimum !== Number(draft.values.minimum);
                 })));
                 setLoadedRevision(revision);
+                setLoadedZoneRevision(zoneRevision);
                 setFeedback(previous => current.state === "READY" && /queued/i.test(previous) ? "" : previous);
                 setLoadError("");
 
@@ -118,7 +120,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             controller.abort();
             window.clearTimeout(timer);
         };
-    }, [authorization, base, revision]);
+    }, [authorization, base, revision, zoneRevision]);
 
     const enabled = status !== undefined;
     const draftId = status?.draft_id;
@@ -170,7 +172,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     }
     async function save(path: string, method: string, message: string, body?: object, draftKey?: string) {
         if (savingRef.current || (drawing && !path.endsWith("/override"))) return;
-        if ((path.endsWith("/status") || path.endsWith("/rollout") || path.endsWith("/pricing")) && (loadedRevision !== revision || loadError)) return;
+        if ((path.endsWith("/status") || path.endsWith("/rollout") || path.endsWith("/pricing")) && ((loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || loadError)) return;
         savingRef.current = true;
         setBusy(true);
         setError("");
@@ -216,14 +218,14 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         && item.properties.branchId === branchId && item.properties.version === status.draft_id);
     const pairs = mapFeatures.filter(item => item.properties?.kind === "pair" && item.properties.paired && item.properties.branches?.includes(branchId));
     const currentDraftVisible = !!status.draft_id && status.state === "READY"
-        && loadedRevision === revision && !loadError && !mapError && !!center && draft.length > 0;
+        && (loadedRevision === revision && loadedZoneRevision === zoneRevision) && !loadError && !mapError && !!center && draft.length > 0;
     const drawingStale = drawing && drawingVersion !== status.draft_id;
     const alreadyPublished = !!status.published_id && status.draft_id === status.published_id;
     const canPublish = !!status.draft_id && status.draft_id !== status.published_id
-        && status.state === "READY" && loadedRevision === revision && !loadError && !mapError && !!center
+        && status.state === "READY" && (loadedRevision === revision && loadedZoneRevision === zoneRevision) && !loadError && !mapError && !!center
         && status.routing_configured === true && status.routing_verified === true && status.draft_has_verified_geometry === true
         && draft.some(item => item.properties?.source !== "FALLBACK_BUFFER");
-    const blockedReason = loadedRevision !== revision ? "Refreshing coverage status…"
+    const blockedReason = (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) ? "Refreshing coverage status…"
         : loadError || mapError ? "Refresh the coverage status and map before publishing."
         : !features ? "Loading the coverage map…"
         : !center ? "Set the branch location before reviewing coverage."
@@ -231,7 +233,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         : status.routing_verified !== true ? "The road routing profile has not been verified."
         : !status.draft_id || status.state !== "READY" ? "Generate a current coverage draft first."
         : "No current verified road geometry is available. Check the routing service and regenerate.";
-    const coverageStatus = loadError || loadedRevision !== revision ? undefined : status.coverage_status;
+    const coverageStatus = loadError || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) ? undefined : status.coverage_status;
     const live = coverageStatus === "ACTIVE";
     const configured = status.mode === "PILOT";
     const displayed: FeatureCollection = {type: "FeatureCollection", features: mapFeatures.filter(item => item.properties?.kind !== "pair"
@@ -252,7 +254,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     })}>{review === "publish" ? "Publish coverage" : review === "rollback" ? "Restore previous version" : "Generate reset draft"}</button>
             </div>
         </div> : null;
-    const fresh = !loadError && loadedRevision === revision;
+    const fresh = !loadError && (loadedRevision === revision && loadedZoneRevision === zoneRevision);
     const pricingChanged = pricingReview && (pricingReview.revision !== status.pricing_revision || JSON.stringify(pricingReview.tiers) !== JSON.stringify(status.tiers));
     const pricingBusy = !fresh || busy || drawing || hasDrafts || productDirty;
     const approvedPricing = status.pricing_mode === "PUBLISHED_TIER";
@@ -278,7 +280,8 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const currentRolloutBaseline = rolloutBaseline(status);
     const rolloutValues = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins), operatingZone: String(status.operating_zone_id ?? 0)};
     const rolloutConflict = !!drafts.rollout && drafts.rollout.baseline !== currentRolloutBaseline;
-    const rolloutDisabled = busy || drawing || loadedRevision !== revision || !!loadError;
+    const invalidOperatingZone = rolloutValues.operatingZone !== "0" && !status.operating_zones?.some(zone => zone.id === Number(rolloutValues.operatingZone));
+    const rolloutDisabled = busy || drawing || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || !!loadError;
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header>
             <h2 className="text-2xl font-bold text-stone-900">Road-aware coverage</h2>
@@ -394,7 +397,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                         coordinates: [[...points, points[0]].map(point => [point.longitude, point.latitude])]}})}>Save draft border</button>
             </div>
         </div>}
-        {hasDrafts && <button type="button" className={control} disabled={busy || loadedRevision !== revision} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
+        {hasDrafts && <button type="button" className={control} disabled={busy || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision)} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
         {status.published_id && <section id="coverage-pricing" className="scroll-mt-28 space-y-3 rounded-xl border border-stone-200 p-4 text-stone-900" aria-label="Delivery pricing policy">
             <h3 className="text-lg font-bold">Delivery pricing</h3>
             <p className="text-sm">{!fresh ? "Refreshing pricing settings…" : fixedPricing ? "Published tier fees and minimums are used at checkout." : legacyPricing ? "Existing locality-based pricing is used at checkout." : "Strict cost policy is used at checkout."}</p>
@@ -429,7 +432,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
                 const values = drafts[key]?.values ?? initial;
                 const conflict = !!drafts[key] && drafts[key].baseline !== baseline;
-                const disabled = busy || drawing || loadedRevision !== revision || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
+                const disabled = busy || drawing || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
                 return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
                         void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
@@ -447,7 +450,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             })}
         </div>}
         {status.published_id && <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
-                onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict) return;
+                onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict || invalidOperatingZone) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
                         pilot: rolloutValues.mode === "PILOT", rideMins: Number(rolloutValues.rideMins),
                         expectedRevision: status.pricing_revision, expectedPublished: status.published_id,
@@ -463,17 +466,17 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                             value={rolloutValues.operatingZone} disabled={rolloutDisabled}
                             onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, operatingZone: e.target.value})}>
                             <option value="0">Keep separately reviewed boundaries</option>
-                            {status.operating_zone_id && !status.operating_zones?.some(zone => zone.id === status.operating_zone_id) &&
-                                <option value={status.operating_zone_id}>Previously linked zone (inactive)</option>}
+                            {invalidOperatingZone && <option value={rolloutValues.operatingZone}>Selected zone (unavailable)</option>}
                             {status.operating_zones?.map(zone => <option key={zone.id} value={zone.id}>Use published coverage · {zone.locality_key} · {zone.postal_code}</option>)}
                         </select>
                     </label>
                     <p className="text-sm text-stone-700">The selected zone supplies products, hours and rider schedules for the entire verified road area. No manual boundary is needed. This does not open delivery outside verified coverage.</p>
                     {rolloutValues.operatingZone !== "0" && rolloutValues.mode === "SHADOW" && <p className="text-sm text-stone-700">The linked zone will apply when live checkout is enabled.</p>}
                 </div>
+                {invalidOperatingZone && <p role="alert" className="w-full text-sm text-rose-900">The selected operating zone is no longer available. Choose another zone.</p>}
                 {rolloutConflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
                 {drafts.rollout && <button type="button" className={control} disabled={rolloutDisabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
-                <button className={control} disabled={rolloutDisabled || rolloutConflict}>Save checkout mode</button>
+                <button className={control} disabled={rolloutDisabled || rolloutConflict || invalidOperatingZone}>Save checkout mode</button>
             </form>}
         {products.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Product travel limits</summary>

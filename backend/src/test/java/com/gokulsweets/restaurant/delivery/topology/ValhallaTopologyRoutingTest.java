@@ -1,10 +1,14 @@
 package com.gokulsweets.restaurant.delivery.topology;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.gokulsweets.restaurant.delivery.DispatchTravelMatrix;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -135,7 +139,16 @@ class ValhallaTopologyRoutingTest {
                                     "summary",
                                     Map.of("time", 45, "length", 0.04),
                                     "legs",
-                                    List.of(Map.of("shape", "_g|qp@_`qf_D?wQ")));
+                                    List.of(
+                                            Map.of(
+                                                    "shape",
+                                                    input.path("locations")
+                                                                            .get(0)
+                                                                            .path("lon")
+                                                                            .asDouble()
+                                                                    < 84
+                                                            ? "_g|qp@g||e_D?wQ"
+                                                            : "_g|qp@_`qf_D?wQ")));
                     byte[] body =
                             MAPPER.writeValueAsString(
                                             status == 200
@@ -170,6 +183,10 @@ class ValhallaTopologyRoutingTest {
             var accepted = routing.deliveryRoute(START, doorstep);
             assertThat(accepted.ride()).isPresent();
             assertThat(accepted.ride().orElseThrow().seconds()).isEqualTo(345);
+            var entranceOrigin = new TopologyRouting.Point(26, 83.9997);
+            var exactDestination = new TopologyRouting.Point(26, 84.01);
+            assertThat(routing.route(entranceOrigin, exactDestination)).isEmpty();
+            assertThat(routing.deliveryRoute(entranceOrigin, exactDestination).ride()).isPresent();
             wrongEndpoint.set(true);
             assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
             wrongEndpoint.set(false);
@@ -198,6 +215,98 @@ class ValhallaTopologyRoutingTest {
             assertThat(routing.deliveryRoute(unverifiedOrigin, doorstep).ride()).isEmpty();
             assertThat(routing.deliveryRoute(unverifiedOrigin, doorstep).unreachable()).isFalse();
             assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void verifiedDispatchReusesPrivateProviderAndKeepsDirectionalMissingLegs() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var status = new java.util.concurrent.atomic.AtomicInteger(200);
+        var blocked = new java.util.concurrent.atomic.AtomicBoolean();
+        var destination = new TopologyRouting.Point(26, 84.01);
+        server.createContext(
+                "/sources_to_targets",
+                exchange -> {
+                    calls.incrementAndGet();
+                    var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+                    assertThat(input.path("costing").asText()).isEqualTo("motor_scooter");
+                    assertThat(input.path("verbose").asBoolean()).isTrue();
+                    var forward =
+                            Map.of(
+                                    "from_index",
+                                    0,
+                                    "to_index",
+                                    1,
+                                    "time",
+                                    300,
+                                    "distance",
+                                    1,
+                                    "shape",
+                                    SHAPE);
+                    var backward =
+                            Map.of(
+                                    "from_index",
+                                    1,
+                                    "to_index",
+                                    0,
+                                    "time",
+                                    420,
+                                    "distance",
+                                    1.2,
+                                    "begin_lat",
+                                    26,
+                                    "begin_lon",
+                                    blocked.get() ? 84.03 : 84.01,
+                                    "end_lat",
+                                    26,
+                                    "end_lon",
+                                    84);
+                    var rows =
+                            List.of(
+                                    List.of(Map.of("from_index", 0, "to_index", 0), forward),
+                                    List.of(backward, Map.of("from_index", 1, "to_index", 1)));
+                    byte[] bytes =
+                            MAPPER.writeValueAsBytes(
+                                    Map.of("units", "kilometers", "sources_to_targets", rows));
+                    exchange.sendResponseHeaders(status.get(), bytes.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(bytes);
+                    }
+                });
+        server.start();
+        try {
+            var settings = mock(RoadTopologySettings.class);
+            when(settings.ready()).thenReturn(true);
+            when(settings.verified()).thenReturn(true);
+            when(settings.costing()).thenReturn("motor_scooter");
+            when(settings.routingUrl())
+                    .thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
+            var adapter = new DispatchTravelMatrix(new ValhallaTopologyRouting(settings, MAPPER));
+            ReflectionTestUtils.setField(adapter, "routingUrl", "");
+            var points =
+                    List.of(
+                            new DispatchTravelMatrix.Point(START.latitude(), START.longitude()),
+                            new DispatchTravelMatrix.Point(
+                                    destination.latitude(), destination.longitude()));
+            var verified = adapter.compute(points);
+            assertThat(verified.canOffer()).isTrue();
+            assertThat(verified.roadBased()).isTrue();
+            assertThat(verified.matrix().seconds()[0][1]).isEqualTo(375);
+            assertThat(verified.matrix().seconds()[1][0]).isEqualTo(525);
+            assertThat(verified.matrix().metres()[1][0]).isEqualTo(1200);
+            blocked.set(true);
+            var partial = adapter.compute(points);
+            assertThat(partial.matrix().seconds()[0][1]).isEqualTo(375);
+            assertThat(partial.matrix().seconds()[1][0]).isEqualTo(-1);
+            status.set(503);
+            assertThat(adapter.compute(points).canOffer()).isFalse();
+            when(settings.verified()).thenReturn(false);
+            int previousCalls = calls.get();
+            assertThat(adapter.compute(points).canOffer()).isFalse();
+            assertThat(calls.get()).isEqualTo(previousCalls);
         } finally {
             server.stop(0);
         }
