@@ -1166,6 +1166,29 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
     }
 
     @Test
+    void changingHoursAndReopeningDoesNotRequireAnotherCoverageApproval() {
+        long branch = branch("Stable approved coverage", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        var lookup = lookup(300);
+        jdbc.update(
+                "UPDATE branches SET opening_time='10:00',closing_time='20:00',operational=false"
+                    + " WHERE id=?",
+                branch);
+        generation.observe();
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", version)
+                .containsEntry("coverage_status", "BRANCH_CLOSED");
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).isEmpty();
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        generation.observe();
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", version)
+                .containsEntry("coverage_status", "ACTIVE");
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
+    }
+
+    @Test
     void closedBranchRetainsGeographicContextButMovedBranchDoesNot() {
         long branch = branch("Closed branch", 26, 84);
         publish(branch, 26, 84);
@@ -1376,7 +1399,7 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
         return Boolean.TRUE.equals(
                 jdbc.queryForObject(
                         """
-SELECT EXISTS (SELECT 1 FROM branch_pairs WHERE branch_a=? AND branch_b=? AND paired)
+SELECT EXISTS (SELECT 1 FROM branch_pairs p JOIN branches a ON a.id=p.branch_a JOIN branches b ON b.id=p.branch_b WHERE branch_a=? AND branch_b=? AND paired AND a.active AND a.operational AND b.active AND b.operational)
 """,
                         Boolean.class,
                         Math.min(a, b),

@@ -47,13 +47,14 @@ async function loadWidget(): Promise<Msg91Window> {
     return widgetLoad;
 }
 
-export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange, independentSessionCheck = false}: {
     compactVerified?: boolean;
     verificationRef?: Ref<PhoneVerificationAction>;
     onVerificationBusyChange?: (busy: boolean) => void;
     sessionRevision?: number;
     mode?: "profile" | "checkout" | "occasion" | "mobileCheckout";
     onSessionChange?: (session: CustomerSession) => void;
+    independentSessionCheck?: boolean;
     /** Optional explicit verification handoff; the caller must publish identity invalidation. */
     onVerified?: (session: CustomerSession) => void;
     onGuestCheckoutChange?: (allowed: boolean) => void;
@@ -81,27 +82,30 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
 
     useEffect(() => {
         alive.current = true;
+        const controller = new AbortController();
+        const current = () => !controller.signal.aborted && alive.current;
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
         void (async () => {
             try {
                 const [configuration, identity] = await Promise.allSettled([
-                    apiClient<{enabled: boolean; guestCheckoutEnabled?: boolean}>("/api/storefront/customer-identity", {signal: AbortSignal.timeout(5000)}),
-                    apiClient<CustomerSession>("/api/customer/identity/me", {credentials: "include", signal: AbortSignal.timeout(5000)})
+                    apiClient<{enabled: boolean; guestCheckoutEnabled?: boolean}>("/api/storefront/customer-identity", {signal}),
+                    apiClient<CustomerSession>("/api/customer/identity/me", {credentials: "include", signal})
                 ]);
                 if (configuration.status === "rejected") throw configuration.reason;
                 const config = configuration.value;
-                if (!alive.current) return;
+                if (!current()) return;
                 setGuestAllowed(config.guestCheckoutEnabled !== false);
                 onGuestCheckoutChange?.(config.guestCheckoutEnabled !== false);
                 if (!config.enabled) {setAvailability("disabled"); onSessionChange?.({authenticated: false}); return;}
                 if (identity.status === "rejected") throw identity.reason;
                 const session = identity.value;
-                if (alive.current) {setSession(session); setNameDraft(session.name ?? ""); onSessionChange?.(session); setAvailability("ready");}
+                if (current()) {setSession(session); setNameDraft(session.name ?? ""); onSessionChange?.(session); setAvailability("ready");}
             } catch {
-                if (alive.current) {setAvailability("error"); setGuestAllowed(false); onGuestCheckoutChange?.(false); onSessionChange?.({authenticated: false});}
+                if (current()) {setAvailability("error"); setGuestAllowed(false); onGuestCheckoutChange?.(false); setSession({authenticated: false}); if (!independentSessionCheck) onSessionChange?.({authenticated: false});}
             }
         })();
-        return () => {alive.current = false;};
-    }, [onSessionChange, onGuestCheckoutChange, revision,sessionRevision]);
+        return () => {controller.abort(); alive.current = false;};
+    }, [onSessionChange, onGuestCheckoutChange, revision,sessionRevision, independentSessionCheck]);
 
     useEffect(() => {
         if (mode !== "checkout" || availability !== "ready" || session.authenticated || promptDismissed) return;

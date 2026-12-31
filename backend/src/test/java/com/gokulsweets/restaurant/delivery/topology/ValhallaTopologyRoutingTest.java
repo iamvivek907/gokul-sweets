@@ -89,6 +89,21 @@ class ValhallaTopologyRoutingTest {
                 .isPresent();
     }
 
+    @Test
+    void rejectsZeroDurationOrImpossibleLengthForSeparatedEndpoints() {
+        var destination = new TopologyRouting.Point(26, 84.01);
+        for (var summary :
+                List.of(Map.of("time", 0, "length", 1), Map.of("time", 300, "length", 0))) {
+            var malformed =
+                    MAPPER.valueToTree(
+                            Map.of("summary", summary, "legs", List.of(Map.of("shape", SHAPE))));
+            assertThat(
+                            ValhallaTopologyRouting.verifiedRide(
+                                    malformed, START, destination, (a, b) -> Optional.empty()))
+                    .isEmpty();
+        }
+    }
+
     private static JsonNode trip(String shape) {
         return MAPPER.valueToTree(
                 Map.of(

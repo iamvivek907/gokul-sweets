@@ -137,11 +137,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     || !legs.isArray()
                     || legs.size() != 1) return Optional.empty();
             var ends = endpoints(legs.get(0).path("shape").asText(""));
-            return ends.isEmpty()
-                    ? Optional.empty()
-                    : Optional.of(
-                            new RouteShape(
-                                    new Ride(seconds, metres), ends.getFirst(), ends.getLast()));
+            if (ends.isEmpty()) return Optional.empty();
+            double displacement = distance(ends.getFirst(), ends.getLast());
+            // Provider summary rounding may lose a metre; a nontrivial route cannot
+            // have zero duration or be shorter than the straight-line displacement.
+            if (metres + 2 < displacement || (seconds == 0 && (metres > 2 || displacement > 2)))
+                return Optional.empty();
+            return Optional.of(
+                    new RouteShape(new Ride(seconds, metres), ends.getFirst(), ends.getLast()));
         } finally {
             MethodTiming.finish(started, ValhallaTopologyRouting.class, "parseRoute(JsonNode)");
         }

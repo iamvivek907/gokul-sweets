@@ -116,6 +116,7 @@ try {
     let heldIdentityResponses;
     let heldAddressResponses;
     let failNextPrivateIdentity = false;
+    let failPrivateIdentity = false;
     function delayIdentityResponses(addressesOnly = false) {
         let finish;
         const gate = new Promise(resolve => {finish = resolve;});
@@ -154,28 +155,30 @@ try {
         else if (path === "/api/customer/identity/start") json = {};
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
-            if (failNextPrivateIdentity && url.searchParams.get("includeAddresses") === "true") {
+            if ((failNextPrivateIdentity || failPrivateIdentity) && url.searchParams.get("includeAddresses") === "true") {
                 failNextPrivateIdentity = false;
                 return route.abort("failed");
             }
             await heldIdentityResponses;
             if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
             json = customerSignedIn
-                ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
+                ? {authenticated: true, name: "Test Customer", phone: customerPhone, checkoutScope: "scope:" + customerPhone} : {authenticated: false};
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
                 json.addresses = customerPhone.endsWith("0001")
                     ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
                     : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin},
                         ...(newSavedAddress ? [newSavedAddress] : [])];
         } else if (path === "/api/customer/identity/account/addresses" && request.method() === "POST") {
-            const input = request.postDataJSON();
+            const {expectedCheckoutScope, ...input} = request.postDataJSON();
+            assert.equal(expectedCheckoutScope, "scope:" + customerPhone);
             newAddressPosts++;
             await heldAddressSave;
             newSavedAddress = {id: 12, ...input};
             json = newSavedAddress;
         } else if (path.endsWith("/account/addresses/12/pin")) {
             assert.equal(request.method(), "PUT");
-            const {latitude, longitude, ...details} = request.postDataJSON();
+            const {latitude, longitude, expectedCheckoutScope, ...details} = request.postDataJSON();
+            assert.equal(expectedCheckoutScope, "scope:" + customerPhone);
             assert.deepEqual(details, {addressLine: newSavedAddress.addressLine, locality: newSavedAddress.locality, postalCode: newSavedAddress.postalCode});
             assert.deepEqual({latitude, longitude}, {latitude: 26.85, longitude: 80.94});
             if (rejectNewPin) return route.fulfill({status: 503, headers, json: {}});
@@ -185,7 +188,8 @@ try {
         } else if (path.endsWith("/account/addresses/10/pin")) {
             assert.equal(request.method(), "PUT");
             assert.deepEqual(request.postDataJSON(), {
-                latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"
+                latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001",
+                expectedCheckoutScope: "scope:" + customerPhone
             });
             if (rejectSavedPin) {
                 rejectedPinWrites++;
@@ -388,6 +392,14 @@ try {
         }
         if (new URL(page.url()).searchParams.get("location") !== "1") await confirmCurrentPin();
     }
+    failPrivateIdentity = true;
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: "Retry account check"}).waitFor();
+    assert.equal(await page.getByLabel("Use a saved address").count(), 0);
+    assert.equal(newAddressPosts, 0);
+    failPrivateIdentity = false;
+    await page.getByRole("button", {name: "Retry account check"}).click();
+    await page.getByLabel("Use a saved address").waitFor();
     await page.goto(`${base}/delivery/check`);
     await page.getByLabel("Use a saved address").selectOption("10");
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");

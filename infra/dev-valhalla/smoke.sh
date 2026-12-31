@@ -75,6 +75,9 @@ def measured(a, b, costing, radius, deadline):
     if not all(math.isfinite(v) and v >= 0 for v in (seconds, metres)) or len(trip["legs"]) != 1:
         raise ValueError("Invalid measured route")
     start, end = endpoints(trip["legs"][0]["shape"])
+    displacement = distance(start, end)
+    if metres + 2 < displacement or (seconds == 0 and (metres > 2 or displacement > 2)):
+        raise ValueError("Inconsistent route measurements")
     return seconds, metres, start, end
 
 

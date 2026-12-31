@@ -29,8 +29,7 @@ public class ZoneGenerationService {
 
     static final String BRANCH_INPUT =
             """
-concat_ws('|', b.latitude, b.longitude, b.active, b.operational,
-          coalesce(b.opening_time::text, '-'), coalesce(b.closing_time::text, '-'), ?::text)
+concat_ws('|', b.latitude, b.longitude, b.active, ?::text)
 """;
 
     private static final String VALID_BRANCH =
@@ -173,7 +172,7 @@ WHERE branch_zone_jobs.input_revision IS DISTINCT FROM excluded.input_revision
 UPDATE branch_zone_jobs j SET state='QUEUED',due_at=now(),updated_at=now(),live_renewal=true
 FROM branch_zone_versions live, branch_zone_policy p, branches b
 WHERE live.id=j.published_id AND p.branch_id=j.branch_id AND b.id=j.branch_id
-AND p.mode='PILOT' AND b.active AND b.operational AND j.state='READY'
+AND p.mode='PILOT' AND b.active AND j.state='READY'
 AND live.input_revision=j.input_revision
 AND live.expires_at<=now()+interval '1 hour' AND j.renewal_due_at<=now()
 """);
@@ -182,7 +181,7 @@ AND live.expires_at<=now()+interval '1 hour' AND j.renewal_due_at<=now()
                     """
 UPDATE branch_zone_jobs j SET state='QUEUED',due_at=now(),updated_at=now(),live_renewal=false
 FROM branch_zone_versions v, branches b
-WHERE v.id=j.draft_id AND b.id=j.branch_id AND b.active AND b.operational
+WHERE v.id=j.draft_id AND b.id=j.branch_id AND b.active
 AND (j.published_id IS NULL OR NOT j.reset_overrides)
 AND j.state='READY' AND (v.expires_at<=now()
     OR (NOT j.reset_overrides AND v.created_at<now()-interval '5 minutes'
@@ -241,7 +240,7 @@ UPDATE branch_zone_jobs j SET state='RUNNING', lease_until=now()+interval '4 min
    claim=?,updated_at=now()
 FROM next, branches b WHERE next.branch_id=j.branch_id AND b.id=j.branch_id
 RETURNING j.branch_id,j.input_revision,b.latitude,b.longitude,
-          b.active AND b.operational AND (%s) AS routable,j.reset_overrides,j.live_renewal
+          b.active AND (%s) AS routable,j.reset_overrides,j.live_renewal
 """
                                     .formatted(VALID_BRANCH),
                             (rs, n) ->
@@ -271,7 +270,7 @@ RETURNING j.branch_id,j.input_revision,b.latitude,b.longitude,
 SELECT b.id,b.latitude,b.longitude,
        ST_Distance(ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography,p.g) AS metres
 FROM branches b, (SELECT ST_SetSRID(ST_MakePoint(?,?),4326)::geography AS g) p
-WHERE b.id<>? AND b.active AND b.operational AND (%s)
+WHERE b.id<>? AND b.active AND (%s)
 AND ST_DWithin(ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)::geography,p.g,50000)
 ORDER BY metres,b.id
 """
@@ -780,8 +779,8 @@ SELECT DISTINCT ON (least(j.branch_id,e.other_branch),greatest(j.branch_id,e.oth
  e.straight_metres<=12000 OR coalesce(e.ride_seconds<=900,false),e.measured_at
 FROM branch_zone_pair_evidence e JOIN branch_zone_jobs j ON j.published_id=e.version_id
 JOIN branch_zone_versions v ON v.id=e.version_id
-JOIN branches a ON a.id=j.branch_id AND a.active AND a.operational
-JOIN branches b ON b.id=e.other_branch AND b.active AND b.operational
+JOIN branches a ON a.id=j.branch_id AND a.active
+JOIN branches b ON b.id=e.other_branch AND b.active
 WHERE v.input_revision=j.input_revision AND v.expires_at>now()
   AND v.origin=ST_SetSRID(ST_MakePoint(a.longitude,a.latitude),4326)
   AND e.other_origin=ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326)

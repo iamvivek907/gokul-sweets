@@ -164,6 +164,7 @@ class DeliveryCapacityServiceIntegrationTest {
         var roadLookup = mock(ZoneLookupService.class);
         ReflectionTestUtils.setField(duringService, "topology", roadLookup);
         when(roadLookup.pilot(branch)).thenReturn(true);
+        when(roadLookup.operatingZone(branch)).thenReturn(null);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
         assertThat(duringService.locationAvailability(location))
                 .isEqualTo(

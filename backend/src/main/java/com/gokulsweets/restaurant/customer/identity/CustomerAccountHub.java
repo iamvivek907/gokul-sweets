@@ -49,7 +49,17 @@ public class CustomerAccountHub {
             String locality,
             String postalCode,
             Double latitude,
-            Double longitude) {}
+            Double longitude,
+            String expectedCheckoutScope) {
+        public AddressPin(
+                String addressLine,
+                String locality,
+                String postalCode,
+                Double latitude,
+                Double longitude) {
+            this(addressLine, locality, postalCode, latitude, longitude, null);
+        }
+    }
 
     /**
      * Immutable preferences data contract.
@@ -84,7 +94,47 @@ public class CustomerAccountHub {
      * @param postalCode the postal code
      */
     public record AddressInput(
-            String label, String addressLine, String locality, String postalCode) {}
+            String label,
+            String addressLine,
+            String locality,
+            String postalCode,
+            String expectedCheckoutScope) {
+        public AddressInput(String label, String addressLine, String locality, String postalCode) {
+            this(label, addressLine, locality, postalCode, null);
+        }
+    }
+
+    /**
+     * Rejects an address mutation if the session changed after the checkout observed its owner.
+     * Older account-hub callers may omit the optional scope; checkout supplies it on every write.
+     */
+    private static void requireAddressScope(String environment, UUID subject, String expected) {
+        long started =
+                MethodTiming.start(
+                        CustomerAccountHub.class, "requireAddressScope(String,UUID,String)");
+        try {
+            if (expected != null && !expected.equals(checkoutScope(environment, subject)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Your account changed. Review your delivery address again.");
+        } finally {
+            MethodTiming.finish(
+                    started, CustomerAccountHub.class, "requireAddressScope(String,UUID,String)");
+        }
+    }
+
+    /** Returns the same pseudonymous account scope used by the identity endpoint. */
+    static String checkoutScope(String environment, UUID subject) {
+        long started = MethodTiming.start(CustomerAccountHub.class, "checkoutScope(String,UUID)");
+        try {
+            return java.util.HexFormat.of()
+                    .formatHex(
+                            VerifiedCustomerSessionStore.digest(
+                                    "checkout:" + environment + ":" + subject));
+        } finally {
+            MethodTiming.finish(started, CustomerAccountHub.class, "checkoutScope(String,UUID)");
+        }
+    }
 
     /**
      * Returns snapshot information for customer account hub.
@@ -305,6 +355,7 @@ DELETE FROM verified_customer_favourites WHERE environment = ? AND subject_id = 
                 MethodTiming.start(
                         CustomerAccountHub.class, "addAddress(String,UUID,AddressInput)");
         try {
+            requireAddressScope(environment, subject, input.expectedCheckoutScope());
             validateAddress(input);
             lockSubject(environment, subject);
             // A response can be lost after commit. Return the same saved place on retry,
@@ -443,6 +494,7 @@ RETURNING id, label, address_line, locality, postal_code, latitude, longitude
                 MethodTiming.start(
                         CustomerAccountHub.class, "saveAddressPin(String,UUID,long,AddressPin)");
         try {
+            requireAddressScope(environment, subject, input.expectedCheckoutScope());
             if (input.latitude() == null
                     || input.longitude() == null
                     || !Double.isFinite(input.latitude())

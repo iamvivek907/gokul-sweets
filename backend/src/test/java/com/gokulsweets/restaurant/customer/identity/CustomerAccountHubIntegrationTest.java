@@ -25,6 +25,23 @@ class CustomerAccountHubIntegrationTest {
     @Autowired com.gokulsweets.restaurant.order.service.OrderQueryService orderQueries;
 
     @Test
+    void checkoutAddressMutationRejectsAnAccountSwitchBeforeWriting() {
+        UUID owner = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        String scope = CustomerAccountHub.checkoutScope("DEV", owner);
+        var input =
+                new CustomerAccountHub.AddressInput(
+                        "Home", "Main Road", "Tamkuhi", "274407", scope);
+        assertThatThrownBy(() -> hub.addAddress("DEV", other, input))
+                .hasMessageContaining("Your account changed");
+        var selection =
+                new CustomerAccountHub.AddressPin(
+                        "Main Road", "Tamkuhi", "274407", 26.85, 80.94, scope);
+        assertThatThrownBy(() -> hub.saveAddressPin("DEV", other, 1, selection))
+                .hasMessageContaining("Your account changed");
+    }
+
+    @Test
     void savedPinFollowsOnlyTheVerifiedAddressAndClearsWhenItMoves() {
         UUID owner = UUID.randomUUID();
         jdbc.update(
