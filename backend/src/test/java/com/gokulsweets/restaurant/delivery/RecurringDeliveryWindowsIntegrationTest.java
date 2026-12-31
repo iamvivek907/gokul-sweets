@@ -241,15 +241,13 @@ SELECT id FROM delivery_capacity_windows WHERE zone_id=? ORDER BY service_date
                         target);
         assertThat(windows).hasSize(7);
         jdbc.update(
-                "UPDATE delivery_capacity_windows SET reserved_count=1 WHERE id=?",
-                windows.get(0));
+                "UPDATE delivery_capacity_windows SET reserved_count=1 WHERE id=?", windows.get(0));
         jdbc.update(
                 "INSERT INTO delivery_rider_availability(rider_id,window_id,available)"
                         + " VALUES (?,?,false)",
                 freed,
                 windows.get(1));
-        jdbc.update(
-                "UPDATE delivery_capacity_windows SET paused=true WHERE id=?", windows.get(2));
+        jdbc.update("UPDATE delivery_capacity_windows SET paused=true WHERE id=?", windows.get(2));
         capacity.configure(
                 branch,
                 target,

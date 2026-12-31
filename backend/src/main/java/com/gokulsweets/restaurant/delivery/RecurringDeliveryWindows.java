@@ -20,8 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Opt-in recurring windows. Existing automatically managed windows can recover newly freed
- * riders after a zone is archived; manual windows, pauses and reservations are preserved.
+ * Opt-in recurring windows. Existing automatically managed windows can recover newly freed riders
+ * after a zone is archived; manual windows, pauses and reservations are preserved.
  */
 @Service
 @RequiredArgsConstructor
