@@ -179,8 +179,8 @@ RETURNING id
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var zones =
                     jdbc.queryForList(
-                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND archived_at IS NULL"
-                                    + " FOR NO KEY UPDATE",
+                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND"
+                                + " archived_at IS NULL FOR NO KEY UPDATE",
                             Long.class,
                             branchId,
                             zoneId);
@@ -189,20 +189,25 @@ RETURNING id
             // The topology schema is optional; baseline delivery must work without it.
             if (Boolean.TRUE.equals(
                             jdbc.queryForObject(
-                                    "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND EXISTS"
-                                            + " (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()"
-                                            + " AND table_name='branch_zone_policy' AND column_name='operating_zone_id')",
+                                    "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND"
+                                        + " EXISTS (SELECT 1 FROM information_schema.columns WHERE"
+                                        + " table_schema=current_schema() AND"
+                                        + " table_name='branch_zone_policy' AND"
+                                        + " column_name='operating_zone_id')",
                                     Boolean.class))
                     && Boolean.TRUE.equals(
                             jdbc.queryForObject(
-                                    "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE branch_id=? AND operating_zone_id=?)",
+                                    "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE"
+                                        + " branch_id=? AND operating_zone_id=?)",
                                     Boolean.class,
                                     branchId,
                                     zoneId)))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
-                        "Select another operating zone in Checkout settings before removing this zone.");
-            // Lock future/current windows before testing reservations. Hold creation locks the same row.
+                        "Select another operating zone in Checkout settings before removing this"
+                            + " zone.");
+            // Lock future/current windows before testing reservations. Hold creation locks the same
+            // row.
             jdbc.queryForList(
                     """
 SELECT id FROM delivery_capacity_windows WHERE zone_id=?
@@ -225,8 +230,10 @@ SELECT EXISTS(SELECT 1 FROM delivery_capacity_windows w WHERE w.zone_id=?
                             zoneId)))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
-                        "This zone has upcoming reservations or active deliveries. Remove it after they finish.");
-            jdbc.update("UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
+                        "This zone has upcoming reservations or active deliveries. Remove it after"
+                            + " they finish.");
+            jdbc.update(
+                    "UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
             jdbc.update(
                     """
 UPDATE delivery_capacity_windows SET paused=true WHERE zone_id=?

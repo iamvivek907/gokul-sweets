@@ -2,15 +2,15 @@ package com.gokulsweets.restaurant.delivery.topology;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpServer;
 
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -113,37 +113,54 @@ class ValhallaTopologyRoutingTest {
             throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var pedestrianStatus = new java.util.concurrent.atomic.AtomicInteger(400);
-        var pedestrianError = new java.util.concurrent.atomic.AtomicReference<>("No suitable edges near location");
+        var pedestrianError =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                        "No suitable edges near location");
         var roadStatus = new java.util.concurrent.atomic.AtomicInteger(200);
-        server.createContext("/route", exchange -> {
-            var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
-            boolean pedestrian = "pedestrian".equals(input.path("costing").asText());
-            int status = pedestrian ? pedestrianStatus.get() : roadStatus.get();
-            byte[] body = MAPPER.writeValueAsString(status == 200
-                    ? Map.of("trip", trip(SHAPE))
-                    : Map.of("error", pedestrianError.get())).getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, body.length);
-            try (var output = exchange.getResponseBody()) { output.write(body); }
-        });
+        server.createContext(
+                "/route",
+                exchange -> {
+                    var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+                    boolean pedestrian = "pedestrian".equals(input.path("costing").asText());
+                    int status = pedestrian ? pedestrianStatus.get() : roadStatus.get();
+                    byte[] body =
+                            MAPPER.writeValueAsString(
+                                            status == 200
+                                                    ? Map.of("trip", trip(SHAPE))
+                                                    : Map.of("error", pedestrianError.get()))
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(status, body.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(body);
+                    }
+                });
         server.start();
         try {
-            var routing = new ValhallaTopologyRouting(
-                    new RoadTopologySettings(null, true,
-                            "http://127.0.0.1:" + server.getAddress().getPort(),
-                            "motor_scooter", "fixture", true), MAPPER);
+            var routing =
+                    new ValhallaTopologyRouting(
+                            new RoadTopologySettings(
+                                    null,
+                                    true,
+                                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                                    "motor_scooter",
+                                    "fixture",
+                                    true),
+                            MAPPER);
             var doorstep = new TopologyRouting.Point(26, 84.0103);
-            var accepted = routing.route(START, doorstep);
+            assertThat(routing.route(START, doorstep)).isEmpty();
+            var accepted = routing.deliveryRoute(START, doorstep);
             assertThat(accepted).isPresent();
             assertThat(accepted.orElseThrow().seconds()).isGreaterThan(400);
             assertThat(accepted.orElseThrow().metres()).isGreaterThan(1050);
-            assertThat(routing.route(START, new TopologyRouting.Point(26, 84.01075))).isEmpty();
+            assertThat(routing.deliveryRoute(START, new TopologyRouting.Point(26, 84.01075)))
+                    .isEmpty();
             pedestrianError.set("No path could be found for input");
-            assertThat(routing.route(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
             pedestrianError.set("No suitable edges near location");
             pedestrianStatus.set(503);
-            assertThat(routing.route(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
             roadStatus.set(400);
-            assertThat(routing.route(START, doorstep)).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep)).isEmpty();
         } finally {
             server.stop(0);
         }

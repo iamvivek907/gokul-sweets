@@ -85,6 +85,31 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     public Optional<Ride> route(Point from, Point to) {
         long started = MethodTiming.start(ValhallaTopologyRouting.class, "route(Point,Point)");
         try {
+            return routeWithAccess(from, to, false);
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "route(Point,Point)");
+        }
+    }
+
+    /** Allows a bounded unmapped connection only at a confirmed customer destination. */
+    @Override
+    public Optional<Ride> deliveryRoute(Point from, Point to) {
+        long started =
+                MethodTiming.start(ValhallaTopologyRouting.class, "deliveryRoute(Point,Point)");
+        try {
+            return routeWithAccess(from, to, true);
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "deliveryRoute(Point,Point)");
+        }
+    }
+
+    /** Applies the requested access policy without relaxing branch-to-branch routing. */
+    private Optional<Ride> routeWithAccess(Point from, Point to, boolean allowDoorstep) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "routeWithAccess(Point,Point,boolean)");
+        try {
             long deadline = System.nanoTime() + Duration.ofSeconds(4).toNanos();
             var data =
                     request(
@@ -98,9 +123,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     "kilometers"));
             if (data.isEmpty()) return Optional.empty();
             return verifiedRide(
-                    data.get().path("trip"), from, to, (a, b) -> pedestrianRide(a, b, deadline));
+                    data.get().path("trip"),
+                    from,
+                    to,
+                    (a, b) -> pedestrianRide(a, b, deadline, false),
+                    (a, b) -> pedestrianRide(a, b, deadline, allowDoorstep));
         } finally {
-            MethodTiming.finish(started, ValhallaTopologyRouting.class, "route(Point,Point)");
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "routeWithAccess(Point,Point,boolean)");
         }
     }
 
@@ -164,12 +194,33 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                         ValhallaTopologyRouting.class,
                         "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
         try {
+            return verifiedRide(trip, from, to, pedestrian, pedestrian);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+        }
+    }
+
+    /** Verifies the two access legs independently using their respective access policies. */
+    static Optional<Ride> verifiedRide(
+            JsonNode trip,
+            Point from,
+            Point to,
+            BiFunction<Point, Point, Optional<Ride>> departureAccess,
+            BiFunction<Point, Point, Optional<Ride>> arrivalAccess) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>,BiFunction<Point,Point,Optional<Ride>>)");
+        try {
             var parsed = parseRoute(trip);
             if (parsed.isEmpty()) return Optional.empty();
             var route = parsed.get();
-            var start = accessLeg(from, route.first(), pedestrian);
+            var start = accessLeg(from, route.first(), departureAccess);
             if (start.isEmpty()) return Optional.empty();
-            var end = accessLeg(route.last(), to, pedestrian);
+            var end = accessLeg(route.last(), to, arrivalAccess);
             if (end.isEmpty()) return Optional.empty();
             return Optional.of(
                     new Ride(
@@ -179,7 +230,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>)");
+                    "verifiedRide(JsonNode,Point,Point,BiFunction<Point,Point,Optional<Ride>>,BiFunction<Point,Point,Optional<Ride>>)");
         }
     }
 
@@ -217,10 +268,11 @@ public class ValhallaTopologyRouting implements TopologyRouting {
      * explicitly reports missing mapped edges, not when a route is disconnected or the provider is
      * unavailable. The original customer pin is never replaced.
      */
-    private Optional<Ride> pedestrianRide(Point from, Point to, long deadline) {
+    private Optional<Ride> pedestrianRide(
+            Point from, Point to, long deadline, boolean allowDoorstep) {
         long started =
                 MethodTiming.start(
-                        ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long)");
+                        ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,boolean)");
         try {
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) return Optional.empty();
@@ -253,7 +305,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     "units",
                                     "kilometers"),
                             Duration.ofNanos(remaining));
-            if (result.missingEdges()) return unmappedDoorstep(from, to);
+            if (allowDoorstep && result.missingEdges()) return unmappedDoorstep(from, to);
             if (result.data().isEmpty()) return Optional.empty();
             var parsed = parseRoute(result.data().get().path("trip"));
             if (parsed.isEmpty()) return Optional.empty();
@@ -267,7 +319,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                             route.ride().metres() + start + end));
         } finally {
             MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long)");
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "pedestrianRide(Point,Point,long,boolean)");
         }
     }
 
@@ -281,18 +335,21 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             // Budget twice the direct distance at a slow walking pace, plus a handoff buffer.
             return Optional.of(new Ride(Math.ceil(gap * 4 + 60), gap * 2));
         } finally {
-            MethodTiming.finish(started, ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
         }
     }
 
     /** Classify only the provider's missing-edge error, never unrelated 400/5xx responses. */
     static boolean missingEdges(int status, JsonNode body) {
-        long started = MethodTiming.start(ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
+        long started =
+                MethodTiming.start(ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
         try {
             return status == 400
                     && "No suitable edges near location".equals(body.path("error").asText());
         } finally {
-            MethodTiming.finish(started, ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
         }
     }
 
@@ -365,12 +422,15 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     private Optional<JsonNode> request(String path, Map<String, Object> payload, Duration timeout) {
         long started =
                 MethodTiming.start(
-                        ValhallaTopologyRouting.class, "request(String,Map<String,Object>,Duration)");
+                        ValhallaTopologyRouting.class,
+                        "request(String,Map<String,Object>,Duration)");
         try {
             return requestResult(path, payload, timeout).data();
         } finally {
             MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "request(String,Map<String,Object>,Duration)");
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "request(String,Map<String,Object>,Duration)");
         }
     }
 
@@ -386,7 +446,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                         "requestResult(String,Map<String,Object>,Duration)");
         try {
             try {
-                if (settings.routingUrl().isBlank()) return new RoutingResponse(Optional.empty(), false);
+                if (settings.routingUrl().isBlank())
+                    return new RoutingResponse(Optional.empty(), false);
                 var uri = URI.create(settings.routingUrl().replaceAll("/+$", "") + path);
                 var message =
                         HttpRequest.newBuilder(uri)

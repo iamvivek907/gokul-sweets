@@ -296,7 +296,7 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                             candidate.id(),
                             ignored ->
                                     CompletableFuture.supplyAsync(
-                                            () -> routing.route(candidate.origin(), point),
+                                            () -> routing.deliveryRoute(candidate.origin(), point),
                                             executor));
                 }
                 for (var candidate : candidates) {

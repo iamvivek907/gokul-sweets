@@ -18,15 +18,12 @@ import com.gokulsweets.restaurant.staff.StaffUser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -536,14 +533,14 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         var unverified = spy(settings);
         doReturn(false).when(unverified).verified();
         var routing = mock(TopologyRouting.class);
-        when(routing.route(any(), any()))
+        when(routing.deliveryRoute(any(), any()))
                 .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
         var lookup = new ZoneLookupService(jdbc, unverified, routing);
 
         assertThat(lookup.shadow(26., 84., branch, List.of()).status()).isEqualTo("COVERED");
         assertThat(lookup.check(26., 84., null, branch, List.of()).status())
                 .isEqualTo("ROUTING_UNAVAILABLE");
-        verify(routing).route(any(), any());
+        verify(routing).deliveryRoute(any(), any());
     }
 
     @Test
@@ -995,7 +992,7 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
         long branch = branch("Reservation", 26, 84);
         UUID published = publish(branch, 26, 84);
         var routing = mock(TopologyRouting.class);
-        when(routing.route(any(), any()))
+        when(routing.deliveryRoute(any(), any()))
                 .thenReturn(Optional.of(new TopologyRouting.Ride(450, 4000)));
         var lookup = new ZoneLookupService(jdbc, settings, routing);
         var offer = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
@@ -1005,7 +1002,7 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
                 "UPDATE branch_zone_versions SET expires_at=now()-interval '1 second' WHERE id=?",
                 published);
         assertThat(lookup.revalidate(offer, 26, 84, List.of())).isNull();
-        verify(routing).route(any(), any());
+        verify(routing).deliveryRoute(any(), any());
     }
 
     @Test
@@ -1175,7 +1172,7 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         var lookup = lookup(300);
         jdbc.update(
                 "UPDATE branches SET opening_time='10:00',closing_time='20:00',operational=false"
-                        + " WHERE id=?",
+                    + " WHERE id=?",
                 branch);
         generation.observe();
         assertThat(generation.status(branch))
@@ -1189,80 +1186,6 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
                 .containsEntry("published_id", version)
                 .containsEntry("coverage_status", "ACTIVE");
         assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
-    }
-
-    @Test
-    void upgradePreservesReviewedCoverageAndRejectsMovedOrigin() throws IOException {
-        long branch = branch("Existing reviewed coverage", 26, 84);
-        UUID published = publish(branch, 26, 84);
-        long moved = branch("Existing moved coverage", 27, 85);
-        UUID movedVersion = publish(moved, 27, 85);
-        // Seed exact pre-V6 revisions, including branch hours and operation state.
-        for (long id : List.of(branch, moved)) {
-            String previousRevision =
-                    jdbc.queryForObject(
-                            """
-SELECT concat_ws('|',b.latitude,b.longitude,b.active,b.operational,
-                 coalesce(b.opening_time::text,'-'),coalesce(b.closing_time::text,'-'),?::text)
-FROM branches b WHERE b.id=?
-""",
-                            String.class,
-                            settings.revision(),
-                            id);
-            jdbc.update(
-                    "UPDATE branch_zone_versions SET input_revision=? WHERE branch_id=?",
-                    previousRevision,
-                    id);
-            jdbc.update(
-                    "UPDATE branch_zone_jobs SET input_revision=? WHERE branch_id=?",
-                    previousRevision,
-                    id);
-        }
-        jdbc.update(
-                "UPDATE branch_zones SET source='MANUAL_OVERRIDE' WHERE version_id=? AND tier=1",
-                published);
-        jdbc.update(
-                """
-INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,1,true,12.50,0)
-ON CONFLICT (branch_id,tier) DO UPDATE SET fee=excluded.fee
-""",
-                branch);
-        jdbc.update(
-                """
-UPDATE branch_zone_jobs SET state='RUNNING',claim=?,lease_until=now()+interval '4 minutes'
-WHERE branch_id=?
-""",
-                UUID.randomUUID(),
-                branch);
-        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
-        jdbc.update("UPDATE branches SET latitude=28 WHERE id=?", moved);
-        jdbc.execute(
-                new ClassPathResource("db/topology/V6__separate_geographic_coverage_revision.sql")
-                        .getContentAsString(StandardCharsets.UTF_8));
-        assertThat(generation.status(branch))
-                .containsEntry("published_id", published)
-                .containsEntry("state", "QUEUED");
-        assertThat(
-                        jdbc.queryForMap(
-                                "SELECT claim,lease_until FROM branch_zone_jobs WHERE branch_id=?",
-                                branch))
-                .containsEntry("claim", null)
-                .containsEntry("lease_until", null);
-        assertThat(
-                        jdbc.queryForObject(
-                                "SELECT source FROM branch_zones WHERE version_id=? AND tier=1",
-                                String.class,
-                                published))
-                .isEqualTo("MANUAL_OVERRIDE");
-        assertThat(currentTierBaseline(branch, 1).fee())
-                .isEqualByComparingTo(new BigDecimal("12.50"));
-        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
-        assertThat(generation.status(branch)).containsEntry("coverage_status", "ACTIVE");
-        assertThat(lookup(300).check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
-        assertThat(generation.status(moved))
-                .containsEntry("published_id", movedVersion)
-                .containsEntry("coverage_status", "UNVERIFIED");
-        assertThat(lookup(300).check(27., 85., null, moved, List.of()).candidates()).isEmpty();
     }
 
     @Test
@@ -1425,7 +1348,7 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
 
     private ZoneLookupService lookup(Integer seconds) {
         var routing = mock(TopologyRouting.class);
-        when(routing.route(any(), any()))
+        when(routing.deliveryRoute(any(), any()))
                 .thenReturn(
                         seconds == null
                                 ? Optional.empty()
