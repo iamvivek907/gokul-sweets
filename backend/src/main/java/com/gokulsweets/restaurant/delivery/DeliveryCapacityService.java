@@ -118,7 +118,7 @@ SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
        CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
             THEN least(z.closes_at,b.closing_time) END
 FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
-WHERE z.id=? AND z.branch_id=? FOR UPDATE OF z
+WHERE z.id=? AND z.branch_id=? AND z.archived_at IS NULL FOR UPDATE OF z
 """,
                                     (rs, row) ->
                                             new LocalTime[] {

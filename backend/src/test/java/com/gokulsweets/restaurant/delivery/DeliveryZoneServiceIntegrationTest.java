@@ -132,6 +132,42 @@ class DeliveryZoneServiceIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void archivesDuplicateWithoutDeletingHistoryAndRejectsStaleReactivationOrReservations() {
+        var flags = new EnhancementProperties();
+        enable(flags);
+        var service = new DeliveryZoneService(flags, jdbc, branches);
+        long branch = jdbc.queryForObject(
+                "INSERT INTO branches (code,name) VALUES (?, 'Archive test') RETURNING id",
+                Long.class, "ARCH-" + UUID.randomUUID().toString().substring(0, 8));
+        var request = new DeliveryZoneService.Configuration(
+                "Duplicate", "274406", LocalTime.of(10, 0), LocalTime.of(20, 0),
+                true, false, List.of());
+        var zone = service.configure(branch, request);
+        long window = jdbc.queryForObject("""
+INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,reserved_count,paused)
+VALUES (?, (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date+1,'10:00','11:00',1,1,false)
+RETURNING id
+""", Long.class, zone.id());
+        assertThatThrownBy(() -> service.archive(branch, zone.id()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("upcoming reservations");
+        assertThat(service.list(branch)).hasSize(1);
+        jdbc.update("UPDATE delivery_capacity_windows SET reserved_count=0 WHERE id=?", window);
+        assertThatThrownBy(() -> service.archive(branch + 1, zone.id()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("Zone not found");
+        service.archive(branch, zone.id());
+        assertThat(service.list(branch)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT paused FROM delivery_capacity_windows WHERE id=?",
+                Boolean.class, window)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT active FROM delivery_zones WHERE id=?",
+                Boolean.class, zone.id())).isFalse();
+        assertThatThrownBy(() -> service.configure(branch, request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("removed");
+    }
+
     private static void enable(EnhancementProperties flags) {
         flags.setDeliveryZones(true);
         flags.setDeliveryLocalityCheck(true);

@@ -8,9 +8,11 @@ import jakarta.validation.constraints.*;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.Time;
 import java.time.LocalTime;
@@ -117,8 +119,8 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                             "Products must be active on this branch menu.");
             }
             String locality = canonical(input.locality());
-            Long zoneId =
-                    jdbc.queryForObject(
+            var zoneIds =
+                    jdbc.queryForList(
                             """
 INSERT INTO delivery_zones (branch_id, locality_key, postal_code, opens_at, closes_at, active, rider_paused)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -126,6 +128,7 @@ ON CONFLICT (branch_id, locality_key, postal_code) DO UPDATE SET
     opens_at = EXCLUDED.opens_at, closes_at = EXCLUDED.closes_at,
     active = EXCLUDED.active, rider_paused = EXCLUDED.rider_paused,
     updated_at = CURRENT_TIMESTAMP
+WHERE delivery_zones.archived_at IS NULL
 RETURNING id
 """,
                             Long.class,
@@ -136,6 +139,10 @@ RETURNING id
                             Time.valueOf(input.closesAt()),
                             input.active(),
                             input.riderPaused());
+            if (zoneIds.isEmpty())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "This zone was removed. Use a different zone name.");
+            Long zoneId = zoneIds.getFirst();
             jdbc.update("DELETE FROM delivery_zone_products WHERE zone_id = ?", zoneId);
             for (Long productId : productIds)
                 jdbc.update(
@@ -161,6 +168,55 @@ RETURNING id
     }
 
     /**
+     * Removes a duplicate from operational setup without deleting historical foreign-key targets.
+     * Serialize with topology rollout, zone edits, window generation and reservations.
+     */
+    @Transactional
+    public void archive(long branchId, long zoneId) {
+        if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+        var zones = jdbc.queryForList(
+                "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND archived_at IS NULL"
+                        + " FOR NO KEY UPDATE",
+                Long.class, branchId, zoneId);
+        if (zones.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
+        // The topology schema is optional; the baseline delivery feature must work without it.
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND EXISTS"
+                        + " (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()"
+                        + " AND table_name='branch_zone_policy' AND column_name='operating_zone_id')",
+                Boolean.class))
+                && Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE branch_id=? AND operating_zone_id=?)",
+                        Boolean.class, branchId, zoneId)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Select another operating zone in Checkout settings before removing this zone.");
+        // Lock future/current windows before testing reservations. Hold creation locks the same row.
+        jdbc.queryForList(
+                "SELECT id FROM delivery_capacity_windows WHERE zone_id=?"
+                        + " AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')"
+                        + " ORDER BY id FOR UPDATE", Long.class, zoneId);
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                """
+SELECT EXISTS(SELECT 1 FROM delivery_capacity_windows w WHERE w.zone_id=?
+ AND w.service_date + w.ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
+ AND (w.reserved_count>0 OR EXISTS(SELECT 1 FROM delivery_pilot_assignments a
+ WHERE a.window_id=w.id AND a.state IN ('ASSIGNED','DISPATCHED'))))
+""", Boolean.class, zoneId)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This zone has upcoming reservations or active deliveries. Remove it after they finish.");
+        jdbc.update("UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
+        jdbc.update("""
+UPDATE delivery_capacity_windows SET paused=true WHERE zone_id=?
+ AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
+""", zoneId);
+        jdbc.update("""
+UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_paused=true,
+ updated_at=CURRENT_TIMESTAMP WHERE branch_id=? AND id=?
+""", branchId, zoneId);
+    }
+
+    /**
      * Returns list information for delivery zone.
      *
      * <p>Reads {@code delivery_zone_products}, {@code delivery_zones}.
@@ -183,7 +239,8 @@ RETURNING id
             return jdbc.query(
                     """
                     SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused
-                    FROM delivery_zones WHERE branch_id = ? ORDER BY locality_key, postal_code
+                    FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
+                    ORDER BY locality_key, postal_code
                     """,
                     (rs, row) ->
                             new Zone(

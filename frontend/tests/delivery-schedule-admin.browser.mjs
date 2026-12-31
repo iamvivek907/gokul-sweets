@@ -6,7 +6,7 @@ const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
 const headers = {
     "Access-Control-Allow-Origin": base,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET,PUT,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "content-type,x-staff-csrf",
     "Access-Control-Expose-Headers": "X-Staff-CSRF",
 };
@@ -19,6 +19,8 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
+    let removeCalls = 0;
+    let removeConflict = true;
     let manualSaved = null;
     let windowReads = 0;
     let releaseStale, staleStarted;
@@ -45,6 +47,11 @@ try {
         if (path === "/api/storefront/features") return json({deliveryLocalityCheck:true, deliveryCapacity:true});
         if (path.endsWith("/zones/generation")) return route.fulfill({headers,status:404,json:{}});
         if (path === branch + "/delivery-zones") return json(zones);
+        if (path === branch + "/delivery-zones/12" && request.method() === "DELETE") {
+            removeCalls++;
+            if (removeConflict) return route.fulfill({headers, status:409, json:{message:"Zone has reservations."}});
+            return route.fulfill({headers,status:204});
+        }
         if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
         if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);
         if (path === branch + "/delivery-zones/11/windows") {
@@ -131,7 +138,21 @@ try {
     await page.getByRole("button",{name:"Close schedule"}).click();
     await region.waitFor({state:"hidden"});
     assert.equal(confirmations,5);
-    console.log("Recurring schedule validation, save protection and assigned branch labels passed.");
+    const remove = page.getByRole("button",{name:"Remove delivery zone Market Road"});
+    await remove.click(); // existing dismiss handler
+    assert.equal(removeCalls,0);
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.accept());
+    await remove.click();
+    await page.getByRole("alert").filter({hasText:"Zone has reservations."}).waitFor();
+    assert.equal(await remove.count(),1);
+    removeConflict=false;
+    await remove.click();
+    await page.getByText("Delivery zone removed. Order history is preserved.").waitFor();
+    assert.equal(await remove.count(),0);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
+    assert.equal(removeCalls,2);
+    console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();
 }

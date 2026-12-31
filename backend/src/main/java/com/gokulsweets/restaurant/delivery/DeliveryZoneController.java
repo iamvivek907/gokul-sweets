@@ -79,6 +79,16 @@ public class DeliveryZoneController {
         }
     }
 
+    /** Removes a zone from setup while preserving orders and reservation history. */
+    @DeleteMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
+    @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
+    public ResponseEntity<Void> archive(@PathVariable long branchId, @PathVariable long zoneId) {
+        authorization.requireBranchAccess(branchId);
+        if (!service.enabled()) return ResponseEntity.notFound().build();
+        service.archive(branchId, zoneId);
+        return ResponseEntity.noContent().build();
+    }
+
     /** Lists only the product names and IDs that can be selected for this branch's zones. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-zones/products")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")

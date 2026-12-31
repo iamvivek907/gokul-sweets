@@ -39,3 +39,13 @@ export async function listEligibleDeliveryProducts(branchId: number, auth: strin
     const response = await checked(await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/products`, auth, {signal}));
     return response.json() as Promise<EligibleDeliveryProduct[]>;
 }
+
+
+export async function removeDeliveryZone(branchId: number, auth: string, zoneId: number) {
+    const response = await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/${zoneId}`, auth, {method: "DELETE"});
+    if (response.status === 409) {
+        const details = await response.json().catch(() => null);
+        throw new Error(typeof details?.message === "string" ? details.message : "This zone is in use. Choose another operating zone or complete its reservations first.");
+    }
+    await checked(response);
+}

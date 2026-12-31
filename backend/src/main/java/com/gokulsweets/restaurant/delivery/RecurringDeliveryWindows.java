@@ -88,7 +88,7 @@ SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
        CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
             THEN least(z.closes_at,b.closing_time) END
 FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
-WHERE z.id=? AND z.branch_id=?
+WHERE z.id=? AND z.branch_id=? AND z.archived_at IS NULL
 """
                                     + (lock ? " FOR UPDATE OF z" : ""),
                             (rs, row) ->
@@ -320,6 +320,7 @@ RETURNING id
                                     """
                                     SELECT EXISTS(SELECT 1 FROM delivery_rider_availability a
                                     JOIN delivery_capacity_windows w ON w.id=a.window_id
+                                    JOIN delivery_zones existing ON existing.id=w.zone_id AND existing.archived_at IS NULL
                                     WHERE a.rider_id=? AND a.available AND w.service_date=?
                                     AND w.starts_at<? AND w.ends_at>?)
                                     """,
