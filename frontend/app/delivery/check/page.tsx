@@ -407,13 +407,15 @@ function DeliveryFlow() {
         // A slow address-book request must not permanently hide saved addresses after a
         // concurrent identity or quote check. Retry once under the same account generation.
         void readSession().catch(error => {
-            if (!current() || !(error instanceof ApiError) || (error.status !== 0 && error.status < 500)) throw error;
+            const retryable = error instanceof ApiError ? error.status === 0 || error.status >= 500
+                : error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name);
+            if (!current() || !retryable) throw error;
             return readSession();
         }).then(async session => {
             const phone = session.authenticated ? session.phone : undefined;
             const scope = await deliveryAccountScope(phone);
             if (!current()) return;
-            if (session.authenticated && !phone) throw new Error("Incomplete customer session");
+            if (session.authenticated && (!phone || !session.checkoutScope)) throw new Error("Incomplete customer session");
             const previousPhone = observedPhone.current;
             observeCustomerPhone(phone);
             if (previousPhone !== phone || !verifiedAccountScope.current) {
@@ -514,6 +516,24 @@ function DeliveryFlow() {
         else invalidateArea();
     }
 
+    function addressSessionChanged(error: unknown) {
+        if (!(error instanceof ApiError) || ![401, 403, 409].includes(error.status)) return false;
+        verifiedAccountScope.current = null;
+        identityGeneration.current++;
+        setIdentityChecked(false);
+        setIdentity(null);
+        setAddressBook(null);
+        setRecheckingAccount(true);
+        setGuestAllowed(false);
+        setCustomerName("");
+        setCustomerPhone("");
+        clearCustomerAddress();
+        setDeliveryLocationDraft(undefined);
+        setSavedAddressError("Your account changed. Checking your account again before continuing.");
+        setIdentityRevision(value => value + 1);
+        return true;
+    }
+
     async function savePinForAddress() {
         const address = savedAddresses.find(item => item.id === savedId);
         if (!address || !devicePoint || !addressBook || savingAddress.current || savingPin || locationState === "locating" || pinNeedsConfirmation
@@ -534,9 +554,11 @@ function DeliveryFlow() {
                 ...current, addresses: current.addresses.map(item => item.id === address.id ? {...item, ...point} : item),
             } : current);
             if (revision.current === atRevision) setPinFeedback("Location saved for next time.");
-        } catch {
-            if (!leftPage.current && generation === identityGeneration.current && revision.current === atRevision)
-                setPinFeedback("The pin could not be saved. You can still check delivery with it.");
+        } catch (error) {
+            if (!leftPage.current && generation === identityGeneration.current) {
+                if (addressSessionChanged(error)) return;
+                if (revision.current === atRevision) setPinFeedback("The pin could not be saved. You can still check delivery with it.");
+            }
         } finally {
             savingAddress.current = false;
             if (!leftPage.current) setSavingPin(false);
@@ -572,6 +594,7 @@ function DeliveryFlow() {
         const cartSnapshot = getCartSnapshot(), location = getDeliveryLocationDraft();
         const branchSnapshot = getStoredBranchSnapshot();
         const check = {request, fingerprint};
+        const identityAtStart = identityGeneration.current;
         // A foreground identity refresh suspends private checkout but preserves an unchanged public
         // quote. Actual account changes, history navigation and address edits forget the request.
         const current = () => !controller.signal.aborted && !leftPage.current
@@ -602,6 +625,18 @@ function DeliveryFlow() {
             }
             const {latitude, longitude} = request;
             if (features?.deliveryCheckout && latitude != null && longitude != null && result.provisionalWindows.length > 0) {
+                // Authoritative recheck on checkout entry replaces the panel's independent read.
+                // Do not supersede a foreground or initial account check already in flight.
+                if (!scheduleOnly && !locationOnly && identityChecked && identityAtStart === identityGeneration.current
+                    && !recheckOnForeground.current && !checkoutBusy.current) {
+                    verifiedAccountScope.current = null;
+                    identityGeneration.current++;
+                    setIdentityChecked(false);
+                    setIdentity(null);
+                    setAddressBook(null);
+                    setGuestAllowed(false);
+                    setIdentityRevision(value => value + 1);
+                }
                 setChecked({request: {...request, latitude, longitude}, fingerprint});
                 const location = getDeliveryLocationDraft();
                 const schedule = location?.schedule;
@@ -772,7 +807,8 @@ function DeliveryFlow() {
                         setMessage("Address saved. Choose its spot on the map to use it for delivery.");
                         return;
                     }
-                } catch {
+                } catch (error) {
+                    if (!leftPage.current && generation === identityGeneration.current && addressSessionChanged(error)) return;
                     if (stillCurrent()) {
                         if (point) setLocationSaveFailure(atRevision);
                         else setMessage("The address could not be saved. Try again or choose a spot on the map to continue.");
@@ -1207,7 +1243,7 @@ function DeliveryFlow() {
     }
 
     async function placeOrder() {
-        if (!features?.deliveryCheckout || !accepted || checkoutBusy.current || cartEditBusy.current || pinNeedsConfirmation) return;
+        if (!features?.deliveryCheckout || !accepted || !identityChecked || recheckingAccount || recheckOnForeground.current || checkoutBusy.current || cartEditBusy.current || pinNeedsConfirmation) return;
         if (!guestAllowed && !identity?.authenticated) {setCheckoutMessage("Verify your phone before placing the order.");return;}
         if (modernDeliveryEnabled(features) && !checkoutAttempt.current &&
             !quote?.provisionalWindows.some(window => { const promised = displayedDeliveryArrival(window, accepted.quote, window.id === selectedWindowId); return !!promised && deliveryWindowIsFuture(promised); })) {
@@ -1529,7 +1565,7 @@ function DeliveryFlow() {
                             </button>
                         </div>
                         {recoveryMessage && <p role="alert" className={styles.result}>{recoveryMessage}</p>}
-                        {recoveryNeedsIdentity && <CustomerIdentityPanel independentSessionCheck key={identityRevision}
+                        {recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={identityRevision}
                             mode="checkout" onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} />}
                     </section>
                 )}
@@ -1787,7 +1823,7 @@ function DeliveryFlow() {
                             {!modernDelivery && quote.road && <p>{modernDelivery&&"Prepared by "}<strong>{quote.road.branchName}</strong>
                                 {quote.road.minimum > 0 && ` · ₹${quote.road.minimum} minimum order`}</p>}
                             {!modernDelivery && <p>Rider windows remain provisional until your order is created. All times are IST.</p>}
-                            {!recoveryNeedsIdentity && <CustomerIdentityPanel independentSessionCheck key={identityRevision} mode="checkout" compactVerified={modernDelivery}
+                            {!recoveryNeedsIdentity && <CustomerIdentityPanel authoritativeSession={identity} key={identityRevision} mode="checkout" compactVerified={modernDelivery}
                                 onSessionChange={onIdentity} onVerificationBusyChange={reportVerificationBusy} onVerified={modernDelivery ? completeDeliveryVerification : undefined} onGuestCheckoutChange={setGuestAllowed} />}
                             {modernDelivery && identity?.authenticated && contactComplete && !contactEditing && <div className={styles.contactSummary}>
                                 <div><strong>{customerName}</strong><span>Phone verified · {customerPhone.slice(-4).padStart(10,"•")}</span></div>
@@ -1823,7 +1859,7 @@ function DeliveryFlow() {
                                        required placeholder="10-digit mobile number" />
                                 {modernDelivery && contactEditing && <button type="button" className={styles.outline} disabled={!contactComplete || checkoutPending} onClick={()=>setContactEditing(false)}>Save details</button>}
                                 </div>
-                                <button type="submit" hidden={modernDelivery} disabled={cartEditPending || checkoutPending || pinNeedsConfirmation || (!guestAllowed && !identity?.authenticated)} className={styles.action}>
+                                <button type="submit" hidden={modernDelivery} disabled={!identityChecked || recheckingAccount || cartEditPending || checkoutPending || pinNeedsConfirmation || (!guestAllowed && !identity?.authenticated)} className={styles.action}>
                                     {checkoutPending ? "Checking current price..." : "Review delivery price"} <span aria-hidden="true">&rarr;</span>
                                 </button>
                             </form>
@@ -1846,10 +1882,10 @@ function DeliveryFlow() {
                                     .format(new Date(accepted.quote.expiresAt))} IST. The final amount is checked again when you place the order.</p>}
                                 {modernDelivery ? <div className={styles.paymentDock}>
                                     <div><span>Total to pay</span><strong>₹{accepted.quote.totalAmount}</strong></div>
-                                    <button type="button" onClick={placeOrder} className={styles.action} disabled={contactEditing || cartEditPending || checkoutPending || !!recovery || (!guestAllowed && !identity?.authenticated)}>
+                                    <button type="button" onClick={placeOrder} className={styles.action} disabled={!identityChecked || recheckingAccount || contactEditing || cartEditPending || checkoutPending || !!recovery || (!guestAllowed && !identity?.authenticated)}>
                                         {checkoutPending ? "Preparing payment…" : "Confirm address & pay"}
                                     </button>
-                                </div> : <button type="button" className={styles.action} onClick={placeOrder} disabled={cartEditPending || checkoutPending || pinNeedsConfirmation || (!guestAllowed && !identity?.authenticated)}>
+                                </div> : <button type="button" className={styles.action} onClick={placeOrder} disabled={!identityChecked || recheckingAccount || cartEditPending || checkoutPending || pinNeedsConfirmation || (!guestAllowed && !identity?.authenticated)}>
                                     {checkoutPending ? "Reserving delivery..." : "Confirm delivery and continue to payment"}
                                 </button>}
                             </div>}

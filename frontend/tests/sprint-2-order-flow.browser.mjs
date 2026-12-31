@@ -87,6 +87,7 @@ try {
     let newPinWrites = 0;
     let newAddressPosts = 0;
     let rejectNewPin = false;
+    let switchAccountOnSavedPin = false;
     let quotes = 0;
     let reservationCount = 0;
     let abandoned = 0;
@@ -155,9 +156,12 @@ try {
         else if (path === "/api/customer/identity/start") json = {};
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
-            if ((failNextPrivateIdentity || failPrivateIdentity) && url.searchParams.get("includeAddresses") === "true") {
-                failNextPrivateIdentity = false;
-                return route.abort("failed");
+            if (url.searchParams.get("includeAddresses") === "true") {
+                if (failNextPrivateIdentity) {
+                    failNextPrivateIdentity = false;
+                    return route.fulfill({status: 503, headers, json: {message: "Temporary identity outage"}});
+                }
+                if (failPrivateIdentity) return route.abort("failed");
             }
             await heldIdentityResponses;
             if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
@@ -191,6 +195,11 @@ try {
                 latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001",
                 expectedCheckoutScope: "scope:" + customerPhone
             });
+            if (switchAccountOnSavedPin) {
+                switchAccountOnSavedPin = false;
+                customerPhone = "+919000000001";
+                return route.fulfill({status: 409, headers, json: {message: "Your account changed. Review your delivery address again."}});
+            }
             if (rejectSavedPin) {
                 rejectedPinWrites++;
                 return route.fulfill({status: 503, headers, json: {}});
@@ -605,7 +614,8 @@ try {
         checkArea.click()
     ]);
     await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"),
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
+            && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 200),
         Promise.resolve().then(finishInitialIdentity)
     ]);
     await recover.waitFor({state: "hidden"});
@@ -840,6 +850,22 @@ try {
     await locationSelected.waitFor();
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    // A server-detected account switch cannot be bypassed using the skip-save action.
+    retainedPin = {};
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("10");
+    await page.evaluate(() => {window.__deliveryTestGps = true;});
+    await useMyLocation.click();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    switchAccountOnSavedPin = true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await savedAddress.getByRole("option", {name: "Other home · Other locality", exact: true}).waitFor({state: "attached"});
+    assert.equal(await savedAddress.getByRole("option", {name: "Home · Main Road", exact: true}).count(), 0);
+    assert.equal(await page.getByRole("button", {name: "Continue without saving"}).count(), 0);
+    assert.match(page.url(), /delivery\/check/);
+    customerPhone = "+919876543210";
+    retainedPin = {latitude: 26.85, longitude: 80.94};
+
     // Confirm a saved pin before browsing and carry it to the cart without showing the map again.
     await page.goto(`${base}/delivery/check?location=1`);
     await savedAddress.selectOption("10");
