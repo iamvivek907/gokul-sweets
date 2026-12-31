@@ -83,14 +83,21 @@ public class DeliveryZoneController {
     @PostMapping("/api/admin/branches/{branchId}/delivery-zones")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
     public ResponseEntity<DeliveryZoneService.Zone> create(
-            @PathVariable long branchId, @Valid @RequestBody DeliveryZoneService.Configuration request) {
-        long started = MethodTiming.start(DeliveryZoneController.class, "create(long,DeliveryZoneService.Configuration)");
+            @PathVariable long branchId,
+            @Valid @RequestBody DeliveryZoneService.Configuration request) {
+        long started =
+                MethodTiming.start(
+                        DeliveryZoneController.class,
+                        "create(long,DeliveryZoneService.Configuration)");
         try {
             authorization.requireBranchAccess(branchId);
             if (!service.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(service.create(branchId, request));
         } finally {
-            MethodTiming.finish(started, DeliveryZoneController.class, "create(long,DeliveryZoneService.Configuration)");
+            MethodTiming.finish(
+                    started,
+                    DeliveryZoneController.class,
+                    "create(long,DeliveryZoneService.Configuration)");
         }
     }
 
@@ -98,15 +105,22 @@ public class DeliveryZoneController {
     @PutMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
     public ResponseEntity<DeliveryZoneService.Zone> edit(
-            @PathVariable long branchId, @PathVariable long zoneId,
+            @PathVariable long branchId,
+            @PathVariable long zoneId,
             @Valid @RequestBody DeliveryZoneService.Configuration request) {
-        long started = MethodTiming.start(DeliveryZoneController.class, "edit(long,long,DeliveryZoneService.Configuration)");
+        long started =
+                MethodTiming.start(
+                        DeliveryZoneController.class,
+                        "edit(long,long,DeliveryZoneService.Configuration)");
         try {
             authorization.requireBranchAccess(branchId);
             if (!service.enabled()) return ResponseEntity.notFound().build();
             return ResponseEntity.ok(service.edit(branchId, zoneId, request));
         } finally {
-            MethodTiming.finish(started, DeliveryZoneController.class, "edit(long,long,DeliveryZoneService.Configuration)");
+            MethodTiming.finish(
+                    started,
+                    DeliveryZoneController.class,
+                    "edit(long,long,DeliveryZoneService.Configuration)");
         }
     }
 

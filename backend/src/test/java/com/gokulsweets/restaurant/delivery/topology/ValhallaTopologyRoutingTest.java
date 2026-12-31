@@ -109,8 +109,7 @@ class ValhallaTopologyRoutingTest {
     }
 
     @Test
-    void widerSearchRequiresMappedConnectionAndDistinguishesOutage()
-            throws Exception {
+    void widerSearchRequiresMappedConnectionAndDistinguishesOutage() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var pedestrianStatus = new java.util.concurrent.atomic.AtomicInteger(400);
         var pedestrianError =
@@ -124,14 +123,27 @@ class ValhallaTopologyRoutingTest {
                 exchange -> {
                     var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
                     boolean pedestrian = "pedestrian".equals(input.path("costing").asText());
-                    boolean retry = pedestrian && input.path("locations").get(1).path("radius").asInt() > 10;
-                    int status = retry && mapped.get() ? 200 : pedestrian ? pedestrianStatus.get() : roadStatus.get();
-                    var walking = Map.of("summary", Map.of("time", 45, "length", 0.04),
-                            "legs", List.of(Map.of("shape", "_g|qp@_`qf_D?wQ")));
+                    boolean retry =
+                            pedestrian
+                                    && input.path("locations").get(1).path("radius").asInt() > 10;
+                    int status =
+                            retry && mapped.get()
+                                    ? 200
+                                    : pedestrian ? pedestrianStatus.get() : roadStatus.get();
+                    var walking =
+                            Map.of(
+                                    "summary",
+                                    Map.of("time", 45, "length", 0.04),
+                                    "legs",
+                                    List.of(Map.of("shape", "_g|qp@_`qf_D?wQ")));
                     byte[] body =
                             MAPPER.writeValueAsString(
                                             status == 200
-                                                    ? Map.of("trip", pedestrian && !wrongEndpoint.get() ? walking : trip(SHAPE))
+                                                    ? Map.of(
+                                                            "trip",
+                                                            pedestrian && !wrongEndpoint.get()
+                                                                    ? walking
+                                                                    : trip(SHAPE))
                                                     : Map.of("error", pedestrianError.get()))
                                     .getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(status, body.length);
@@ -162,7 +174,10 @@ class ValhallaTopologyRoutingTest {
             assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
             wrongEndpoint.set(false);
             mapped.set(false);
-            assertThat(routing.deliveryRoute(START, new TopologyRouting.Point(26, 84.01075)).unreachable()).isTrue();
+            assertThat(
+                            routing.deliveryRoute(START, new TopologyRouting.Point(26, 84.01075))
+                                    .unreachable())
+                    .isTrue();
             pedestrianError.set("No path could be found for input");
             assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
             pedestrianError.set("No suitable edges near location");

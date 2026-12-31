@@ -93,7 +93,10 @@ WHERE bp.branch_id=? AND bp.available AND p.active AND c.active ORDER BY lower(p
         try {
             return write(branchId, input, null, false);
         } finally {
-            MethodTiming.finish(__gokulMethodStartedNanos, DeliveryZoneService.class, "configure(long,Configuration)");
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryZoneService.class,
+                    "configure(long,Configuration)");
         }
     }
 
@@ -111,17 +114,21 @@ WHERE bp.branch_id=? AND bp.available AND p.active AND c.active ORDER BY lower(p
     /** Edits only the identified live zone; stale edits cannot affect a replacement zone. */
     @Transactional
     public Zone edit(long branchId, long zoneId, Configuration input) {
-        long started = MethodTiming.start(DeliveryZoneService.class, "edit(long,long,Configuration)");
+        long started =
+                MethodTiming.start(DeliveryZoneService.class, "edit(long,long,Configuration)");
         try {
             return write(branchId, input, zoneId, false);
         } finally {
-            MethodTiming.finish(started, DeliveryZoneService.class, "edit(long,long,Configuration)");
+            MethodTiming.finish(
+                    started, DeliveryZoneService.class, "edit(long,long,Configuration)");
         }
     }
 
     /** Validates and serializes zone identity changes with archiving and topology rollout. */
     private Zone write(long branchId, Configuration input, Long expectedZone, boolean create) {
-        long started = MethodTiming.start(DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
+        long started =
+                MethodTiming.start(
+                        DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
         try {
             if (!enabled()) throw new IllegalStateException("Delivery configuration is disabled.");
             if (branches.findById(branchId).isEmpty())
@@ -152,14 +159,34 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
             }
             String locality = canonical(input.locality());
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
-            if (expectedZone != null && !Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=? AND branch_id=? AND locality_key=? AND postal_code=? AND archived_at IS NULL)",
-                    Boolean.class, expectedZone, branchId, locality, input.postalCode())))
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "This zone was removed or changed. Refresh delivery zones.");
-            if (!create && expectedZone == null && Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE branch_id=? AND locality_key=? AND postal_code=? AND archived_at IS NOT NULL)",
-                    Boolean.class, branchId, locality, input.postalCode())))
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "This zone was removed. Refresh and use New zone to recreate it.");
+            if (expectedZone != null
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=? AND"
+                                            + " branch_id=? AND locality_key=? AND postal_code=? AND"
+                                            + " archived_at IS NULL)",
+                                    Boolean.class,
+                                    expectedZone,
+                                    branchId,
+                                    locality,
+                                    input.postalCode())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone was removed or changed. Refresh delivery zones.");
+            if (!create
+                    && expectedZone == null
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE branch_id=?"
+                                            + " AND locality_key=? AND postal_code=? AND archived_at IS"
+                                            + " NOT NULL)",
+                                    Boolean.class,
+                                    branchId,
+                                    locality,
+                                    input.postalCode())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone was removed. Refresh and use New zone to recreate it.");
             var zoneIds =
                     jdbc.queryForList(
                             """
@@ -185,7 +212,9 @@ RETURNING id
                             expectedZone);
             if (zoneIds.isEmpty())
                 throw new ResponseStatusException(
-                        HttpStatus.CONFLICT, "A live zone already exists with this name and PIN. Refresh and edit that zone.");
+                        HttpStatus.CONFLICT,
+                        "A live zone already exists with this name and PIN. Refresh and edit that"
+                                + " zone.");
             Long zoneId = zoneIds.getFirst();
             jdbc.update("DELETE FROM delivery_zone_products WHERE zone_id = ?", zoneId);
             for (Long productId : productIds)
@@ -205,9 +234,7 @@ RETURNING id
                     productIds);
         } finally {
             MethodTiming.finish(
-                    started,
-                    DeliveryZoneService.class,
-                    "write(long,Configuration,Long,boolean)");
+                    started, DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
         }
     }
 
@@ -249,7 +276,7 @@ RETURNING id
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Select another operating zone in Checkout settings before removing this"
-                                + " zone.");
+                                    + " zone.");
             // Lock future/current windows before testing reservations. Hold creation locks the same
             // row.
             jdbc.queryForList(

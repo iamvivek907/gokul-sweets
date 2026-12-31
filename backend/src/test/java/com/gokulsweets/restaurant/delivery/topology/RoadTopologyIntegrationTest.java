@@ -537,7 +537,9 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
         doReturn(false).when(unverified).verified();
         var routing = mock(TopologyRouting.class);
         when(routing.deliveryRoute(any(), any()))
-                .thenReturn(new TopologyRouting.RouteAttempt(Optional.of(new TopologyRouting.Ride(450, 4000)), false));
+                .thenReturn(
+                        new TopologyRouting.RouteAttempt(
+                                Optional.of(new TopologyRouting.Ride(450, 4000)), false));
         var lookup = new ZoneLookupService(jdbc, unverified, routing);
 
         assertThat(lookup.shadow(26., 84., branch, List.of()).status()).isEqualTo("COVERED");
@@ -1011,7 +1013,9 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
         UUID published = publish(branch, 26, 84);
         var routing = mock(TopologyRouting.class);
         when(routing.deliveryRoute(any(), any()))
-                .thenReturn(new TopologyRouting.RouteAttempt(Optional.of(new TopologyRouting.Ride(450, 4000)), false));
+                .thenReturn(
+                        new TopologyRouting.RouteAttempt(
+                                Optional.of(new TopologyRouting.Ride(450, 4000)), false));
         var lookup = new ZoneLookupService(jdbc, settings, routing);
         var offer = lookup.check(26., 84., null, branch, List.of()).candidates().getFirst();
 

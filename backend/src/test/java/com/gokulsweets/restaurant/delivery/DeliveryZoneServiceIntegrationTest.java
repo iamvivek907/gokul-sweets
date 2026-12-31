@@ -189,9 +189,12 @@ RETURNING id
         var replacement = service.create(branch, request);
         assertThat(replacement.id()).isNotEqualTo(zone.id());
         assertThat(service.list(branch)).containsExactly(replacement);
-        assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM delivery_capacity_windows WHERE zone_id=?",
-                Long.class, replacement.id())).isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_capacity_windows WHERE zone_id=?",
+                                Long.class,
+                                replacement.id()))
+                .isZero();
         assertThatThrownBy(() -> service.create(branch, request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("already exists");

@@ -131,9 +131,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var end = accessResult(route.last(), to, deadline, retryDestination);
             if (end.ride().isEmpty()) return end;
             return new RouteAttempt(
-                    Optional.of(new Ride(
-                            route.ride().seconds() + start.ride().get().seconds() + end.ride().get().seconds(),
-                            route.ride().metres() + start.ride().get().metres() + end.ride().get().metres())),
+                    Optional.of(
+                            new Ride(
+                                    route.ride().seconds()
+                                            + start.ride().get().seconds()
+                                            + end.ride().get().seconds(),
+                                    route.ride().metres()
+                                            + start.ride().get().metres()
+                                            + end.ride().get().metres())),
                     false);
         } finally {
             MethodTiming.finish(
@@ -271,8 +276,11 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Applies the same bounded access validation to classified routing outcomes. */
-    private RouteAttempt accessResult(Point from, Point to, long deadline, boolean retryDestination) {
-        long started = MethodTiming.start(ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
+    private RouteAttempt accessResult(
+            Point from, Point to, long deadline, boolean retryDestination) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
         try {
             double gap = distance(from, to);
             if (!Double.isFinite(gap)) return new RouteAttempt(Optional.empty(), false);
@@ -294,19 +302,26 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             double end = distance(to, route.last());
             if (start > ENTRANCE_METRES || end > ENTRANCE_METRES)
                 return new RouteAttempt(Optional.empty(), true);
-            var measured = new Ride(
-                    route.ride().seconds() + Math.ceil(start + end),
-                    route.ride().metres() + start + end);
+            var measured =
+                    new Ride(
+                            route.ride().seconds() + Math.ceil(start + end),
+                            route.ride().metres() + start + end);
             var verified = accessLeg(from, to, (a, b) -> Optional.of(measured));
             return new RouteAttempt(verified, verified.isEmpty());
         } finally {
-            MethodTiming.finish(started, ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "accessResult(Point,Point,long,boolean)");
         }
     }
 
     /** Queries a pedestrian connection with the original pin and a shared deadline. */
-    private RoutingResponse pedestrianRide(Point from, Point to, long deadline, int destinationSearch) {
-        long started = MethodTiming.start(ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
+    private RoutingResponse pedestrianRide(
+            Point from, Point to, long deadline, int destinationSearch) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
         try {
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) return new RoutingResponse(Optional.empty(), false, false);
@@ -315,15 +330,32 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     Map.of(
                             "locations",
                             List.of(
-                                    Map.of("lat", from.latitude(), "lon", from.longitude(),
-                                            "radius", ENTRANCE_METRES, "search_cutoff", ENTRANCE_METRES),
-                                    Map.of("lat", to.latitude(), "lon", to.longitude(),
-                                            "radius", destinationSearch, "search_cutoff", destinationSearch)),
-                            "costing", "pedestrian",
-                            "units", "kilometers"),
+                                    Map.of(
+                                            "lat",
+                                            from.latitude(),
+                                            "lon",
+                                            from.longitude(),
+                                            "radius",
+                                            ENTRANCE_METRES,
+                                            "search_cutoff",
+                                            ENTRANCE_METRES),
+                                    Map.of(
+                                            "lat",
+                                            to.latitude(),
+                                            "lon",
+                                            to.longitude(),
+                                            "radius",
+                                            destinationSearch,
+                                            "search_cutoff",
+                                            destinationSearch)),
+                            "costing",
+                            "pedestrian",
+                            "units",
+                            "kilometers"),
                     Duration.ofNanos(remaining));
         } finally {
-            MethodTiming.finish(started, ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
         }
     }
 
@@ -409,7 +441,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Parsed provider response or a classified missing-edge result. */
-    private record RoutingResponse(Optional<JsonNode> data, boolean missingEdges, boolean unreachable) {}
+    private record RoutingResponse(
+            Optional<JsonNode> data, boolean missingEdges, boolean unreachable) {}
 
     /** Sends a bounded provider request and distinguishes missing mapped edges from failure. */
     private RoutingResponse requestResult(
@@ -439,11 +472,13 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                         String error = mapper.readTree(response.body()).path("error").asText();
                         boolean missing = "No suitable edges near location".equals(error);
                         boolean disconnected = "No path could be found for input".equals(error);
-                        return new RoutingResponse(Optional.empty(), missing, missing || disconnected);
+                        return new RoutingResponse(
+                                Optional.empty(), missing, missing || disconnected);
                     }
                     return new RoutingResponse(Optional.empty(), false, false);
                 }
-                return new RoutingResponse(Optional.of(mapper.readTree(response.body())), false, false);
+                return new RoutingResponse(
+                        Optional.of(mapper.readTree(response.body())), false, false);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return new RoutingResponse(Optional.empty(), false, false);
