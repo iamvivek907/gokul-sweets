@@ -27,6 +27,28 @@ public class ZoneLookupService {
     private final RoadTopologySettings settings;
     private final TopologyRouting routing;
 
+    private static final String EDGE_CANDIDATES =
+            """
+edge_candidates AS (
+ SELECT DISTINCT ON (z.version_id) z.id AS zone_id
+ FROM branch_zones z JOIN branch_zone_jobs j ON j.published_id=z.version_id
+ CROSS JOIN point
+ WHERE z.source='AUTO_ISOCHRONE'
+ AND ST_DWithin(z.geom::geography,point.g::geography,%d)
+ AND NOT EXISTS (SELECT 1 FROM branch_zones special
+     WHERE special.version_id=z.version_id AND special.source<>'AUTO_ISOCHRONE')
+ -- Never bridge an interior hole, disabled tier or operator-drawn boundary.
+ AND NOT EXISTS (
+     SELECT 1 FROM branch_zones occupied
+     CROSS JOIN LATERAL ST_Dump(occupied.geom) AS part
+     WHERE occupied.version_id=z.version_id
+     AND ST_Covers(ST_MakePolygon(ST_ExteriorRing(part.geom)),point.g)
+ )
+ ORDER BY z.version_id,ST_Distance(z.geom::geography,point.g::geography),z.tier
+)
+"""
+                    .formatted(ValhallaTopologyRouting.MAX_ACCESS_METRES);
+
     /** An advisory match. Pricing and capacity are checked again by checkout. */
     public record Offer(
             long branchId,
@@ -159,20 +181,23 @@ public class ZoneLookupService {
                     && Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     """
+WITH point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g), %s
 SELECT EXISTS (
  SELECT 1 FROM branch_zone_jobs j JOIN branch_zone_versions v ON v.id=j.published_id
  JOIN branches b ON b.id=j.branch_id JOIN branch_zones z ON z.version_id=v.id
  LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
  WHERE b.id=? AND b.active AND v.expires_at>now() AND v.input_revision=(%s)
  AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
- AND ST_Covers(z.geom,ST_SetSRID(ST_MakePoint(?,?),4326)))
+ AND (ST_Covers(z.geom,(SELECT g FROM point)) OR z.id IN (SELECT zone_id FROM edge_candidates)))
 """
-                                            .formatted(ZoneGenerationService.BRANCH_INPUT),
+                                            .formatted(
+                                                    EDGE_CANDIDATES,
+                                                    ZoneGenerationService.BRANCH_INPUT),
                                     Boolean.class,
-                                    branch,
-                                    settings.revision(),
                                     lng,
-                                    lat));
+                                    lat,
+                                    branch,
+                                    settings.revision()));
         } finally {
             MethodTiming.finish(
                     started, ZoneLookupService.class, "coversPublished(long,double,double)");
@@ -419,18 +444,18 @@ WITH point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g),
 covering AS (
  SELECT DISTINCT zone_id FROM branch_zone_partitions p CROSS JOIN point
  CROSS JOIN LATERAL unnest(p.zone_ids) AS ids(zone_id) WHERE ST_Covers(p.geom,point.g)
-)
+), %s, eligible_ids AS (SELECT zone_id FROM covering UNION SELECT zone_id FROM edge_candidates)
 , live_tiers AS (
 SELECT DISTINCT ON (b.id) b.id AS branch_id,b.name,v.id AS version,z.tier,coalesce(t.fee,0) AS fee,
  coalesce(t.min_order,0) AS minimum,coalesce(p.max_ride_mins,30) AS max_ride_mins,v.origin,coalesce(p.preparation_mins,15) AS preparation_mins, coalesce(p.pricing_mode='PUBLISHED_TIER',false) AND p.mode='PILOT' AS fixed_pricing
-FROM covering c JOIN branch_zones z ON z.id=c.zone_id
+FROM eligible_ids c JOIN branch_zones z ON z.id=c.zone_id
 JOIN branch_zone_versions v ON z.version_id=v.id
 JOIN branch_zone_jobs j ON j.published_id=v.id
 JOIN branches b ON b.id=j.branch_id
 LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
 LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
 WHERE coalesce(p.mode,'SHADOW')=? AND b.active AND b.operational AND v.expires_at>now() AND v.input_revision=(%s)
-AND COALESCE(t.enabled,true)
+AND z.source<>'FALLBACK_BUFFER' AND COALESCE(t.enabled,true)
 AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
 AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
 ORDER BY b.id,z.tier
@@ -439,7 +464,7 @@ SELECT branch_id,name,version,tier,fee,minimum,max_ride_mins,ST_Y(origin),ST_X(o
 FROM network CROSS JOIN point WHERE (?::bigint IS NULL OR branch_id=?)
 ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
 """
-                            .formatted(ZoneGenerationService.BRANCH_INPUT),
+                            .formatted(EDGE_CANDIDATES, ZoneGenerationService.BRANCH_INPUT),
                     (rs, n) ->
                             new Candidate(
                                     rs.getLong(1),

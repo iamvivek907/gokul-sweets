@@ -422,11 +422,11 @@ class DeliveryCapacityServiceIntegrationTest {
         var nearby =
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "Nearby hamlet", "226001", TODAY, items, 26.85, 80.94);
-        var wrongPostal =
+        var wrongPinnedPostal =
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "Nearby hamlet", "226002", TODAY, items, 26.85, 80.94);
         assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
-        assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
+        assertThat(service.quote(wrongPinnedPostal).provisionalWindows()).isEmpty();
         var road =
                 new ZoneLookupService.Offer(
                         branch,

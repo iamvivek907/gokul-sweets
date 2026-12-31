@@ -82,6 +82,28 @@ class RoadTopologyIntegrationTest {
     }
 
     @Test
+    void generatorAcceptsBranchEntranceNearCoreWithoutArtificiallyEnlargingCoverage() {
+        long branch = branch("Branch entrance", 26, 84);
+        var job = claim(branch);
+        generation.finish(
+                job,
+                Map.of(
+                        1, square(26, 84.0505, 0.05),
+                        2, square(26, 84, 0.075),
+                        3, square(26, 84, 0.10)),
+                List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        assertThat(draft).isNotNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT ST_Covers(geom,ST_SetSRID(ST_MakePoint(84,26),4326))"
+                                        + " FROM branch_zones WHERE version_id=? AND tier=1",
+                                Boolean.class,
+                                draft))
+                .isFalse();
+    }
+
+    @Test
     void liveStrictTierCannotSaveAnIncompatibleFeeAndStaleRolloutCannotOverwrite() {
         long branch = branch("Strict pricing guard", 26, 84);
         UUID version = publish(branch, 26, 84);
@@ -1078,6 +1100,72 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).hasSize(1);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();
+    }
+
+    @Test
+    void nearExteriorResidentialPinRequiresRouteAndRevalidatesWithoutExpandingPolygon() {
+        long branch = branch("Residential edge", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        var lookup = lookup(1200);
+        var accepted = lookup.check(26., 84.1005, null, branch, List.of());
+        assertThat(accepted.status()).isEqualTo("COVERED");
+        var offer = accepted.candidates().getFirst();
+        assertThat(offer.tier()).isEqualTo(3);
+        assertThat(lookup.coversPublished(branch, 26, 84.1005)).isTrue();
+        assertThat(lookup.revalidate(offer, 26, 84.1005, List.of())).isEqualTo(offer);
+        assertThat(lookup.check(26., 84.103, null, branch, List.of()).status())
+                .isEqualTo("OUTSIDE_DELIVERY_ZONE");
+        assertThat(lookup(1801).check(26., 84.1005, null, branch, List.of()).status())
+                .isEqualTo("TRANSIT_LIMIT");
+        assertThat(lookup(null).check(26., 84.1005, null, branch, List.of()).status())
+                .isEqualTo("ROUTING_UNAVAILABLE");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT ST_Covers(geom,ST_SetSRID(ST_MakePoint(84.1005,26),4326))"
+                                        + " FROM branch_zones WHERE version_id=? AND tier=3",
+                                Boolean.class,
+                                version))
+                .isFalse();
+        generation.tier(
+                branch,
+                3,
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.ZERO, BigDecimal.ZERO, currentTierBaseline(branch, 3)),
+                "test",
+                true);
+        assertThat(lookup.check(26., 84.1005, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup.revalidate(offer, 26, 84.1005, List.of())).isNull();
+        assertThat(lookup.coversPublished(branch, 26, 84.1005)).isFalse();
+    }
+
+    @Test
+    void exteriorFallbackDoesNotFillAnUnreachableHole() {
+        long branch = branch("Contour hole", 26, 84);
+        var job = claim(branch);
+        String outerWithHole =
+                """
+{"type":"Polygon","coordinates":[[[83.9,25.9],[84.1,25.9],[84.1,26.1],[83.9,26.1],[83.9,25.9]],
+[[84.09,26.001],[84.091,26.001],[84.091,26.002],[84.09,26.002],[84.09,26.001]]]}
+""";
+        generation.finish(
+                job,
+                Map.of(1, square(26, 84, 0.05), 2, square(26, 84, 0.075), 3, outerWithHole),
+                List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        generation.publish(branch, new ZoneGenerationService.Publication(draft, false), "test");
+        rollout(branch, true, 30, "test");
+        assertThat(lookup(1200).check(26.0015, 84.0905, null, branch, List.of()).candidates())
+                .isEmpty();
+    }
+
+    @Test
+    void nearExteriorFallbackNeverOverridesManualBoundaries() {
+        long branch = branch("Manual boundary", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        UUID manual = generation.override(branch, 1, square(26, 84, 0.025), version, "test");
+        generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
+        assertThat(lookup(1200).check(26., 84.1005, null, branch, List.of()).candidates())
+                .isEmpty();
     }
 
     @Test

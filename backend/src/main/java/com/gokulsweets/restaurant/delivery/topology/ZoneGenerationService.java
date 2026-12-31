@@ -361,8 +361,17 @@ WHERE id=? AND input_revision=? AND expires_at>now())
             if (!contours.isEmpty()
                     && !Boolean.TRUE.equals(
                             jdbc.queryForObject(
-                                    "SELECT ST_Covers(%s,ST_SetSRID(ST_MakePoint(?,?),4326))"
-                                            .formatted(NORMALIZE),
+                                    """
+WITH core AS (SELECT %s AS geom), point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g)
+SELECT ST_Covers(core.geom,point.g) OR (
+ ST_DWithin(core.geom::geography,point.g::geography,%d)
+ AND NOT EXISTS (SELECT 1 FROM ST_Dump(core.geom) AS part
+                 WHERE ST_Covers(ST_MakePolygon(ST_ExteriorRing(part.geom)),point.g)))
+FROM core CROSS JOIN point
+"""
+                                            .formatted(
+                                                    NORMALIZE,
+                                                    ValhallaTopologyRouting.MAX_ACCESS_METRES),
                                     Boolean.class,
                                     contours.get(1),
                                     job.origin().longitude(),

@@ -20,6 +20,7 @@ import java.util.Optional;
 /** Uses outbound two-wheeler routes. Both pair directions are measured by the caller. */
 @Component
 public class ValhallaTopologyRouting implements TopologyRouting {
+    static final int MAX_ACCESS_METRES = 100;
     private final RoadTopologySettings settings;
     private final ObjectMapper mapper;
     private final HttpClient http =
@@ -43,20 +44,20 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                             "/isochrone",
                             Map.of(
                                     "locations",
-                                            List.of(
-                                                    Map.of(
-                                                            "lat",
-                                                            origin.latitude(),
-                                                            "lon",
-                                                            origin.longitude())),
-                                    "costing", settings.costing(),
-                                    "polygons", true,
-                                    "denoise", 0,
+                                    List.of(location(origin)),
+                                    "costing",
+                                    settings.costing(),
+                                    "polygons",
+                                    true,
+                                    "denoise",
+                                    0,
+                                    "generalize",
+                                    10,
                                     "contours",
-                                            List.of(
-                                                    Map.of("time", 10),
-                                                    Map.of("time", 20),
-                                                    Map.of("time", 30))));
+                                    List.of(
+                                            Map.of("time", 10),
+                                            Map.of("time", 20),
+                                            Map.of("time", 30))));
             var geometries = new HashMap<Integer, String>();
             if (response.isEmpty()) return Map.of();
             for (JsonNode feature : response.get().path("features")) {
@@ -84,22 +85,113 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                             "/route",
                             Map.of(
                                     "locations",
-                                    List.of(
-                                            Map.of("lat", from.latitude(), "lon", from.longitude()),
-                                            Map.of("lat", to.latitude(), "lon", to.longitude())),
+                                    List.of(location(from), location(to)),
                                     "costing",
                                     settings.costing(),
                                     "units",
                                     "kilometers"));
             if (data.isEmpty()) return Optional.empty();
-            var total = data.get().path("trip").path("summary");
-            double seconds = total.path("time").asDouble(Double.NaN);
-            double metres = total.path("length").asDouble(Double.NaN) * 1000;
-            if (!Double.isFinite(seconds) || !Double.isFinite(metres) || seconds < 0 || metres < 0)
-                return Optional.empty();
-            return Optional.of(new Ride(seconds, metres));
+            return verifiedRide(data.get().path("trip"), from, to);
         } finally {
             MethodTiming.finish(started, ValhallaTopologyRouting.class, "route(Point,Point)");
+        }
+    }
+
+    private static Map<String, Object> location(Point point) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "location(Point)");
+        try {
+            return Map.of(
+                    "lat",
+                    point.latitude(),
+                    "lon",
+                    point.longitude(),
+                    "radius",
+                    MAX_ACCESS_METRES,
+                    "search_cutoff",
+                    MAX_ACCESS_METRES);
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "location(Point)");
+        }
+    }
+
+    /** Independently checks actual snapped endpoints and includes estimated last-metre access. */
+    static Optional<Ride> verifiedRide(JsonNode trip, Point from, Point to) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "verifiedRide(JsonNode,Point,Point)");
+        try {
+            var total = trip.path("summary");
+            double seconds = total.path("time").asDouble(Double.NaN);
+            double metres = total.path("length").asDouble(Double.NaN) * 1000;
+            var legs = trip.path("legs");
+            if (!Double.isFinite(seconds)
+                    || !Double.isFinite(metres)
+                    || seconds < 0
+                    || metres < 0
+                    || !legs.isArray()
+                    || legs.size() != 1) return Optional.empty();
+            var endpoints = endpoints(legs.get(0).path("shape").asText(""));
+            if (endpoints.isEmpty()) return Optional.empty();
+            double startGap = distance(from, endpoints.getFirst());
+            double endGap = distance(to, endpoints.getLast());
+            if (startGap > MAX_ACCESS_METRES || endGap > MAX_ACCESS_METRES) return Optional.empty();
+            double access = startGap + endGap;
+            // Conservative access allowance at one metre per second; keep the original pin.
+            return Optional.of(new Ride(seconds + Math.ceil(access), metres + access));
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "verifiedRide(JsonNode,Point,Point)");
+        }
+    }
+
+    /**
+     * Decodes Valhalla's default six-decimal polyline, rejecting incomplete/invalid coordinates.
+     */
+    private static List<Point> endpoints(String shape) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "endpoints(String)");
+        try {
+            long[] coordinates = {0, 0};
+            Point first = null;
+            Point last = null;
+            int index = 0;
+            while (index < shape.length()) {
+                for (int axis = 0; axis < 2; axis++) {
+                    long value = 0;
+                    int shift = 0;
+                    int chunk;
+                    do {
+                        if (index >= shape.length() || shift > 30) return List.of();
+                        chunk = shape.charAt(index++) - 63;
+                        if (chunk < 0 || chunk > 63) return List.of();
+                        value |= (long) (chunk & 31) << shift;
+                        shift += 5;
+                    } while (chunk >= 32);
+                    coordinates[axis] += (value & 1) == 0 ? value >> 1 : ~(value >> 1);
+                }
+                if (Math.abs(coordinates[0]) > 90_000_000L
+                        || Math.abs(coordinates[1]) > 180_000_000L) return List.of();
+                last = new Point(coordinates[0] / 1_000_000.0, coordinates[1] / 1_000_000.0);
+                if (first == null) first = last;
+            }
+            return first == null ? List.of() : List.of(first, last);
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "endpoints(String)");
+        }
+    }
+
+    private static double distance(Point a, Point b) {
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "distance(Point,Point)");
+        try {
+            double phi = Math.toRadians(b.latitude() - a.latitude());
+            double lambda = Math.toRadians(b.longitude() - a.longitude());
+            double h =
+                    Math.pow(Math.sin(phi / 2), 2)
+                            + Math.cos(Math.toRadians(a.latitude()))
+                                    * Math.cos(Math.toRadians(b.latitude()))
+                                    * Math.pow(Math.sin(lambda / 2), 2);
+            return 12_742_000 * Math.asin(Math.sqrt(Math.max(0, Math.min(1, h))));
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "distance(Point,Point)");
         }
     }
 

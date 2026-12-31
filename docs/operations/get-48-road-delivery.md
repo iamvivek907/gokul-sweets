@@ -19,6 +19,14 @@ Keep locality and PIN configuration, eligible products, business hours and staff
 
 Pairing is independent of checkout. The graph uses a 12 km straight-line threshold or up to 15 minutes in both measured directions. Candidate neighbor discovery is indexed within 50 km. The spatial partitions retain all branch/tier memberships and the remote checkout probe verifies up to eight nearest covering branches per request. New delivery promises recheck published coverage, the outbound route, the current cart, and existing price and capacity rules. Existing order recovery uses the persisted reservation. [The DEV routing Blueprint](../../infra/dev-valhalla/README.md) documents private hosting and the Neon migration checks. A configured router can be evaluated in shadow mode before profile verification. The worker schedules pilot renewal an hour before expiry. It keeps the approved version when verified routing reproduces the same tier coverage, including any tiers that add no area. A border edit or reset can stay in the draft while the approved version renews on its own. Each automated tier removes the faster contours at the configured geometry precision. A changed boundary remains a draft for Admin approval.
 
+## Residential pins and polygon boundaries
+
+New automatic drafts request high-detail (10 m generalization), polygonal 10/20/30-minute travel-time contours from the verified routing service. The displayed polygons remain the road-based estimate: no circular enlargement or hole filling is applied. Regenerate and review a new draft after deploying changes to geometry generation; automatic renewal never silently publishes a changed border.
+
+For a pin just outside all automatic tier shells, the backend can shortlist the closest tier within 100 m of the published exterior. This is not a new delivery zone. It still requires a verified outbound route, both route endpoints within 100 m of their original locations, and the existing tier, product, pricing and capacity rules. The same shortlist applies at checkout revalidation. Interior holes, manual boundaries, disabled tiers and unverified fallback estimates cannot use this relaxation. The original customer pin is unchanged, including for rider navigation.
+
+The endpoint gap is an estimated access allowance (one second per metre), not a verified pedestrian path. Before rollout, use test pins at the restaurant entrance, houses next to mapped lanes, near the outer boundary, across physical barriers and inside intentional exclusion areas. Compare actual rider travel and handover times; revise the routing dataset or reviewed manual coverage where roads or entrances are missing.
+
 ## Integration endpoints
 
 | Request | Purpose |
