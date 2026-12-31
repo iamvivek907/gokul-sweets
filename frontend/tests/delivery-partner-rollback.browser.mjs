@@ -54,7 +54,7 @@ try {
         }
         if (path === "/api/admin/branches/2/zones/generation") {
             if(holdTierReload) await tierReload;
-            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_revision:pricingRevision,strict_restore_ready:strictReady,cost_snapshot_status:"MISSING_COST_INPUTS",pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
+            return route.fulfill({headers,json:{state:"READY",draft_id:draftVersion,published_id:published?publishedVersion:undefined,mode:published&&coverageStatus!=="REVIEW_ONLY"?"PILOT":"SHADOW",max_ride_mins:30,operating_zone_id:null,operating_zones:[{id:22,locality_key:"Tamkuhi Road",postal_code:"274406"}],tiers:published?[{tier:1,enabled:tierEnabled,fee:tierFee,minimum:tierMinimum},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]:[],pricing_mode:pricingMode,pricing_revision:pricingRevision,strict_restore_ready:strictReady,cost_snapshot_status:"MISSING_COST_INPUTS",pricing_ready:economicsDisabled?coverageStatus==="REVIEW_ONLY":pricingMode==="PUBLISHED_TIER",incompatible_pricing_tiers:incompatiblePricingTiers,cost_status:economicsDisabled?"DISABLED":incompatiblePricingTiers.length?"READY":"MISSING_COST_VERSION",checkout_enabled:true,branch_accepting_orders:branchAccepting,active_zone_ready:true,zone_unpaused_ready:true,products_ready:productsReady,boundary_required:true,boundary_ready:boundaryReady,eligible_zone_ready:boundaryReady&&branchAccepting&&productsReady,within_hours:true,capacity_today:boundaryReady&&branchAccepting&&productsReady,coverage_status:published?coverageStatus:"REVIEW_ONLY",routing_configured:routingReady,routing_verified:routingReady,draft_has_verified_geometry:routingReady}});
         }
         if (path === "/api/admin/branches") return route.fulfill({headers,json:[{id:1,name:"Branch 1"},{id:2,name:"Branch 2"}]});
         if (path === "/api/admin/branches/2/zones/pricing" && request.method()==="PUT") {
@@ -301,7 +301,12 @@ try {
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
     await policy.getByText("Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout.",{exact:true}).waitFor();
     assert.equal(await reviewPrices.isDisabled(),true);
-    await readiness.getByText("Review a zone boundary",{exact:true}).waitFor();
+    await readiness.getByText("Link published coverage or review a zone boundary",{exact:true}).waitFor();
+    const operatingZone = coverage.getByLabel("Delivery geography and operating zone");
+    await operatingZone.selectOption("22");
+    assert.equal(await operatingZone.inputValue(),"22");
+    await coverage.getByRole("button",{name:"Discard checkout changes"}).click();
+    assert.equal(await operatingZone.inputValue(),"0");
     await readiness.getByRole("link",{name:"Review zone coverage map"}).waitFor();
     coverageStatus="REVIEW_ONLY";
     await coverage.getByRole("button",{name:"Refresh",exact:true}).click();
@@ -314,7 +319,7 @@ try {
     await readiness.getByText("No eligible products available",{exact:true}).waitFor();
     await readiness.getByText("Tier fees exceed cap",{exact:true}).waitFor();
     await policy.getByText("Saved delivery fees exceed the strict fee cap for:",{exact:false}).waitFor();
-    assert.equal(await readiness.getByText("Review a zone boundary",{exact:true}).count(),0);
+    assert.equal(await readiness.getByText("Link published coverage or review a zone boundary",{exact:true}).count(),0);
     assert.equal(await readiness.getByText("Outside configured hours",{exact:true}).count(),0);
     assert.equal(await readiness.getByRole("link",{name:"Review zone coverage map"}).count(),0);
     branchAccepting=true; productsReady=true; incompatiblePricingTiers=[];

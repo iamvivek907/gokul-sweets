@@ -57,12 +57,19 @@ class RoadTopologyIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ZoneGenerationService generation;
     @Autowired RoadTopologySettings settings;
+    @Autowired ZoneLookupService liveLookup;
     @Autowired DeliveryEconomicsService liveEconomics;
 
     private void rollout(long branch, boolean pilot, int mins, String actor) {
         var status = generation.status(branch);
-        generation.rollout(branch, pilot, mins, actor,
-                ((Number) status.get("pricing_revision")).longValue(), (UUID) status.get("published_id"));
+        generation.rollout(
+                branch,
+                pilot,
+                mins,
+                actor,
+                ((Number) status.get("pricing_revision")).longValue(),
+                (UUID) status.get("published_id"),
+                null);
     }
 
     @Test
@@ -79,14 +86,62 @@ class RoadTopologyIntegrationTest {
         long branch = branch("Strict pricing guard", 26, 84);
         UUID version = publish(branch, 26, 84);
         long revision = pricingRevision(branch);
-        assertThatThrownBy(() -> generation.tier(branch, 1,
-                new ZoneGenerationService.Tier(true, new BigDecimal("40.01"), BigDecimal.ZERO, currentTierBaseline(branch, 1)), "owner", true))
+        assertThatThrownBy(
+                        () ->
+                                generation.tier(
+                                        branch,
+                                        1,
+                                        new ZoneGenerationService.Tier(
+                                                true,
+                                                new BigDecimal("40.01"),
+                                                BigDecimal.ZERO,
+                                                currentTierBaseline(branch, 1)),
+                                        "owner",
+                                        true))
                 .hasMessageContaining("strict pricing limits");
         assertThat(currentTierBaseline(branch, 1).fee()).isEqualByComparingTo(BigDecimal.ZERO);
         rollout(branch, false, 30, "owner");
-        assertThatThrownBy(() -> generation.rollout(branch, true, 20, "owner", revision, version))
+        assertThatThrownBy(() -> generation.rollout(branch, true, 20, "owner", revision, version, null))
                 .hasMessageContaining("Checkout settings changed");
         assertThat(generation.status(branch)).containsEntry("mode", "SHADOW");
+    }
+
+    @Test
+    void reviewedRoadCoverageCanUseAnExistingOperatingZoneWithoutAnotherPolygon() {
+        long branch = branch("Road operating zone", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long zone =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active)
+VALUES (?,'test','274406','09:00','21:00',true) RETURNING id
+""",
+                        Long.class,
+                        branch);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, zone);
+        var lookup = liveLookup;
+        assertThat(lookup.operatingZone(branch)).isEqualTo(zone);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.coversPublished(branch, 27, 85)).isFalse();
+        rollout(branch, false, 30, "owner");
+        assertThat(lookup.operatingZone(branch)).isNull();
+        assertThat(generation.status(branch).get("operating_zone_id")).isEqualTo(zone);
+        rollout(branch, true, 30, "owner");
+        assertThat(lookup.operatingZone(branch)).isEqualTo(zone);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, 0L);
+        assertThat(lookup.operatingZone(branch)).isNull();
+        long otherBranch = branch("Other operating zone", 27, 85);
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        otherBranch,
+                                        false,
+                                        30,
+                                        "owner",
+                                        pricingRevision(otherBranch),
+                                        null,
+                                        zone))
+                .hasMessageContaining("Choose an active operating zone for this branch");
     }
 
     private ZoneGenerationService.TierBaseline tierBaseline(

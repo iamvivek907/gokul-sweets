@@ -1571,7 +1571,7 @@ function DeliveryFlow() {
                     <section className={styles.card} aria-labelledby="manual-location" hidden={modernDelivery && !scheduleOnly && !locationOnly && locationConfirmed && !!selectedArrival && showCheckout && !alternative && message==="Delivery estimate ready."}>
                         {chooseLocationFirst && mapOpen && !modernDelivery && <div className={styles.pickerMap}>{locationMap}</div>}
                         <h2 id="manual-location">{locationConfirmed ? "Delivery details" : "Where should we deliver?"}</h2>
-                        {locationConfirmed ? <div className={styles.addressSummary}>
+                        {locationConfirmed && modernDelivery ? <div className={styles.addressSummary}>
                             <div><strong>Deliver to</strong><span>{addressLine || locality}{addressLine && locality ? ` · ${locality}` : ""}</span></div>
                             <Link className={styles.back} href="/delivery/check?location=1">Change location</Link>
                         </div> : <>

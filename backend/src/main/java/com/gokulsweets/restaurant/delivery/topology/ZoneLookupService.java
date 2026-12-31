@@ -131,6 +131,53 @@ public class ZoneLookupService {
         }
     }
 
+    /** Optional operating policy explicitly linked to published road geography. */
+    public Long operatingZone(long branch) {
+        long started = MethodTiming.start(ZoneLookupService.class, "operatingZone(long)");
+        try {
+            if (!settings.ready()) return null;
+            return jdbc.query(
+                            "SELECT operating_zone_id FROM branch_zone_policy WHERE branch_id=?"
+                                    + " AND mode='PILOT' AND operating_zone_id IS NOT NULL",
+                            (rs, row) -> rs.getObject(1, Long.class),
+                            branch)
+                    .stream()
+                    .findFirst()
+                    .orElse(null);
+        } finally {
+            MethodTiming.finish(started, ZoneLookupService.class, "operatingZone(long)");
+        }
+    }
+
+    /** Geographic context only, including temporarily closed branches; never a route promise. */
+    public boolean coversPublished(long branch, double lat, double lng) {
+        long started =
+                MethodTiming.start(ZoneLookupService.class, "coversPublished(long,double,double)");
+        try {
+            return settings.verified()
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+SELECT EXISTS (
+ SELECT 1 FROM branch_zone_jobs j JOIN branch_zone_versions v ON v.id=j.published_id
+ JOIN branches b ON b.id=j.branch_id JOIN branch_zones z ON z.version_id=v.id
+ LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
+ WHERE b.id=? AND b.active AND v.expires_at>now() AND v.input_revision=(%s)
+ AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+ AND ST_Covers(z.geom,ST_SetSRID(ST_MakePoint(?,?),4326)))
+"""
+                                            .formatted(ZoneGenerationService.BRANCH_INPUT),
+                                    Boolean.class,
+                                    branch,
+                                    settings.revision(),
+                                    lng,
+                                    lat));
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "coversPublished(long,double,double)");
+        }
+    }
+
     /** Checks a chosen branch or returns bounded network candidates without reserving capacity. */
     public Result check(Double lat, Double lng, Integer hint, Long branch, List<Long> products) {
         long started =

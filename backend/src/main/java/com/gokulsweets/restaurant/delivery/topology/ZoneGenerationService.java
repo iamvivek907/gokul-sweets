@@ -91,7 +91,7 @@ SELECT j.state, j.draft_id, j.published_id, j.updated_at, v.previous_id,
          AND EXISTS(SELECT 1 FROM branch_zones z WHERE z.version_id=d.id AND z.source<>'FALLBACK_BUFFER'))
          AS draft_has_verified_geometry,
        coalesce(p.mode,'SHADOW') AS mode, coalesce(p.max_ride_mins,30) AS max_ride_mins,
-       coalesce(p.pricing_mode,'STRICT_COST') AS pricing_mode, coalesce(p.pricing_revision,0) AS pricing_revision,
+       coalesce(p.pricing_mode,'STRICT_COST') AS pricing_mode, coalesce(p.pricing_revision,0) AS pricing_revision, p.operating_zone_id,
        CASE
            WHEN p.mode IS DISTINCT FROM 'PILOT' THEN 'REVIEW_ONLY'
            WHEN NOT (b.active AND b.operational) THEN 'BRANCH_CLOSED'
@@ -367,7 +367,8 @@ WHERE id=? AND input_revision=? AND expires_at>now())
                                     contours.get(1),
                                     job.origin().longitude(),
                                     job.origin().latitude())))
-                throw new IllegalStateException("The generated core does not cover the branch origin.");
+                throw new IllegalStateException(
+                        "The generated core does not cover the branch origin.");
             UUID version = UUID.randomUUID();
             jdbc.update(
                     """
@@ -853,8 +854,10 @@ WHERE b.id=?
                     && "READY".equals(economics.configurationStatus(surcharge))
                     && (!current.enabled() || input.fee().compareTo(current.fee()) > 0)
                     && !economics.strictTierFeeCompatible(input.fee(), surcharge))
-                throw new ResponseStatusException(HttpStatus.CONFLICT,
-                        "The fee exceeds strict pricing limits. Review costs or approve published tier pricing first.");
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "The fee exceeds strict pricing limits. Review costs or approve published"
+                            + " tier pricing first.");
             jdbc.update(
                     """
 INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
@@ -889,16 +892,28 @@ ON CONFLICT(branch_id) DO UPDATE SET pricing_revision=branch_zone_policy.pricing
      * accepted orders.
      */
     @Transactional
-    public void rollout(long branch, boolean pilot, int rideMins, String actor, Long expectedRevision, UUID expectedPublished) {
+    public void rollout(
+            long branch,
+            boolean pilot,
+            int rideMins,
+            String actor,
+            Long expectedRevision,
+            UUID expectedPublished,
+            Long requestedOperatingZone) {
         long started =
-                MethodTiming.start(ZoneGenerationService.class, "rollout(long,boolean,int,String,Long,UUID)");
+                MethodTiming.start(
+                        ZoneGenerationService.class,
+                        "rollout(long,boolean,int,String,Long,UUID,Long)");
         try {
             requireSchema();
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var current = status(branch);
-            if (expectedRevision == null || expectedRevision != ((Number) current.get("pricing_revision")).longValue()
+            if (expectedRevision == null
+                    || expectedRevision != ((Number) current.get("pricing_revision")).longValue()
                     || !java.util.Objects.equals(expectedPublished, current.get("published_id")))
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Checkout settings changed. Refresh and review again.");
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Checkout settings changed. Refresh and review again.");
             if (rideMins < 1 || rideMins > 30)
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "The ride cap must be between 1 and 30 minutes.");
@@ -919,18 +934,38 @@ WHERE j.branch_id=? AND v.input_revision=(%s) AND v.expires_at>now()
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "Publish current coverage and verify the routing profile first.");
+            Long operatingZone =
+                    requestedOperatingZone == null
+                            ? (Long) current.get("operating_zone_id")
+                            : requestedOperatingZone == 0 ? null : requestedOperatingZone;
+            if (operatingZone != null
+                    && (pilot || requestedOperatingZone != null)
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=?"
+                                            + " AND branch_id=? AND active)",
+                                    Boolean.class,
+                                    operatingZone,
+                                    branch)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Choose an active operating zone for this branch.");
             jdbc.update(
                     """
-INSERT INTO branch_zone_policy(branch_id,mode,max_ride_mins,pricing_revision) VALUES (?,?,?,1)
-ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.max_ride_mins,pricing_revision=branch_zone_policy.pricing_revision+1
+INSERT INTO branch_zone_policy(branch_id,mode,max_ride_mins,pricing_revision,operating_zone_id)
+VALUES (?,?,?,1,?)
+ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.max_ride_mins,
+pricing_revision=branch_zone_policy.pricing_revision+1,operating_zone_id=excluded.operating_zone_id
 """,
                     branch,
                     pilot ? "PILOT" : "SHADOW",
-                    rideMins);
+                    rideMins,
+                    operatingZone);
             audit(branch, pilot ? "PILOT_ENABLED" : "SWITCHBACK", actor, null);
         } finally {
             MethodTiming.finish(
-                    started, ZoneGenerationService.class, "rollout(long,boolean,int,String,Long,UUID)");
+                    started,
+                    ZoneGenerationService.class,
+                    "rollout(long,boolean,int,String,Long,UUID,Long)");
         }
     }
 
@@ -961,8 +996,14 @@ ON CONFLICT(branch_id) DO UPDATE SET mode=excluded.mode,max_ride_mins=excluded.m
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Pricing settings changed. Refresh and review again.");
             if ("STRICT_COST".equals(input.mode())) {
-                if (!"READY".equals(economics.configurationStatus(DeliveryEconomicsService.branchSurcharge(jdbc, branch)))
-                        || !economics.strictTierFeeCompatible(BigDecimal.ZERO, DeliveryEconomicsService.branchSurcharge(jdbc, branch))
+                if (!"READY"
+                                .equals(
+                                        economics.configurationStatus(
+                                                DeliveryEconomicsService.branchSurcharge(
+                                                        jdbc, branch)))
+                        || !economics.strictTierFeeCompatible(
+                                BigDecimal.ZERO,
+                                DeliveryEconomicsService.branchSurcharge(jdbc, branch))
                         || !incompatibleStrictTiers(branch).isEmpty())
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT,
@@ -1056,7 +1097,11 @@ ORDER BY z.tier
 """,
                             branch)
                     .stream()
-                    .filter(t -> !economics.strictTierFeeCompatible((BigDecimal) t.get("fee"), DeliveryEconomicsService.branchSurcharge(jdbc, branch)))
+                    .filter(
+                            t ->
+                                    !economics.strictTierFeeCompatible(
+                                            (BigDecimal) t.get("fee"),
+                                            DeliveryEconomicsService.branchSurcharge(jdbc, branch)))
                     .map(t -> ((Number) t.get("tier")).intValue())
                     .toList();
         } finally {

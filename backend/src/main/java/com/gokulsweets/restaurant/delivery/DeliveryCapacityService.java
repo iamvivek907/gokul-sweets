@@ -269,7 +269,11 @@ RETURNING id, reserved_count
 
     /** Active and operational policy candidates shared by location and checkout. */
     private List<Long> availableZoneIds(
-            long branchId, String postalCode, String localityKey, boolean pinned, boolean roadCovered) {
+            long branchId,
+            String postalCode,
+            String localityKey,
+            boolean pinned,
+            boolean roadCovered) {
         long started =
                 MethodTiming.start(
                         DeliveryCapacityService.class,
@@ -334,6 +338,7 @@ ORDER BY (z.locality_key = ?) DESC, z.id
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "Choose a valid delivery pin.");
             boolean roadPilot = topology != null && topology.pilot(request.branchId());
+            Long operatingZone = roadPilot ? topology.operatingZone(request.branchId()) : null;
             var ids =
                     jdbc.queryForList(
                             """
@@ -345,25 +350,36 @@ ORDER BY z.id
                             request.branchId(),
                             request.postalCode(),
                             roadPilot);
-            if (reviewedMatches(ids, latitude, longitude).isEmpty()) {
+            if (operatingZone != null
+                    ? !ids.contains(operatingZone)
+                    : reviewedMatches(ids, latitude, longitude).isEmpty()) {
                 if (roadPilot) {
-                    var coverage = topology.check(latitude, longitude, null, request.branchId(), List.of());
+                    var coverage =
+                            topology.check(
+                                    latitude, longitude, null, request.branchId(), List.of());
                     if (!coverage.candidates().isEmpty())
                         return new LocationAvailability(true, false, false, "ZONE_SETUP_REQUIRED");
                     if ("ROUTING_UNAVAILABLE".equals(coverage.status())
                             || "UNVERIFIED_COVERAGE".equals(coverage.status()))
-                        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Could not verify delivery coverage.");
+                        throw new ResponseStatusException(
+                                HttpStatus.SERVICE_UNAVAILABLE,
+                                "Could not verify delivery coverage.");
                 }
                 return new LocationAvailability(false, false);
             }
+            var availableIds =
+                    availableZoneIds(
+                            request.branchId(), request.postalCode(), "", true, roadPilot);
             var matches =
-                    reviewedMatches(
-                            availableZoneIds(request.branchId(), request.postalCode(), "", true, roadPilot),
-                            latitude,
-                            longitude);
+                    operatingZone == null
+                            ? reviewedMatches(availableIds, latitude, longitude)
+                            : availableIds.stream().filter(operatingZone::equals).toList();
             // A paused or closed area is still geographic coverage; it must not mask an
             // overlapping operational area, and ambiguous operational policies remain unavailable.
             if (matches.isEmpty()) {
+                if (operatingZone != null
+                        && !topology.coversPublished(request.branchId(), latitude, longitude))
+                    return new LocationAvailability(false, false);
                 // A reviewed legacy boundary establishes geographic context only. Temporarily
                 // closed or paused branches must never reach the operational routing lookup,
                 // which intentionally excludes them. No road eligibility or capacity is promised.
@@ -390,7 +406,8 @@ ORDER BY z.id
                 return new LocationAvailability(false, false);
             }
             var road = roadResult == null ? null : roadResult.candidates().getFirst();
-            if (!economics.pricingFeasible(road, DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId())))
+            if (!economics.pricingFeasible(
+                    road, DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId())))
                 return new LocationAvailability(true, false, false, "PRICING_UNAVAILABLE");
             var now = LocalDateTime.now(inventoryClock);
             boolean scheduled = request.preferredArrival() != null;
@@ -619,17 +636,22 @@ WHERE zp.zone_id=? ORDER BY p.id LIMIT 41
             if (request.serviceDate().isBefore(today)
                     || request.serviceDate().isAfter(today.plusDays(30)))
                 return new MenuPreview(List.of());
+            boolean roadPilot = topology != null && topology.pilot(request.branchId());
+            Long operatingZone = roadPilot ? topology.operatingZone(request.branchId()) : null;
             var eligible =
                     jdbc.queryForList(
                             """
 SELECT DISTINCT zp.product_id FROM delivery_zone_products zp
 JOIN delivery_zones z ON z.id=zp.zone_id
 WHERE z.branch_id=? AND (z.postal_code=? OR ?) AND z.active AND NOT z.rider_paused
+AND (?::bigint IS NULL OR z.id=?)
 """,
                             Long.class,
                             request.branchId(),
                             request.postalCode(),
-                            topology != null && topology.pilot(request.branchId()));
+                            roadPilot,
+                            operatingZone,
+                            operatingZone);
             if (request.items().stream().noneMatch(item -> eligible.contains(item.productId())))
                 return new MenuPreview(List.of());
             var road =
@@ -649,7 +671,9 @@ WHERE z.branch_id=? AND (z.postal_code=? OR ?) AND z.active AND NOT z.rider_paus
                             "Delivery coverage could not be verified.");
                 return new MenuPreview(List.of());
             }
-            if (!economics.pricingFeasible(road == null ? null : road.candidates().getFirst(), DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId())))
+            if (!economics.pricingFeasible(
+                    road == null ? null : road.candidates().getFirst(),
+                    DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId())))
                 return new MenuPreview(List.of());
             var seen = new java.util.HashSet<Long>();
             var candidates =
@@ -760,7 +784,9 @@ WHERE z.branch_id=? AND (z.postal_code=? OR ?) AND z.active AND NOT z.rider_paus
             try {
                 var result =
                         road == null ? quote(batch, null, true) : reservationQuote(batch, road);
-                return economics.pricingFeasible(result.road(), DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId()))
+                return economics.pricingFeasible(
+                                result.road(),
+                                DeliveryEconomicsService.branchSurcharge(jdbc, request.branchId()))
                         && result.provisionalWindows().stream()
                                 .anyMatch(
                                         window ->
@@ -937,11 +963,23 @@ WHERE z.branch_id=? AND (z.postal_code=? OR ?) AND z.active AND NOT z.rider_paus
             boolean pinned =
                     requiresBoundary && request.latitude() != null && request.longitude() != null;
             var zoneIds =
-                    availableZoneIds(request.branchId(), request.postalCode(), localityKey, pinned, road != null);
+                    availableZoneIds(
+                            request.branchId(),
+                            request.postalCode(),
+                            localityKey,
+                            pinned,
+                            road != null);
             if (pinned) {
-                // Route coverage does not identify a legacy capacity/price policy.
-                // Only the reviewed geographic boundary can select that policy.
-                var matching = reviewedMatches(zoneIds, request.latitude(), request.longitude());
+                // The linked operating zone uses verified road geometry. Without an explicit
+                // link, retain the reviewed legacy boundary and reject ambiguous matches.
+                Long operatingZone =
+                        road == null || topology == null
+                                ? null
+                                : topology.operatingZone(request.branchId());
+                var matching =
+                        operatingZone == null
+                                ? reviewedMatches(zoneIds, request.latitude(), request.longitude())
+                                : zoneIds.stream().filter(operatingZone::equals).toList();
                 if (matching.size() > 1)
                     return unavailable("Multiple areas match this pin. Contact the branch.");
                 zoneIds = matching;

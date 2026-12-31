@@ -251,6 +251,7 @@ class DeliveryEconomicsServiceTest {
         ReflectionTestUtils.setField(service, "packaging", null);
         assertFalse(service.assessPublishedTier(price("100"), new BigDecimal("45")).costsKnown());
     }
+
     @Test
     void impossibleSurchargeAdjustedPolicyAndOversizedSnapshotAreHandled() {
         configure();
