@@ -20,8 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Opt-in recurring windows. Materialization is insert-only: existing manual windows, pauses and
- * reservations are never modified, including on template edits or scheduler retries.
+ * Opt-in recurring windows. Existing automatically managed windows can recover newly freed
+ * riders after a zone is archived; manual windows, pauses and reservations are preserved.
  */
 @Service
 @RequiredArgsConstructor
@@ -271,8 +271,8 @@ RETURNING id
     }
 
     /**
-     * Generates eligible future windows and rider availability in one transaction without modifying
-     * existing windows or reservations.
+     * Generates eligible future windows and reconciles archived-zone rider conflicts without
+     * modifying manually managed windows, manual rider overrides or reservations.
      */
     @Transactional
     public void materialize(long templateId) {
@@ -335,8 +335,8 @@ AND w.starts_at<? AND w.ends_at>?)
                         jdbc.queryForList(
                                 """
 INSERT INTO delivery_capacity_windows
-    (zone_id, service_date, starts_at, ends_at, rider_capacity, paused)
-SELECT z.id, ?, ?, ?, ?, false FROM delivery_zones z
+    (zone_id, service_date, starts_at, ends_at, rider_capacity, paused, recurring_managed)
+SELECT z.id, ?, ?, ?, ?, false, true FROM delivery_zones z
 JOIN branches b ON b.id=z.branch_id
 WHERE z.id=? AND z.active AND NOT z.rider_paused AND b.active AND b.operational
   AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
@@ -352,8 +352,6 @@ RETURNING id
                                 t.zoneId(),
                                 t.startsAt(),
                                 t.endsAt());
-                // Do not restore manually removed availability, or attach riders to a manually
-                // created/paused window. Only newly generated windows receive assignments.
                 if (!windows.isEmpty()) {
                     for (long rider : eligible)
                         jdbc.update(
@@ -362,11 +360,83 @@ RETURNING id
                                     + " VALUES (?,?,true)",
                                 rider,
                                 windows.getFirst());
+                } else {
+                    reconcileArchivedRiders(t, date, eligible);
                 }
             }
         } finally {
             MethodTiming.finish(
                     __gokulMethodStartedNanos, RecurringDeliveryWindows.class, "materialize(long)");
+        }
+    }
+
+    /** Only fill missing rider rows on an unpaused, future, automatically managed window. */
+    private void reconcileArchivedRiders(Template t, LocalDate date, List<Long> eligible) {
+        long started =
+                MethodTiming.start(
+                        RecurringDeliveryWindows.class,
+                        "reconcileArchivedRiders(Template,LocalDate,List<Long>)");
+        try {
+            var targets =
+                    jdbc.queryForList(
+                            """
+SELECT w.id FROM delivery_capacity_windows w
+JOIN delivery_zones z ON z.id=w.zone_id JOIN branches b ON b.id=z.branch_id
+WHERE w.zone_id=? AND w.service_date=? AND w.starts_at=? AND w.ends_at=?
+AND w.recurring_managed AND NOT w.paused AND z.active AND NOT z.rider_paused
+AND z.archived_at IS NULL AND b.active AND b.operational
+AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
+AND greatest(z.opens_at,b.opening_time)<=w.starts_at AND least(z.closes_at,b.closing_time)>=w.ends_at
+FOR NO KEY UPDATE OF w
+""",
+                            Long.class,
+                            t.zoneId(),
+                            date,
+                            t.startsAt(),
+                            t.endsAt());
+            if (targets.isEmpty()) return;
+            long target = targets.getFirst();
+            int added = 0;
+            for (long rider : eligible) {
+                // Only the archived overlap is reconciled. An explicit unavailable row must
+                // never be overwritten, and manual windows have already been excluded.
+                added +=
+                        jdbc.update(
+                                """
+INSERT INTO delivery_rider_availability(rider_id,window_id,available)
+SELECT ?,?,true WHERE EXISTS(
+ SELECT 1 FROM delivery_rider_availability a
+ JOIN delivery_capacity_windows w ON w.id=a.window_id
+ JOIN delivery_zones z ON z.id=w.zone_id
+ WHERE a.rider_id=? AND a.available AND z.archived_at IS NOT NULL
+ AND w.service_date=? AND w.starts_at<? AND w.ends_at>?)
+ON CONFLICT (rider_id,window_id) DO NOTHING
+""",
+                                rider,
+                                target,
+                                rider,
+                                date,
+                                t.endsAt(),
+                                t.startsAt());
+            }
+            if (added > 0)
+                jdbc.update(
+                        """
+UPDATE delivery_capacity_windows w SET
+ rider_capacity=greatest(w.rider_capacity,least(?,(
+ SELECT count(*)::integer FROM delivery_rider_availability a
+ JOIN delivery_pilot_riders r ON r.id=a.rider_id
+ WHERE a.window_id=w.id AND a.available AND r.active))),
+ updated_at=CURRENT_TIMESTAMP
+WHERE w.id=?
+""",
+                        t.riderCapacity(),
+                        target);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    RecurringDeliveryWindows.class,
+                    "reconcileArchivedRiders(Template,LocalDate,List<Long>)");
         }
     }
 }

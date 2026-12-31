@@ -120,8 +120,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     "units",
                                     "kilometers"),
                             Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
-            if (data.data().isEmpty())
-                return new RouteAttempt(Optional.empty(), data.unreachable());
+            // A two-location routing error does not identify the failed endpoint. Until the
+            // branch has been verified, do not blame the customer or ask them to move their pin.
+            if (data.data().isEmpty()) return new RouteAttempt(Optional.empty(), false);
             var parsed = parseRoute(data.data().get().path("trip"));
             if (parsed.isEmpty()) return new RouteAttempt(Optional.empty(), false);
             var route = parsed.get();

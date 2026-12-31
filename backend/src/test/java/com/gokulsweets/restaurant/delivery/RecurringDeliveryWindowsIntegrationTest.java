@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.gokulsweets.restaurant.branch.BranchRepository;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -24,6 +26,7 @@ import java.util.UUID;
 @Transactional
 class RecurringDeliveryWindowsIntegrationTest {
     @Autowired JdbcTemplate jdbc;
+    @Autowired BranchRepository branches;
 
     @Test
     void generatesRecurringWindowsWithoutOverwritingManualPausesOrDoubleBookingRiders() {
@@ -142,6 +145,157 @@ WHERE w.zone_id=? AND a.rider_id=? AND a.available
         assertThat(count(zone)).isEqualTo(7);
         flags.setDeliveryDispatchPilot(false);
         assertThat(recurring.activeTemplateIds()).isEmpty();
+    }
+
+    @Test
+    void reconcilesArchivedOverlapWithoutChangingManualWindowsOrReservations() {
+        var flags = new EnhancementProperties();
+        flags.setDeliveryZones(true);
+        flags.setDeliveryLocalityCheck(true);
+        flags.setCustomerConsentControls(true);
+        flags.setCustomerOtpIdentity(true);
+        flags.setDeliveryCapacity(true);
+        flags.setDeliveryDispatchPilot(true);
+        var zoneService = new DeliveryZoneService(flags, jdbc, branches);
+        var ist = ZoneId.of("Asia/Kolkata");
+        var day = LocalDate.now(ist).plusDays(1);
+        var clock = Clock.fixed(day.atStartOfDay(ist).toInstant(), ist);
+        var capacity =
+                new DeliveryCapacityService(
+                        flags, zoneService, jdbc, clock, null, null, null, null, null);
+        var recurring = new RecurringDeliveryWindows(jdbc, capacity, flags, clock);
+        long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches(code,name,opening_time,closing_time)"
+                                + " VALUES (?,'Archive recurring','09:00','21:00') RETURNING id",
+                        Long.class,
+                        "ARCH-R-" + UUID.randomUUID().toString().substring(0, 8));
+        long oldZone =
+                zoneService
+                        .create(
+                                branch,
+                                new DeliveryZoneService.Configuration(
+                                        "Old area",
+                                        "274406",
+                                        LocalTime.of(9, 0),
+                                        LocalTime.of(20, 0),
+                                        true,
+                                        false,
+                                        List.of()))
+                        .id();
+        long target =
+                zoneService
+                        .create(
+                                branch,
+                                new DeliveryZoneService.Configuration(
+                                        "Replacement area",
+                                        "274406",
+                                        LocalTime.of(9, 0),
+                                        LocalTime.of(20, 0),
+                                        true,
+                                        false,
+                                        List.of()))
+                        .id();
+        long freed =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name)"
+                                + " VALUES (?,'Freed rider') RETURNING id",
+                        Long.class,
+                        branch);
+        long retained =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name)"
+                                + " VALUES (?,'Retained rider') RETURNING id",
+                        Long.class,
+                        branch);
+        var old =
+                recurring.save(
+                        branch,
+                        oldZone,
+                        new RecurringDeliveryWindows.Configuration(
+                                LocalTime.of(10, 0),
+                                LocalTime.of(11, 0),
+                                127,
+                                1,
+                                true,
+                                List.of(freed)));
+        var replacement =
+                recurring.save(
+                        branch,
+                        target,
+                        new RecurringDeliveryWindows.Configuration(
+                                LocalTime.of(10, 0),
+                                LocalTime.of(11, 0),
+                                127,
+                                2,
+                                true,
+                                List.of(freed, retained)));
+        recurring.materialize(old.id());
+        recurring.materialize(replacement.id());
+        var windows =
+                jdbc.queryForList(
+                        """
+SELECT id FROM delivery_capacity_windows WHERE zone_id=? ORDER BY service_date
+""",
+                        Long.class,
+                        target);
+        assertThat(windows).hasSize(7);
+        jdbc.update(
+                "UPDATE delivery_capacity_windows SET reserved_count=1 WHERE id=?",
+                windows.get(0));
+        jdbc.update(
+                "INSERT INTO delivery_rider_availability(rider_id,window_id,available)"
+                        + " VALUES (?,?,false)",
+                freed,
+                windows.get(1));
+        jdbc.update(
+                "UPDATE delivery_capacity_windows SET paused=true WHERE id=?", windows.get(2));
+        capacity.configure(
+                branch,
+                target,
+                new DeliveryCapacityService.WindowConfiguration(
+                        day.plusDays(3), LocalTime.of(10, 0), LocalTime.of(11, 0), 1, false));
+        // Simulates a window created before ownership provenance existed.
+        jdbc.update(
+                "UPDATE delivery_capacity_windows SET recurring_managed=false WHERE id=?",
+                windows.get(4));
+
+        zoneService.archive(branch, oldZone);
+        recurring.materialize(replacement.id());
+        recurring.materialize(replacement.id());
+        assertThat(count(target)).isEqualTo(7);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT rider_capacity FROM delivery_capacity_windows"
+                                        + " WHERE zone_id=? ORDER BY service_date",
+                                Integer.class,
+                                target))
+                .containsExactly(2, 1, 1, 1, 1, 2, 2);
+        assertThat(
+                        jdbc.queryForList(
+                                """
+SELECT w.id FROM delivery_capacity_windows w JOIN delivery_rider_availability a ON a.window_id=w.id
+WHERE w.zone_id=? AND a.rider_id=? AND a.available ORDER BY w.service_date
+""",
+                                Long.class,
+                                target,
+                                freed))
+                .containsExactly(windows.get(0), windows.get(5), windows.get(6));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT reserved_count FROM delivery_capacity_windows WHERE id=?",
+                                Integer.class,
+                                windows.get(0)))
+                .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+SELECT available FROM delivery_rider_availability WHERE rider_id=? AND window_id=?
+""",
+                                Boolean.class,
+                                freed,
+                                windows.get(1)))
+                .isFalse();
     }
 
     private int count(long zone) {

@@ -109,13 +109,22 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
         setError("");
         setNotice("");
         try {
-            await removeDeliveryZone(branchId, authorization, zone.id);
-            setZones(current => current.filter(item => item.id !== zone.id));
+            const removed = await removeDeliveryZone(branchId, authorization, zone.id);
+            if (removed) {
+                setZones(current => current.filter(item => item.id !== zone.id));
+            } else {
+                const latest = await listDeliveryZones(branchId, authorization);
+                setZones(latest);
+                if (latest.some(item => item.id === zone.id)) {
+                    throw new Error("Could not remove this zone. Review the current delivery settings and try again.");
+                }
+            }
             setFormOpen(false);
             setZoneId(undefined);
             setMapZone(undefined);
             setScheduleZone(undefined);
-            setNotice("Delivery zone removed. Order history is preserved.");
+            setNotice(removed ? "Delivery zone removed. Order history is preserved."
+                : "This zone was already removed. Delivery zones refreshed.");
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : "Could not remove this delivery zone.");
         } finally {setBusy(false);}

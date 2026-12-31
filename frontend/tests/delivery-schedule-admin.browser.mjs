@@ -21,6 +21,8 @@ try {
     let saves = 0;
     let removeCalls = 0;
     let removeConflict = true;
+    let remoteRemoval = false;
+    let refreshedZoneReads = 0;
     let createCalls = 0;
     let editCalls = 0;
     let manualSaved = null;
@@ -54,15 +56,20 @@ try {
                 if (createCalls === 1) return route.fulfill({headers,status:409,json:{message:"A live zone already exists."}});
                 return json({id:13,branchId:1,...request.postDataJSON()});
             }
+            if (remoteRemoval) {
+                refreshedZoneReads++;
+                return json(zones.filter(zone => zone.id !== 12));
+            }
             return json(zones);
         }
         if (path === branch + "/delivery-zones/13" && request.method() === "PUT") {
             editCalls++;
             return json({id:13,branchId:1,...request.postDataJSON()});
         }
-        if (path === branch + "/delivery-zones/12" && request.method() === "DELETE") {
+        if ((path === branch + "/delivery-zones/12" || path === branch + "/delivery-zones/13") && request.method() === "DELETE") {
             removeCalls++;
             if (removeConflict) return route.fulfill({headers, status:409, json:{message:"Zone has reservations."}});
+            if (remoteRemoval) return route.fulfill({headers,status:404,json:{message:"Zone not found."}});
             return route.fulfill({headers,status:204});
         }
         if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
@@ -180,6 +187,12 @@ try {
     await page.getByText("Zone saved. Review coverage", {exact:false}).waitFor();
     assert.equal(createCalls,2);
     assert.equal(editCalls,1);
+    remoteRemoval=true;
+    await page.getByRole("button",{name:"Remove delivery zone Market Road"}).click();
+    await page.getByText("This zone was already removed. Delivery zones refreshed.").waitFor();
+    assert.equal(refreshedZoneReads,1);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Market Road"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
     console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();

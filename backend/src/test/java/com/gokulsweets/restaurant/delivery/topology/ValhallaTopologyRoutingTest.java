@@ -185,7 +185,18 @@ class ValhallaTopologyRoutingTest {
             var outage = routing.deliveryRoute(START, doorstep);
             assertThat(outage.ride()).isEmpty();
             assertThat(outage.unreachable()).isFalse();
+            // A motorcycle failure is ambiguous: either the branch or destination may
+            // be uncorrelatable. Only a verified road route can establish a pin failure.
             roadStatus.set(400);
+            assertThat(routing.deliveryRoute(START, doorstep).ride()).isEmpty();
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isFalse();
+            pedestrianError.set("No path could be found for input");
+            assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isFalse();
+            roadStatus.set(200);
+            pedestrianStatus.set(400);
+            var unverifiedOrigin = new TopologyRouting.Point(26, 83.99);
+            assertThat(routing.deliveryRoute(unverifiedOrigin, doorstep).ride()).isEmpty();
+            assertThat(routing.deliveryRoute(unverifiedOrigin, doorstep).unreachable()).isFalse();
             assertThat(routing.deliveryRoute(START, doorstep).unreachable()).isTrue();
         } finally {
             server.stop(0);

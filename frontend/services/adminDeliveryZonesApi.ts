@@ -48,9 +48,13 @@ export async function listEligibleDeliveryProducts(branchId: number, auth: strin
 
 export async function removeDeliveryZone(branchId: number, auth: string, zoneId: number) {
     const response = await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/${zoneId}`, auth, {method: "DELETE"});
+    // A stale zone may have been archived by another administrator. The caller
+    // confirms this against the current list rather than treating every 404 as success.
+    if (response.status === 404) return false;
     if (response.status === 409) {
         const details = await response.json().catch(() => null);
         throw new Error(typeof details?.message === "string" ? details.message : "This zone is in use. Choose another operating zone or complete its reservations first.");
     }
     await checked(response);
+    return true;
 }
