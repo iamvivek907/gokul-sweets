@@ -173,47 +173,76 @@ RETURNING id
      */
     @Transactional
     public void archive(long branchId, long zoneId) {
-        if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
-        var zones = jdbc.queryForList(
-                "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND archived_at IS NULL"
-                        + " FOR NO KEY UPDATE",
-                Long.class, branchId, zoneId);
-        if (zones.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
-        // The topology schema is optional; the baseline delivery feature must work without it.
-        if (Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND EXISTS"
-                        + " (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()"
-                        + " AND table_name='branch_zone_policy' AND column_name='operating_zone_id')",
-                Boolean.class))
-                && Boolean.TRUE.equals(jdbc.queryForObject(
-                        "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE branch_id=? AND operating_zone_id=?)",
-                        Boolean.class, branchId, zoneId)))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Select another operating zone in Checkout settings before removing this zone.");
-        // Lock future/current windows before testing reservations. Hold creation locks the same row.
-        jdbc.queryForList(
-                "SELECT id FROM delivery_capacity_windows WHERE zone_id=?"
-                        + " AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')"
-                        + " ORDER BY id FOR UPDATE", Long.class, zoneId);
-        if (Boolean.TRUE.equals(jdbc.queryForObject(
-                """
+        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long)");
+        try {
+            if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            var zones =
+                    jdbc.queryForList(
+                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND archived_at IS NULL"
+                                    + " FOR NO KEY UPDATE",
+                            Long.class,
+                            branchId,
+                            zoneId);
+            if (zones.isEmpty())
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
+            // The topology schema is optional; baseline delivery must work without it.
+            if (Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND EXISTS"
+                                            + " (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()"
+                                            + " AND table_name='branch_zone_policy' AND column_name='operating_zone_id')",
+                                    Boolean.class))
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE branch_id=? AND operating_zone_id=?)",
+                                    Boolean.class,
+                                    branchId,
+                                    zoneId)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Select another operating zone in Checkout settings before removing this zone.");
+            // Lock future/current windows before testing reservations. Hold creation locks the same row.
+            jdbc.queryForList(
+                    """
+SELECT id FROM delivery_capacity_windows WHERE zone_id=?
+ AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
+ ORDER BY id FOR UPDATE
+""",
+                    Long.class,
+                    zoneId);
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
 SELECT EXISTS(SELECT 1 FROM delivery_capacity_windows w WHERE w.zone_id=?
- AND w.service_date + w.ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
- AND (w.reserved_count>0 OR EXISTS(SELECT 1 FROM delivery_pilot_assignments a
- WHERE a.window_id=w.id AND a.state IN ('ASSIGNED','DISPATCHED'))))
-""", Boolean.class, zoneId)))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "This zone has upcoming reservations or active deliveries. Remove it after they finish.");
-        jdbc.update("UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
-        jdbc.update("""
+ AND ((w.service_date + w.ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') AND w.reserved_count>0)
+ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments a
+     WHERE a.window_id=w.id AND a.state IN ('ASSIGNED','DISPATCHED'))
+ OR EXISTS(SELECT 1 FROM orders o WHERE o.delivery_window_id=w.id
+     AND o.order_status IN ('PENDING_PAYMENT','CONFIRMED','PREPARING','READY_FOR_DELIVERY','OUT_FOR_DELIVERY'))))
+""",
+                            Boolean.class,
+                            zoneId)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone has upcoming reservations or active deliveries. Remove it after they finish.");
+            jdbc.update("UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
+            jdbc.update(
+                    """
 UPDATE delivery_capacity_windows SET paused=true WHERE zone_id=?
  AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
-""", zoneId);
-        jdbc.update("""
+""",
+                    zoneId);
+            jdbc.update(
+                    """
 UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_paused=true,
  updated_at=CURRENT_TIMESTAMP WHERE branch_id=? AND id=?
-""", branchId, zoneId);
+""",
+                    branchId,
+                    zoneId);
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long)");
+        }
     }
 
     /**

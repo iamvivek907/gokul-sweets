@@ -212,9 +212,11 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
-    /** Measures walkable access; permits a short, conservative doorstep estimate only when
-     * Valhalla explicitly reports missing mapped edges, not when a route is disconnected or
-     * the provider is unavailable. The original customer pin is never replaced. */
+    /**
+     * Measures walkable access; permits a short, conservative doorstep estimate only when Valhalla
+     * explicitly reports missing mapped edges, not when a route is disconnected or the provider is
+     * unavailable. The original customer pin is never replaced.
+     */
     private Optional<Ride> pedestrianRide(Point from, Point to, long deadline) {
         long started =
                 MethodTiming.start(
@@ -269,17 +271,29 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         }
     }
 
+    /** Estimates a short unmapped connection with conservative walking and handoff time. */
     static Optional<Ride> unmappedDoorstep(Point from, Point to) {
-        double gap = distance(from, to);
-        if (!Double.isFinite(gap) || gap > UNMAPPED_DOORSTEP_METRES) return Optional.empty();
-        // Budget twice the direct distance at a slow walking pace, plus a handoff buffer.
-        return Optional.of(new Ride(Math.ceil(gap * 4 + 60), gap * 2));
+        long started =
+                MethodTiming.start(ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
+        try {
+            double gap = distance(from, to);
+            if (!Double.isFinite(gap) || gap > UNMAPPED_DOORSTEP_METRES) return Optional.empty();
+            // Budget twice the direct distance at a slow walking pace, plus a handoff buffer.
+            return Optional.of(new Ride(Math.ceil(gap * 4 + 60), gap * 2));
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "unmappedDoorstep(Point,Point)");
+        }
     }
 
     /** Classify only the provider's missing-edge error, never unrelated 400/5xx responses. */
     static boolean missingEdges(int status, JsonNode body) {
-        return status == 400
-                && "No suitable edges near location".equals(body.path("error").asText());
+        long started = MethodTiming.start(ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
+        try {
+            return status == 400
+                    && "No suitable edges near location".equals(body.path("error").asText());
+        } finally {
+            MethodTiming.finish(started, ValhallaTopologyRouting.class, "missingEdges(int,JsonNode)");
+        }
     }
 
     /**
@@ -349,24 +363,30 @@ public class ValhallaTopologyRouting implements TopologyRouting {
 
     /** Shares a bounded routing deadline with subsequent pedestrian access checks. */
     private Optional<JsonNode> request(String path, Map<String, Object> payload, Duration timeout) {
-        return requestResult(path, payload, timeout).data();
-    }
-
-    private record RoutingResponse(Optional<JsonNode> data, boolean missingEdges) {
-        static RoutingResponse unavailable() {
-            return new RoutingResponse(Optional.empty(), false);
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "request(String,Map<String,Object>,Duration)");
+        try {
+            return requestResult(path, payload, timeout).data();
+        } finally {
+            MethodTiming.finish(
+                    started, ValhallaTopologyRouting.class, "request(String,Map<String,Object>,Duration)");
         }
     }
 
+    /** Parsed provider response or a classified missing-edge result. */
+    private record RoutingResponse(Optional<JsonNode> data, boolean missingEdges) {}
+
+    /** Sends a bounded provider request and distinguishes missing mapped edges from failure. */
     private RoutingResponse requestResult(
             String path, Map<String, Object> payload, Duration timeout) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "request(String,Map<String,Object>,Duration)");
+                        "requestResult(String,Map<String,Object>,Duration)");
         try {
             try {
-                if (settings.routingUrl().isBlank()) return RoutingResponse.unavailable();
+                if (settings.routingUrl().isBlank()) return new RoutingResponse(Optional.empty(), false);
                 var uri = URI.create(settings.routingUrl().replaceAll("/+$", "") + path);
                 var message =
                         HttpRequest.newBuilder(uri)
@@ -378,25 +398,25 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                 .build();
                 var response = http.send(message, HttpResponse.BodyHandlers.ofByteArray());
                 if (response.body().length > 2_000_000)
-                    return RoutingResponse.unavailable();
+                    return new RoutingResponse(Optional.empty(), false);
                 if (response.statusCode() != 200) {
                     if (response.statusCode() == 400
                             && missingEdges(400, mapper.readTree(response.body())))
                         return new RoutingResponse(Optional.empty(), true);
-                    return RoutingResponse.unavailable();
+                    return new RoutingResponse(Optional.empty(), false);
                 }
                 return new RoutingResponse(Optional.of(mapper.readTree(response.body())), false);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return RoutingResponse.unavailable();
+                return new RoutingResponse(Optional.empty(), false);
             } catch (Exception unavailable) {
-                return RoutingResponse.unavailable();
+                return new RoutingResponse(Optional.empty(), false);
             }
         } finally {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "request(String,Map<String,Object>,Duration)");
+                    "requestResult(String,Map<String,Object>,Duration)");
         }
     }
 }

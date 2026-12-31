@@ -83,10 +83,15 @@ public class DeliveryZoneController {
     @DeleteMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
     public ResponseEntity<Void> archive(@PathVariable long branchId, @PathVariable long zoneId) {
-        authorization.requireBranchAccess(branchId);
-        if (!service.enabled()) return ResponseEntity.notFound().build();
-        service.archive(branchId, zoneId);
-        return ResponseEntity.noContent().build();
+        long started = MethodTiming.start(DeliveryZoneController.class, "archive(long,long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            if (!service.enabled()) return ResponseEntity.notFound().build();
+            service.archive(branchId, zoneId);
+            return ResponseEntity.noContent().build();
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneController.class, "archive(long,long)");
+        }
     }
 
     /** Lists only the product names and IDs that can be selected for this branch's zones. */
