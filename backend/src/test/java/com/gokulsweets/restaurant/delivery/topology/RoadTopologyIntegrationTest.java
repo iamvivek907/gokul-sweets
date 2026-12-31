@@ -18,12 +18,15 @@ import com.gokulsweets.restaurant.staff.StaffUser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,7 +60,117 @@ class RoadTopologyIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ZoneGenerationService generation;
     @Autowired RoadTopologySettings settings;
+    @Autowired ZoneLookupService liveLookup;
     @Autowired DeliveryEconomicsService liveEconomics;
+
+    private void rollout(long branch, boolean pilot, int mins, String actor) {
+        var status = generation.status(branch);
+        generation.rollout(
+                branch,
+                pilot,
+                mins,
+                actor,
+                ((Number) status.get("pricing_revision")).longValue(),
+                (UUID) status.get("published_id"),
+                null);
+    }
+
+    @Test
+    void disconnectedCoreIsNotAcceptedAsVerifiedCoverage() {
+        long branch = branch("Incorrect routing origin", 26, 84);
+        var job = claim(branch);
+        assertThatThrownBy(() -> generation.finish(job, contours(27, 85), List.of()))
+                .hasMessageContaining("core does not cover the branch origin");
+        assertThat(generation.status(branch).get("published_id")).isNull();
+    }
+
+    @Test
+    void generatorAcceptsBranchEntranceNearCoreWithoutArtificiallyEnlargingCoverage() {
+        long branch = branch("Branch entrance", 26, 84);
+        var job = claim(branch);
+        generation.finish(
+                job,
+                Map.of(
+                        1, square(26, 84.0505, 0.05),
+                        2, square(26, 84, 0.075),
+                        3, square(26, 84, 0.10)),
+                List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        assertThat(draft).isNotNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT ST_Covers(geom,ST_SetSRID(ST_MakePoint(84,26),4326))"
+                                        + " FROM branch_zones WHERE version_id=? AND tier=1",
+                                Boolean.class,
+                                draft))
+                .isFalse();
+    }
+
+    @Test
+    void liveStrictTierCannotSaveAnIncompatibleFeeAndStaleRolloutCannotOverwrite() {
+        long branch = branch("Strict pricing guard", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long revision = pricingRevision(branch);
+        assertThatThrownBy(
+                        () ->
+                                generation.tier(
+                                        branch,
+                                        1,
+                                        new ZoneGenerationService.Tier(
+                                                true,
+                                                new BigDecimal("40.01"),
+                                                BigDecimal.ZERO,
+                                                currentTierBaseline(branch, 1)),
+                                        "owner",
+                                        true))
+                .hasMessageContaining("strict pricing limits");
+        assertThat(currentTierBaseline(branch, 1).fee()).isEqualByComparingTo(BigDecimal.ZERO);
+        rollout(branch, false, 30, "owner");
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        branch, true, 20, "owner", revision, version, null))
+                .hasMessageContaining("Checkout settings changed");
+        assertThat(generation.status(branch)).containsEntry("mode", "SHADOW");
+    }
+
+    @Test
+    void reviewedRoadCoverageCanUseAnExistingOperatingZoneWithoutAnotherPolygon() {
+        long branch = branch("Road operating zone", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long zone =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active)
+VALUES (?,'test','274406','09:00','21:00',true) RETURNING id
+""",
+                        Long.class,
+                        branch);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, zone);
+        var lookup = liveLookup;
+        assertThat(lookup.operatingZone(branch)).isEqualTo(zone);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.coversPublished(branch, 27, 85)).isFalse();
+        rollout(branch, false, 30, "owner");
+        assertThat(lookup.operatingZone(branch)).isNull();
+        assertThat(generation.status(branch).get("operating_zone_id")).isEqualTo(zone);
+        rollout(branch, true, 30, "owner");
+        assertThat(lookup.operatingZone(branch)).isEqualTo(zone);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, 0L);
+        assertThat(lookup.operatingZone(branch)).isNull();
+        long otherBranch = branch("Other operating zone", 27, 85);
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        otherBranch,
+                                        false,
+                                        30,
+                                        "owner",
+                                        pricingRevision(otherBranch),
+                                        null,
+                                        zone))
+                .hasMessageContaining("Choose an active operating zone for this branch");
+    }
 
     private ZoneGenerationService.TierBaseline tierBaseline(
             long branch, boolean enabled, BigDecimal fee, BigDecimal minimum, String mode) {
@@ -366,7 +479,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .containsExactly(1, 3);
 
         generation.publish(branch, new ZoneGenerationService.Publication(approved, false), "test");
-        generation.rollout(branch, true, 30, "test");
+        rollout(branch, true, 30, "test");
         assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates())
                 .extracting(ZoneLookupService.Offer::tier)
                 .containsExactly(1);
@@ -409,7 +522,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .containsEntry("coverage_status", "EXPIRED");
         assertThat(lookup(450).check(26., 84., null, branch, List.of()).candidates()).isEmpty();
 
-        generation.rollout(branch, false, 30, "test");
+        rollout(branch, false, 30, "test");
         assertThat(generation.status(branch))
                 .containsEntry("mode", "SHADOW")
                 .containsEntry("coverage_status", "REVIEW_ONLY");
@@ -419,7 +532,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     void shadowCanProbeAConfiguredRouterBeforeItIsApprovedForCheckout() {
         long branch = branch("Shadow", 26, 84);
         publish(branch, 26, 84);
-        generation.rollout(branch, false, 30, "test");
+        rollout(branch, false, 30, "test");
         var unverified = spy(settings);
         doReturn(false).when(unverified).verified();
         var routing = mock(TopologyRouting.class);
@@ -677,7 +790,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                 .isInstanceOfSatisfying(
                         ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
-        generation.rollout(branch, true, 30, "owner");
+        rollout(branch, true, 30, "owner");
         assertThatThrownBy(
                         () ->
                                 controller.tier(
@@ -691,7 +804,7 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
                         ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
         assertThat(currentTierBaseline(branch, 1).enabled()).isTrue();
-        generation.rollout(branch, false, 30, "owner");
+        rollout(branch, false, 30, "owner");
         role.setName("MANAGER");
         assertThatThrownBy(
                         () ->
@@ -863,7 +976,7 @@ ON CONFLICT(branch_id,tier) DO UPDATE SET enabled=true,fee=50,min_order=0
         controller.pricing(branch, pricing);
         assertThat(controller.status(branch)).containsEntry("pricing_ready", true);
         flags.setDeliveryEconomics(false);
-        generation.rollout(branch, false, 30, "owner");
+        rollout(branch, false, 30, "owner");
         flags.setDeliveryAddressBoundaries(false);
         jdbc.update("UPDATE delivery_zone_boundaries SET reviewed=false WHERE zone_id=?", zone);
         assertThat(controller.status(branch))
@@ -990,6 +1103,239 @@ SELECT count(*) FROM branch_zones WHERE version_id=? AND source='FALLBACK_BUFFER
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).hasSize(1);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
         assertThat(lookup(300).check(26.0, 84.0, null, branch, List.of()).candidates()).isEmpty();
+    }
+
+    @Test
+    void nearExteriorResidentialPinRequiresRouteAndRevalidatesWithoutExpandingPolygon() {
+        long branch = branch("Residential edge", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        var lookup = lookup(1200);
+        var accepted = lookup.check(26., 84.1005, null, branch, List.of());
+        assertThat(accepted.status()).isEqualTo("COVERED");
+        var offer = accepted.candidates().getFirst();
+        assertThat(offer.tier()).isEqualTo(3);
+        assertThat(lookup.coversPublished(branch, 26, 84.1005)).isTrue();
+        assertThat(lookup.revalidate(offer, 26, 84.1005, List.of())).isEqualTo(offer);
+        assertThat(lookup.check(26., 84.103, null, branch, List.of()).status())
+                .isEqualTo("OUTSIDE_DELIVERY_ZONE");
+        assertThat(lookup(1801).check(26., 84.1005, null, branch, List.of()).status())
+                .isEqualTo("TRANSIT_LIMIT");
+        assertThat(lookup(null).check(26., 84.1005, null, branch, List.of()).status())
+                .isEqualTo("ROUTING_UNAVAILABLE");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT ST_Covers(geom,ST_SetSRID(ST_MakePoint(84.1005,26),4326))"
+                                        + " FROM branch_zones WHERE version_id=? AND tier=3",
+                                Boolean.class,
+                                version))
+                .isFalse();
+        generation.tier(
+                branch,
+                3,
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.ZERO, BigDecimal.ZERO, currentTierBaseline(branch, 3)),
+                "test",
+                true);
+        assertThat(lookup.check(26., 84.1005, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup.revalidate(offer, 26, 84.1005, List.of())).isNull();
+        assertThat(lookup.coversPublished(branch, 26, 84.1005)).isFalse();
+    }
+
+    @Test
+    void exactCorePinCanUseNextApprovedTierButCannotSkipDisabledTier() {
+        long branch = branch("Access adjusted tier", 26, 84);
+        publish(branch, 26, 84);
+        generation.tier(
+                branch,
+                2,
+                new ZoneGenerationService.Tier(
+                        true, BigDecimal.TEN, BigDecimal.ZERO, currentTierBaseline(branch, 2)),
+                "test",
+                true);
+        var lookup = lookup(620);
+        var offer = lookup.check(26., 84.0498, null, branch, List.of()).candidates().getFirst();
+        assertThat(offer.tier()).isEqualTo(2);
+        assertThat(offer.fee()).isEqualByComparingTo(BigDecimal.TEN);
+        assertThat(lookup.revalidate(offer, 26, 84.0498, List.of())).isEqualTo(offer);
+        generation.tier(
+                branch,
+                2,
+                new ZoneGenerationService.Tier(
+                        false, BigDecimal.TEN, BigDecimal.ZERO, currentTierBaseline(branch, 2)),
+                "test",
+                true);
+        assertThat(lookup.check(26., 84.0498, null, branch, List.of()).candidates()).isEmpty();
+        assertThat(lookup.revalidate(offer, 26, 84.0498, List.of())).isNull();
+    }
+
+    @Test
+    void changingHoursAndReopeningDoesNotRequireAnotherCoverageApproval() {
+        long branch = branch("Stable approved coverage", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        var lookup = lookup(300);
+        jdbc.update(
+                "UPDATE branches SET opening_time='10:00',closing_time='20:00',operational=false"
+                        + " WHERE id=?",
+                branch);
+        generation.observe();
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", version)
+                .containsEntry("coverage_status", "BRANCH_CLOSED");
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).isEmpty();
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        generation.observe();
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", version)
+                .containsEntry("coverage_status", "ACTIVE");
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
+    }
+
+    @Test
+    void upgradePreservesReviewedCoverageAndRejectsMovedOrigin() throws IOException {
+        long branch = branch("Existing reviewed coverage", 26, 84);
+        UUID published = publish(branch, 26, 84);
+        long moved = branch("Existing moved coverage", 27, 85);
+        UUID movedVersion = publish(moved, 27, 85);
+        // Seed exact pre-V6 revisions, including branch hours and operation state.
+        for (long id : List.of(branch, moved)) {
+            String previousRevision =
+                    jdbc.queryForObject(
+                            """
+SELECT concat_ws('|',b.latitude,b.longitude,b.active,b.operational,
+                 coalesce(b.opening_time::text,'-'),coalesce(b.closing_time::text,'-'),?::text)
+FROM branches b WHERE b.id=?
+""",
+                            String.class,
+                            settings.revision(),
+                            id);
+            jdbc.update(
+                    "UPDATE branch_zone_versions SET input_revision=? WHERE branch_id=?",
+                    previousRevision,
+                    id);
+            jdbc.update(
+                    "UPDATE branch_zone_jobs SET input_revision=? WHERE branch_id=?",
+                    previousRevision,
+                    id);
+        }
+        jdbc.update(
+                "UPDATE branch_zones SET source='MANUAL_OVERRIDE' WHERE version_id=? AND tier=1",
+                published);
+        jdbc.update(
+                """
+INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,1,true,12.50,0)
+ON CONFLICT (branch_id,tier) DO UPDATE SET fee=excluded.fee
+""",
+                branch);
+        jdbc.update(
+                """
+UPDATE branch_zone_jobs SET state='RUNNING',claim=?,lease_until=now()+interval '4 minutes'
+WHERE branch_id=?
+""",
+                UUID.randomUUID(),
+                branch);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        jdbc.update("UPDATE branches SET latitude=28 WHERE id=?", moved);
+        jdbc.execute(
+                new ClassPathResource("db/topology/V6__separate_geographic_coverage_revision.sql")
+                        .getContentAsString(StandardCharsets.UTF_8));
+        assertThat(generation.status(branch))
+                .containsEntry("published_id", published)
+                .containsEntry("state", "QUEUED");
+        assertThat(
+                        jdbc.queryForMap(
+                                "SELECT claim,lease_until FROM branch_zone_jobs WHERE branch_id=?",
+                                branch))
+                .containsEntry("claim", null)
+                .containsEntry("lease_until", null);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT source FROM branch_zones WHERE version_id=? AND tier=1",
+                                String.class,
+                                published))
+                .isEqualTo("MANUAL_OVERRIDE");
+        assertThat(currentTierBaseline(branch, 1).fee())
+                .isEqualByComparingTo(new BigDecimal("12.50"));
+        jdbc.update("UPDATE branches SET operational=true WHERE id=?", branch);
+        assertThat(generation.status(branch)).containsEntry("coverage_status", "ACTIVE");
+        assertThat(lookup(300).check(26., 84., null, branch, List.of()).candidates()).hasSize(1);
+        assertThat(generation.status(moved))
+                .containsEntry("published_id", movedVersion)
+                .containsEntry("coverage_status", "UNVERIFIED");
+        assertThat(lookup(300).check(27., 85., null, moved, List.of()).candidates()).isEmpty();
+    }
+
+    @Test
+    void closedBranchRetainsGeographicContextButMovedBranchDoesNot() {
+        long branch = branch("Closed branch", 26, 84);
+        publish(branch, 26, 84);
+        var lookup = lookup(300);
+        jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isTrue();
+        assertThat(lookup.check(26., 84., null, branch, List.of()).candidates()).isEmpty();
+        jdbc.update("UPDATE branches SET latitude=27 WHERE id=?", branch);
+        assertThat(lookup.coversPublished(branch, 26, 84)).isFalse();
+    }
+
+    @Test
+    void switchbackCanRetainAnInactiveOperatingZone() {
+        long branch = branch("Inactive operating zone", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        long zone =
+                jdbc.queryForObject(
+                        """
+INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active)
+VALUES (?,'test','274406','09:00','21:00',true) RETURNING id
+""",
+                        Long.class,
+                        branch);
+        generation.rollout(branch, true, 30, "owner", pricingRevision(branch), version, zone);
+        jdbc.update("UPDATE delivery_zones SET active=false WHERE id=?", zone);
+        generation.rollout(branch, false, 30, "owner", pricingRevision(branch), version, zone);
+        assertThat(generation.status(branch))
+                .containsEntry("mode", "SHADOW")
+                .containsEntry("operating_zone_id", zone);
+        assertThatThrownBy(
+                        () ->
+                                generation.rollout(
+                                        branch,
+                                        true,
+                                        30,
+                                        "owner",
+                                        pricingRevision(branch),
+                                        version,
+                                        zone))
+                .hasMessageContaining("Choose an active operating zone");
+    }
+
+    @Test
+    void exteriorFallbackDoesNotFillAnUnreachableHole() {
+        long branch = branch("Contour hole", 26, 84);
+        var job = claim(branch);
+        String outerWithHole =
+                """
+{"type":"Polygon","coordinates":[[[83.9,25.9],[84.1,25.9],[84.1,26.1],[83.9,26.1],[83.9,25.9]],
+[[84.09,26.001],[84.091,26.001],[84.091,26.002],[84.09,26.002],[84.09,26.001]]]}
+""";
+        generation.finish(
+                job,
+                Map.of(1, square(26, 84, 0.05), 2, square(26, 84, 0.075), 3, outerWithHole),
+                List.of());
+        UUID draft = (UUID) generation.status(branch).get("draft_id");
+        generation.publish(branch, new ZoneGenerationService.Publication(draft, false), "test");
+        rollout(branch, true, 30, "test");
+        assertThat(lookup(1200).check(26.0015, 84.0905, null, branch, List.of()).candidates())
+                .isEmpty();
+    }
+
+    @Test
+    void nearExteriorFallbackNeverOverridesManualBoundaries() {
+        long branch = branch("Manual boundary", 26, 84);
+        UUID version = publish(branch, 26, 84);
+        UUID manual = generation.override(branch, 1, square(26, 84, 0.025), version, "test");
+        generation.publish(branch, new ZoneGenerationService.Publication(manual, false), "test");
+        assertThat(lookup(1200).check(26., 84.1005, null, branch, List.of()).candidates())
+                .isEmpty();
     }
 
     @Test
@@ -1122,7 +1468,7 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
         generation.finish(job, contours(latitude, longitude), pairs);
         UUID draft = (UUID) generation.status(branch).get("draft_id");
         generation.publish(branch, new ZoneGenerationService.Publication(draft, false), "test");
-        generation.rollout(branch, true, 30, "test");
+        rollout(branch, true, 30, "test");
         return draft;
     }
 
@@ -1130,7 +1476,7 @@ VALUES (?,'DAILY_PRODUCTION','PIECE',?,now(),now())
         return Boolean.TRUE.equals(
                 jdbc.queryForObject(
                         """
-SELECT EXISTS (SELECT 1 FROM branch_pairs WHERE branch_a=? AND branch_b=? AND paired)
+SELECT EXISTS (SELECT 1 FROM branch_pairs p JOIN branches a ON a.id=p.branch_a JOIN branches b ON b.id=p.branch_b WHERE branch_a=? AND branch_b=? AND paired AND a.active AND a.operational AND b.active AND b.operational)
 """,
                         Boolean.class,
                         Math.min(a, b),

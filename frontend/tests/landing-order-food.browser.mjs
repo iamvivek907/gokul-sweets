@@ -77,7 +77,8 @@ try {
    deliveryMode="map";
    await page.reload();
    await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
-   assert.equal(await home.getByRole('link',{name:/Where should we deliver/}).getAttribute('href'),'/delivery/check?location=1&from=home');
+   assert.equal(await home.getByRole('link',{name:/Where should we deliver/}).count(),0,'pickup must not prompt for delivery address');
+   assert.equal(await home.getByRole('link',{name:'Delivery',exact:true}).getAttribute('href'),'/delivery/check?location=1&from=home');
    assert.equal(await home.getByRole('link',{name:'Explore delivery by area'}).count(),0);
    deliveryMode="area";
    await page.reload();

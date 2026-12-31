@@ -36,3 +36,5 @@
 .future-storefront .order-reward-summary button{flex:none;min-height:44px;padding:0 8px;background:transparent;color:#22513a;border:0;font-weight:650}
 .future-storefront .order-reward-summary button:disabled{opacity:.5}
 .future-storefront .order-reward-details{padding-bottom:16px}
+
+.future-storefront .order-reward-summary .reward-sign-in{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 8px;color:#22513a;font-weight:650;text-decoration:underline}

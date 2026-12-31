@@ -12,6 +12,8 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +28,28 @@ public class ZoneLookupService {
     private final JdbcTemplate jdbc;
     private final RoadTopologySettings settings;
     private final TopologyRouting routing;
+
+    private static final String EDGE_CANDIDATES =
+            """
+edge_candidates AS (
+ SELECT DISTINCT ON (z.version_id) z.id AS zone_id
+ FROM branch_zones z JOIN branch_zone_jobs j ON j.published_id=z.version_id
+ CROSS JOIN point
+ WHERE z.source='AUTO_ISOCHRONE'
+ AND ST_DWithin(z.geom::geography,point.g::geography,%d)
+ AND NOT EXISTS (SELECT 1 FROM branch_zones special
+     WHERE special.version_id=z.version_id AND special.source<>'AUTO_ISOCHRONE')
+ -- Never bridge an interior hole, disabled tier or operator-drawn boundary.
+ AND NOT EXISTS (
+     SELECT 1 FROM branch_zones occupied
+     CROSS JOIN LATERAL ST_Dump(occupied.geom) AS part
+     WHERE occupied.version_id=z.version_id
+     AND ST_Covers(ST_MakePolygon(ST_ExteriorRing(part.geom)),point.g)
+ )
+ ORDER BY z.version_id,ST_Distance(z.geom::geography,point.g::geography),z.tier
+)
+"""
+                    .formatted(ValhallaTopologyRouting.MAX_ACCESS_METRES);
 
     /** An advisory match. Pricing and capacity are checked again by checkout. */
     public record Offer(
@@ -131,6 +155,56 @@ public class ZoneLookupService {
         }
     }
 
+    /** Optional operating policy explicitly linked to published road geography. */
+    public Long operatingZone(long branch) {
+        long started = MethodTiming.start(ZoneLookupService.class, "operatingZone(long)");
+        try {
+            if (!settings.ready()) return null;
+            return jdbc
+                    .query(
+                            "SELECT operating_zone_id FROM branch_zone_policy WHERE branch_id=?"
+                                    + " AND mode='PILOT' AND operating_zone_id IS NOT NULL",
+                            (rs, row) -> rs.getObject(1, Long.class),
+                            branch)
+                    .stream()
+                    .findFirst()
+                    .orElse(null);
+        } finally {
+            MethodTiming.finish(started, ZoneLookupService.class, "operatingZone(long)");
+        }
+    }
+
+    /** Geographic context only, including temporarily closed branches; never a route promise. */
+    public boolean coversPublished(long branch, double lat, double lng) {
+        long started =
+                MethodTiming.start(ZoneLookupService.class, "coversPublished(long,double,double)");
+        try {
+            return settings.verified()
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    """
+WITH point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g), %s
+SELECT EXISTS (
+ SELECT 1 FROM branch_zone_jobs j JOIN branch_zone_versions v ON v.id=j.published_id
+ JOIN branches b ON b.id=j.branch_id JOIN branch_zones z ON z.version_id=v.id
+ LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
+ WHERE b.id=? AND b.active AND v.expires_at>now() AND v.profile=?
+ AND ST_Equals(v.origin,ST_SetSRID(ST_MakePoint(b.longitude,b.latitude),4326))
+ AND z.source<>'FALLBACK_BUFFER' AND coalesce(t.enabled,true)
+ AND (ST_Covers(z.geom,(SELECT g FROM point)) OR z.id IN (SELECT zone_id FROM edge_candidates)))
+"""
+                                            .formatted(EDGE_CANDIDATES),
+                                    Boolean.class,
+                                    lng,
+                                    lat,
+                                    branch,
+                                    settings.revision()));
+        } finally {
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "coversPublished(long,double,double)");
+        }
+    }
+
     /** Checks a chosen branch or returns bounded network candidates without reserving capacity. */
     public Result check(Double lat, Double lng, Integer hint, Long branch, List<Long> products) {
         long started =
@@ -213,25 +287,29 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 var point = new TopologyRouting.Point(lat, lng);
                 var routes =
-                        candidates.stream()
-                                .map(
-                                        candidate ->
-                                                CompletableFuture.supplyAsync(
-                                                        () ->
-                                                                routing.route(
-                                                                        candidate.origin(), point),
-                                                        executor))
-                                .toList();
-                for (int i = 0; i < candidates.size(); i++) {
-                    Candidate candidate = candidates.get(i);
+                        new HashMap<
+                                Long,
+                                CompletableFuture<java.util.Optional<TopologyRouting.Ride>>>();
+                var offered = new HashSet<Long>();
+                for (var candidate : candidates) {
+                    routes.computeIfAbsent(
+                            candidate.id(),
+                            ignored ->
+                                    CompletableFuture.supplyAsync(
+                                            () -> routing.route(candidate.origin(), point),
+                                            executor));
+                }
+                for (var candidate : candidates) {
+                    if (offered.contains(candidate.id())) continue;
                     int max = rideLimit(candidate, hint, products);
-                    var ride = routes.get(i).join();
+                    var ride = routes.get(candidate.id()).join();
                     if (ride.isEmpty()) {
                         missing = true;
                         continue;
                     }
                     long seconds = (long) Math.ceil(ride.get().seconds());
-                    if (seconds <= max * 60L)
+                    if (seconds <= max * 60L) {
+                        offered.add(candidate.id());
                         allowed.add(
                                 new Offer(
                                         candidate.id(),
@@ -246,6 +324,7 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                         candidate.shared(),
                                         candidate.preparation(),
                                         candidate.publishedTierPricing()));
+                    }
                 }
             }
             allowed.sort(
@@ -279,7 +358,15 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             if (!settings.verified()) return null;
             var matches = candidates(lat, lng, road.branchId(), false);
             if (matches.isEmpty()) return null;
-            var candidate = matches.getFirst();
+            var candidate =
+                    matches.stream()
+                            .filter(
+                                    match ->
+                                            road.travelSeconds()
+                                                    <= rideLimit(match, null, products) * 60L)
+                            .findFirst()
+                            .orElse(null);
+            if (candidate == null) return null;
             int max = rideLimit(candidate, null, products);
             if (!candidate.version().equals(road.version())
                     || candidate.tier() != road.tier()
@@ -371,27 +458,45 @@ WITH point AS (SELECT ST_SetSRID(ST_MakePoint(?,?),4326) AS g),
 covering AS (
  SELECT DISTINCT zone_id FROM branch_zone_partitions p CROSS JOIN point
  CROSS JOIN LATERAL unnest(p.zone_ids) AS ids(zone_id) WHERE ST_Covers(p.geom,point.g)
-)
+), %s, eligible_ids AS (SELECT zone_id FROM covering UNION SELECT zone_id FROM edge_candidates)
 , live_tiers AS (
 SELECT DISTINCT ON (b.id) b.id AS branch_id,b.name,v.id AS version,z.tier,coalesce(t.fee,0) AS fee,
+ EXISTS(SELECT 1 FROM covering WHERE zone_id=z.id) AS exact_pin,
  coalesce(t.min_order,0) AS minimum,coalesce(p.max_ride_mins,30) AS max_ride_mins,v.origin,coalesce(p.preparation_mins,15) AS preparation_mins, coalesce(p.pricing_mode='PUBLISHED_TIER',false) AND p.mode='PILOT' AS fixed_pricing
-FROM covering c JOIN branch_zones z ON z.id=c.zone_id
+FROM eligible_ids c JOIN branch_zones z ON z.id=c.zone_id
 JOIN branch_zone_versions v ON z.version_id=v.id
 JOIN branch_zone_jobs j ON j.published_id=v.id
 JOIN branches b ON b.id=j.branch_id
 LEFT JOIN branch_zone_policy p ON p.branch_id=b.id
 LEFT JOIN branch_zone_tiers t ON t.branch_id=b.id AND t.tier=z.tier
 WHERE coalesce(p.mode,'SHADOW')=? AND b.active AND b.operational AND v.expires_at>now() AND v.input_revision=(%s)
-AND COALESCE(t.enabled,true)
+AND z.source<>'FALLBACK_BUFFER' AND COALESCE(t.enabled,true)
 AND NOT EXISTS (SELECT 1 FROM delivery_checkout_pauses d WHERE d.branch_id=b.id AND d.paused)
 AND NOT EXISTS (SELECT 1 FROM branch_order_acceptance_settings a WHERE a.branch_id=b.id AND a.paused_at IS NOT NULL)
 ORDER BY b.id,z.tier
 ), network AS (SELECT *, count(*) OVER () > 1 AS shared FROM live_tiers)
-SELECT branch_id,name,version,tier,fee,minimum,max_ride_mins,ST_Y(origin),ST_X(origin),preparation_mins,shared,fixed_pricing
-FROM network CROSS JOIN point WHERE (?::bigint IS NULL OR branch_id=?)
-ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
+, selected AS (
+ SELECT network.* FROM network CROSS JOIN point WHERE (?::bigint IS NULL OR branch_id=?)
+ ORDER BY origin::geography <-> point.g::geography,branch_id LIMIT 8
+)
+SELECT s.branch_id,s.name,s.version,eligible.tier,eligible.fee,eligible.minimum,s.max_ride_mins,
+ ST_Y(s.origin),ST_X(s.origin),s.preparation_mins,s.shared,s.fixed_pricing
+FROM selected s CROSS JOIN LATERAL (
+ SELECT s.tier,s.fee,s.minimum
+ UNION ALL
+ SELECT higher.tier,coalesce(t.fee,0),coalesce(t.min_order,0)
+ FROM branch_zones higher LEFT JOIN branch_zone_tiers t ON t.branch_id=s.branch_id AND t.tier=higher.tier
+ WHERE higher.version_id=s.version AND higher.tier>s.tier AND s.exact_pin
+ AND ST_DWithin(higher.geom::geography,(SELECT g FROM point)::geography,%d)
+ AND NOT EXISTS (SELECT 1 FROM branch_zones special WHERE special.version_id=s.version AND special.source<>'AUTO_ISOCHRONE')
+ AND NOT EXISTS (SELECT 1 FROM branch_zone_tiers disabled WHERE disabled.branch_id=s.branch_id
+     AND disabled.tier BETWEEN s.tier AND higher.tier AND NOT disabled.enabled)
+) eligible ORDER BY s.branch_id,eligible.tier
 """
-                            .formatted(ZoneGenerationService.BRANCH_INPUT),
+                            .formatted(
+                                    EDGE_CANDIDATES,
+                                    ZoneGenerationService.BRANCH_INPUT,
+                                    ValhallaTopologyRouting.MAX_ACCESS_METRES),
                     (rs, n) ->
                             new Candidate(
                                     rs.getLong(1),

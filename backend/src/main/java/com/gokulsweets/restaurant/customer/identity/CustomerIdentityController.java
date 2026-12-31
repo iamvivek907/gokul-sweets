@@ -221,13 +221,7 @@ public class CustomerIdentityController {
             // Pseudonymous checkout namespace: stable for this verified subject, no phone or token.
             identity.put(
                     "checkoutScope",
-                    java.util.HexFormat.of()
-                            .formatHex(
-                                    VerifiedCustomerSessionStore.digest(
-                                            "checkout:"
-                                                    + environment.name()
-                                                    + ":"
-                                                    + subject.get())));
+                    CustomerAccountHub.checkoutScope(environment.name(), subject.get()));
             identity.put("phone", profile.phone());
             if (profile.name() != null) identity.put("name", profile.name());
             if (features.isCustomerAccountHub()

@@ -47,13 +47,15 @@ async function loadWidget(): Promise<Msg91Window> {
     return widgetLoad;
 }
 
-export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange}: {
+export default function CustomerIdentityPanel({mode = "profile", compactVerified = false, onSessionChange, onVerified, onGuestCheckoutChange,sessionRevision=0,verificationRef,onVerificationBusyChange, authoritativeSession}: {
     compactVerified?: boolean;
     verificationRef?: Ref<PhoneVerificationAction>;
     onVerificationBusyChange?: (busy: boolean) => void;
     sessionRevision?: number;
     mode?: "profile" | "checkout" | "occasion" | "mobileCheckout";
     onSessionChange?: (session: CustomerSession) => void;
+    /** Checkout owns session reads; this panel only fetches configuration and handles explicit actions. */
+    authoritativeSession?: CustomerSession | null;
     /** Optional explicit verification handoff; the caller must publish identity invalidation. */
     onVerified?: (session: CustomerSession) => void;
     onGuestCheckoutChange?: (allowed: boolean) => void;
@@ -63,7 +65,9 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
     const branchHelp=branch?.phone?<a className="verification-branch-help" href={`tel:${branch.phone.replace(/[^+\d]/g,"")}`}><T text="Call branch"/> · {branch.name}</a>:null;
     const [availability, setAvailability] = useState<"loading" | "ready" | "disabled" | "error">(
         "loading");
-    const [session, setSession] = useState<CustomerSession>({authenticated: false});
+    const [localSession, setSession] = useState<CustomerSession>({authenticated: false});
+    const controlled = authoritativeSession !== undefined;
+    const session = controlled ? authoritativeSession ?? {authenticated: false} : localSession;
     const [guestAllowed, setGuestAllowed] = useState(true);
     const [revision, setRevision] = useState(0);
     const [logoutOpen, setLogoutOpen] = useState(false);
@@ -81,27 +85,33 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
 
     useEffect(() => {
         alive.current = true;
+        const controller = new AbortController();
+        const current = () => !controller.signal.aborted && alive.current;
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
         void (async () => {
             try {
                 const [configuration, identity] = await Promise.allSettled([
-                    apiClient<{enabled: boolean; guestCheckoutEnabled?: boolean}>("/api/storefront/customer-identity", {signal: AbortSignal.timeout(5000)}),
-                    apiClient<CustomerSession>("/api/customer/identity/me", {credentials: "include", signal: AbortSignal.timeout(5000)})
+                    apiClient<{enabled: boolean; guestCheckoutEnabled?: boolean}>("/api/storefront/customer-identity", {signal}),
+                    controlled ? Promise.resolve(null) : apiClient<CustomerSession>("/api/customer/identity/me", {credentials: "include", signal})
                 ]);
                 if (configuration.status === "rejected") throw configuration.reason;
                 const config = configuration.value;
-                if (!alive.current) return;
+                if (!current()) return;
                 setGuestAllowed(config.guestCheckoutEnabled !== false);
                 onGuestCheckoutChange?.(config.guestCheckoutEnabled !== false);
-                if (!config.enabled) {setAvailability("disabled"); onSessionChange?.({authenticated: false}); return;}
+                if (!config.enabled) {setAvailability("disabled"); if (!controlled) onSessionChange?.({authenticated: false}); return;}
                 if (identity.status === "rejected") throw identity.reason;
-                const session = identity.value;
-                if (alive.current) {setSession(session); setNameDraft(session.name ?? ""); onSessionChange?.(session); setAvailability("ready");}
+                const result = identity.value;
+                if (current()) {
+                    if (!controlled && result) {setSession(result); setNameDraft(result.name ?? ""); onSessionChange?.(result);}
+                    setAvailability("ready");
+                }
             } catch {
-                if (alive.current) {setAvailability("error"); setGuestAllowed(false); onGuestCheckoutChange?.(false); onSessionChange?.({authenticated: false});}
+                if (current()) {setAvailability("error"); setGuestAllowed(false); onGuestCheckoutChange?.(false); setSession({authenticated: false}); if (!controlled) onSessionChange?.({authenticated: false});}
             }
         })();
-        return () => {alive.current = false;};
-    }, [onSessionChange, onGuestCheckoutChange, revision,sessionRevision]);
+        return () => {controller.abort(); alive.current = false;};
+    }, [onSessionChange, onGuestCheckoutChange, revision,sessionRevision, controlled]);
 
     useEffect(() => {
         if (mode !== "checkout" || availability !== "ready" || session.authenticated || promptDismissed) return;
@@ -124,7 +134,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
     useEffect(() => {onVerificationBusyChange?.(busy);}, [busy,onVerificationBusyChange]);
 
     if (availability === "loading" && mode === "mobileCheckout") return <section className="mobile-checkout-section mobile-phone-entry" aria-label={translate("Phone verification")} aria-busy="true"><h2><T text="Phone verification"/></h2><p role="status"><T text="Checking phone verification…"/></p><span className="mobile-phone-action-placeholder" aria-hidden="true"/></section>;
-    if (availability === "loading") return <BrandLoading compact label="Checking phone verification…" />;
+    if (availability === "loading" || (controlled && authoritativeSession === null)) return <BrandLoading compact label="Checking phone verification…" />;
     if (availability !== "ready" || !session.authenticated && (!widgetId || !widgetToken)) return mode === "checkout" && guestAllowed ? null : <section
         className={mode === "mobileCheckout" ? "mobile-checkout-section mobile-phone-entry" : "mt-6 rounded-3xl border border-[#e8d7c9] bg-white p-5 shadow-sm sm:p-6"}
         aria-label={translate("Phone verification")}>
@@ -276,7 +286,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
 
     if (mode === "mobileCheckout") return <section className="mobile-checkout-section mobile-phone-entry" data-verified={session.authenticated} aria-label={translate("Phone verification")}>
         <h2><T text={session.authenticated ? "Phone verified" : "Verify your phone"} /></h2>
-        <p>{session.authenticated ? session.phone : translate("Verify your phone to place orders and see your pickup code.")}</p>
+        <p>{session.authenticated ? session.phone : translate("Verify your phone to place orders and receive order updates.")}</p>
         {!session.authenticated && <p role="status"><T text={busy ? "Verifying your phone…" : "Use the button below to verify your phone and continue."}/></p>}
         {error && <p role="alert">{translate(error)}{branchHelp}</p>}
     </section>;
@@ -310,7 +320,7 @@ export default function CustomerIdentityPanel({mode = "profile", compactVerified
         <h2 className="mt-2 text-xl font-semibold text-[#241715]"><T text={session.authenticated ? "Account details" : "Verify your phone"}/></h2>
         <p className="mt-2 text-sm leading-6 text-[#756763]">
             {session.authenticated ? "Update the name shown on your account or manage your sign-in."
-                : guestAllowed ? translate("Optional verification helps secure your account. You can still place a pickup order as a guest.") : translate("Verify your phone to place orders and see your pickup code.")}
+                : guestAllowed ? translate("Optional verification helps secure your account. You can still place a pickup order as a guest.") : translate("Verify your phone to place orders and receive order updates.")}
         </p>
         {session.authenticated && session.phone && <p className="mt-2 text-sm font-semibold text-[#241715]"> <T text="Verified phone:"/> <span className="select-text">{session.phone}</span>
         </p>}

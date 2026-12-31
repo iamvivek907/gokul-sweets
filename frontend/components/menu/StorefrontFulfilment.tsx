@@ -50,9 +50,7 @@ export default function StorefrontFulfilment({home = false}: {home?: boolean}) {
                 </div>}
         </> : <>
             {branch && !home && <p><T text="Collect from"/> · {branch.name}</p>}
-            {home && <Link href={locationHref} className="storefront-fulfilment-address">
-                <CustomerIcon kind="pin"/><span><strong><T text="Where should we deliver?"/></strong><small><T text="Use a saved address or choose on the map"/></small></span><span aria-hidden="true">›</span>
-            </Link>}
+
         </>}
     </section>;
 }

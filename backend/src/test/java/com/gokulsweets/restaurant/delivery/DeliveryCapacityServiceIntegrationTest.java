@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -162,6 +164,7 @@ class DeliveryCapacityServiceIntegrationTest {
         var roadLookup = mock(ZoneLookupService.class);
         ReflectionTestUtils.setField(duringService, "topology", roadLookup);
         when(roadLookup.pilot(branch)).thenReturn(true);
+        when(roadLookup.operatingZone(branch)).thenReturn(null);
         jdbc.update("UPDATE branches SET operational=false WHERE id=?", branch);
         assertThat(duringService.locationAvailability(location))
                 .isEqualTo(
@@ -173,7 +176,7 @@ class DeliveryCapacityServiceIntegrationTest {
                 .isEqualTo(
                         new DeliveryCapacityService.LocationAvailability(
                                 true, false, false, "PAUSED"));
-        verifyNoInteractions(roadLookup);
+        verify(roadLookup, never()).check(26.85, 80.94, null, branch, List.of());
         jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
         when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
                 .thenReturn(new ZoneLookupService.Result("UNVERIFIED_COVERAGE", List.of(), null));
@@ -244,6 +247,34 @@ class DeliveryCapacityServiceIntegrationTest {
                 .thenReturn(fixedRoad);
         assertThat(duringService.locationAvailability(location).reason())
                 .isNotEqualTo("PRICING_UNAVAILABLE");
+        var wrongPostal =
+                new DeliveryCapacityService.LocationRequest(branch, "226002", 26.85, 80.94);
+        assertThat(duringService.locationAvailability(wrongPostal).covered()).isTrue();
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(false);
+        assertThat(duringService.locationAvailability(wrongPostal).reason())
+                .isEqualTo("ZONE_SETUP_REQUIRED");
+        when(roadLookup.operatingZone(branch)).thenReturn(zone.id());
+        assertThat(duringService.locationAvailability(wrongPostal).availableNow()).isTrue();
+        var linkedCart =
+                new DeliveryCapacityService.QuoteRequest(
+                        branch, "Hazratganj", "226002", TODAY, items, 26.85, 80.94);
+        when(roadLookup.check(
+                        26.85,
+                        80.94,
+                        null,
+                        branch,
+                        items.stream().map(CreateOrderItemRequest::productId).distinct().toList()))
+                .thenReturn(new ZoneLookupService.Result("AVAILABLE", List.of(fixedRoad), null));
+        assertThat(duringService.quote(linkedCart).provisionalWindows()).isNotEmpty();
+        jdbc.update("UPDATE delivery_zones SET rider_paused=true WHERE id=?", zone.id());
+        when(roadLookup.coversPublished(branch, 26.85, 80.94)).thenReturn(true);
+        assertThat(duringService.locationAvailability(wrongPostal).reason()).isEqualTo("PAUSED");
+        jdbc.update("UPDATE delivery_zones SET rider_paused=false WHERE id=?", zone.id());
+        when(roadLookup.check(26.85, 80.94, null, branch, List.of()))
+                .thenReturn(new ZoneLookupService.Result("OUTSIDE_DELIVERY_ZONE", List.of(), null));
+        assertThat(duringService.locationAvailability(wrongPostal).covered()).isFalse();
+        when(roadLookup.operatingZone(branch)).thenReturn(null);
+        when(boundaries.containsReviewed(zone.id(), 26.85, 80.94)).thenReturn(true);
         flags.setDeliveryEconomics(false);
         ReflectionTestUtils.setField(duringService, "topology", null);
         // A scheduled request can be checked before today's delivery hours open.
@@ -392,11 +423,11 @@ class DeliveryCapacityServiceIntegrationTest {
         var nearby =
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "Nearby hamlet", "226001", TODAY, items, 26.85, 80.94);
-        var wrongPostal =
+        var wrongPinnedPostal =
                 new DeliveryCapacityService.QuoteRequest(
                         branch, "Nearby hamlet", "226002", TODAY, items, 26.85, 80.94);
         assertThat(service.quote(nearby).provisionalWindows()).hasSize(1);
-        assertThat(service.quote(wrongPostal).provisionalWindows()).isEmpty();
+        assertThat(service.quote(wrongPinnedPostal).provisionalWindows()).isEmpty();
         var road =
                 new ZoneLookupService.Offer(
                         branch,

@@ -166,13 +166,18 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     }, [boundary, features, map, onMovePoint, points, previous, readOnly]);
 
     return <div className="my-3 space-y-2">
-        <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
-            aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
+        <div className="relative">
+            <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
+                aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
+            {!boundary && !readOnly && imageryReady && !unavailable && points.length === 0 &&
+                <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#8b1238] bg-white/70 shadow-md ring-2 ring-white"/>}
+        </div>
+        {!boundary && !readOnly && imageryReady && !unavailable && <p className="text-sm text-[#43434a]">Tap your doorstep on the map, or move the map to position the centre marker.</p>}
         {!readOnly && !unavailable && !imageryReady && <p role="status">Loading street map…</p>}
         {!readOnly && !unavailable && imageryReady && !canPick && <p>Zoom in to select a street or building.</p>}
         {unavailable && <><p role="status">Map imagery is unavailable. Try again or use your location when available.</p>
             <button type="button" className="min-h-11 rounded-lg border bg-white px-4 font-semibold" onClick={() => {if (map) retryTiles.current?.(); else {setUnavailable(false);setInitializationAttempt(value=>value+1);}}}>Retry map</button></>}
-        {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 rounded-lg border bg-white px-4 font-semibold"
+        {!readOnly && <button type="button" disabled={!canPick || unavailable} className="min-h-11 w-full rounded-lg border border-[#8b1238] bg-white px-4 font-semibold text-[#8b1238] disabled:border-stone-400 disabled:text-stone-600"
             onClick={() => {
                 if (!pickReady.current) return;
                 const point = map?.map.wrapLatLng(map.map.getCenter());

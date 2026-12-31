@@ -80,11 +80,19 @@ FROM generate_series(1,3) AS slot(tier)
 LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
 """,
                             branch));
-            String costStatus = economics.configurationStatus();
+            var surcharge = DeliveryEconomicsService.branchSurcharge(jdbc, branch);
+            String costStatus = economics.configurationStatus(surcharge);
             boolean pilot = "PILOT".equals(value.get("mode"));
             boolean fixed = "PUBLISHED_TIER".equals(value.get("pricing_mode")) && pilot;
             boolean boundaryRequired = pilot || flags.isDeliveryAddressBoundaries();
             value.put("boundary_required", boundaryRequired);
+            value.put(
+                    "operating_zones",
+                    jdbc.queryForList(
+                            "SELECT id, locality_key, postal_code FROM delivery_zones"
+                                    + " WHERE branch_id=? AND active ORDER BY locality_key,id",
+                            branch));
+            Long operatingZone = pilot ? (Long) value.get("operating_zone_id") : null;
             value.put("cost_status", costStatus);
             value.put("cost_snapshot_status", economics.costSnapshotStatus());
             boolean pricingReady =
@@ -106,7 +114,8 @@ ORDER BY z.tier
                                 .filter(
                                         t ->
                                                 !economics.strictTierFeeCompatible(
-                                                        (java.math.BigDecimal) t.get("fee")))
+                                                        (java.math.BigDecimal) t.get("fee"),
+                                                        surcharge))
                                 .map(t -> ((Number) t.get("tier")).intValue())
                                 .toList();
                 if (pilot && !fixed)
@@ -117,7 +126,8 @@ ORDER BY z.tier
             value.put(
                     "strict_restore_ready",
                     "READY".equals(costStatus)
-                            && economics.strictTierFeeCompatible(java.math.BigDecimal.ZERO)
+                            && economics.strictTierFeeCompatible(
+                                    java.math.BigDecimal.ZERO, surcharge)
                             && incompatibleTiers.isEmpty());
             value.put("pricing_ready", pricingReady);
             value.put(
@@ -137,8 +147,9 @@ WITH branch_state AS (
     JOIN branch_products bp ON bp.branch_id=b.id AND bp.product_id=zp.product_id AND bp.available
     JOIN products p ON p.id=zp.product_id AND p.active JOIN categories c ON c.id=p.category_id AND c.active
     WHERE zp.zone_id=z.id) AS has_products,
- EXISTS (SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=z.id AND d.reviewed) AS reviewed
+ (z.id=coalesce(?::bigint,-1) OR EXISTS (SELECT 1 FROM delivery_zone_boundaries d WHERE d.zone_id=z.id AND d.reviewed)) AS reviewed
  FROM delivery_zones z JOIN branch_state b ON b.id=z.branch_id WHERE z.active
+ AND (?::bigint IS NULL OR z.id=?)
 ), configured AS (
  SELECT * FROM active_zones WHERE accepting AND NOT rider_paused AND has_products
 ), eligible AS (
@@ -162,6 +173,9 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
       WHERE a.window_id=w.id AND a.available)>w.reserved_count)) AS capacity_today
 """,
                             branch,
+                            operatingZone,
+                            operatingZone,
+                            operatingZone,
                             boundaryRequired,
                             flags.isDeliveryDispatchPilot(),
                             branch));
@@ -249,7 +263,13 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
         try {
             staff.requireBranchAccess(branch);
             generation.rollout(
-                    branch, input.pilot(), input.rideMins(), staff.getCurrentStaff().getUsername());
+                    branch,
+                    input.pilot(),
+                    input.rideMins(),
+                    staff.getCurrentStaff().getUsername(),
+                    input.expectedRevision(),
+                    input.expectedPublished(),
+                    input.operatingZoneId());
             return generation.status(branch);
         } finally {
             MethodTiming.finish(started, RoadTopologyController.class, "rollout(long,Rollout)");
@@ -257,7 +277,12 @@ SELECT EXISTS (SELECT 1 FROM eligible) AS eligible_zone_ready,
     }
 
     /** Chooses a branch rollout mode and maximum transit time in minutes. */
-    public record Rollout(boolean pilot, int rideMins) {}
+    public record Rollout(
+            boolean pilot,
+            int rideMins,
+            Long expectedRevision,
+            java.util.UUID expectedPublished,
+            Long operatingZoneId) {}
 
     /** Pricing mode changes require explicit owner approval of the current tier prices. */
     @PutMapping(ADMIN + "/pricing")

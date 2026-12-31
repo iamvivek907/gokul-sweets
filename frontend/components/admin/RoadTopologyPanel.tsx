@@ -10,7 +10,7 @@ import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/serv
 type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
 const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
-const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins]);
+const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins, status.pricing_revision, status.operating_zone_id]);
 const coverageLabels = {
     REVIEW_ONLY: "Road-based checkout in review mode",
     BRANCH_CLOSED: "Branch closed or inactive",
@@ -23,6 +23,7 @@ const coverageLabels = {
 type Status = {
     state?: string; draft_id?: string; published_id?: string; previous_id?: string;
     mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
+    operating_zone_id?: number | null; operating_zones?: {id: number; locality_key: string; postal_code: string}[];
     coverage_status?: keyof typeof coverageLabels; published_expires_at_ms?: number;
     routing_configured?: boolean; routing_verified?: boolean; draft_has_verified_geometry?: boolean;
     pricing_mode?: "STRICT_COST" | "PUBLISHED_TIER"; pricing_ready?: boolean; pricing_revision?: number; strict_restore_ready?: boolean; cost_snapshot_status?: string; cost_status?: string; incompatible_pricing_tiers?: number[];
@@ -91,7 +92,8 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key, draft]) => {
                     if (draft.submittedRevision === undefined || draft.submittedRevision > revision) return true;
                     if (key === "rollout") return current.mode !== draft.values.mode
-                        || current.max_ride_mins !== Number(draft.values.rideMins);
+                        || current.max_ride_mins !== Number(draft.values.rideMins)
+                        || (current.operating_zone_id ?? 0) !== Number(draft.values.operatingZone);
                     const tier = current.tiers.find(item => String(item.tier) === key);
                     return !tier || String(tier.enabled) !== draft.values.enabled
                         || tier.fee !== Number(draft.values.fee) || tier.minimum !== Number(draft.values.minimum);
@@ -267,12 +269,16 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         ["Active delivery zone",status.active_zone_ready,"Enable a delivery zone"],
         ["Zone delivery enabled",status.zone_unpaused_ready,"All active zones paused"],
         ["Eligible products",status.products_ready,"No eligible products available"],
-        ...(status.boundary_required === false ? [] : [["Reviewed address boundary",status.boundary_ready,status.active_zone_ready === false ? "No active zone" : "Review a zone boundary"] as [string, boolean | undefined, string]]),
+        ...(status.boundary_required === false ? [] : [["Delivery geography",status.boundary_ready,status.active_zone_ready === false ? "No active zone" : "Link published coverage or review a zone boundary"] as [string, boolean | undefined, string]]),
         ["Operating hours right now",status.within_hours,status.active_zone_ready === false ? "No active zone hours" : "Outside configured hours"],
         ["Eligible delivery zone & products",status.eligible_zone_ready,"No zone meets all requirements"],
         ["Upcoming capacity today",status.capacity_today,"No bookable windows"],
         ["Delivery pricing",status.pricing_ready,incompatiblePricingText ? "Tier fees exceed cap" : "Action required"],
     ];
+    const currentRolloutBaseline = rolloutBaseline(status);
+    const rolloutValues = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins), operatingZone: String(status.operating_zone_id ?? 0)};
+    const rolloutConflict = !!drafts.rollout && drafts.rollout.baseline !== currentRolloutBaseline;
+    const rolloutDisabled = busy || drawing || loadedRevision !== revision || !!loadError;
     return <section className="space-y-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" aria-label="Automated coverage">
         <header>
             <h2 className="text-2xl font-bold text-stone-900">Road-aware coverage</h2>
@@ -313,6 +319,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     <dt>{label}</dt><dd className={`rounded-md px-2 py-1 font-semibold ${fresh && value===true ? "bg-emerald-50 text-emerald-950" : "bg-amber-50 text-amber-950"}`}>
                         {!fresh || value===undefined ? "Not confirmed" : value ? "Ready" : problem}</dd>
                 </div>)}</dl>
+                {fresh && status.published_id && status.boundary_required && status.boundary_ready === false && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Road coverage is published. Link an active operating zone below to use the verified road area for delivery without drawing a second boundary.</p>}
                 {fresh && incompatiblePricingText && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{incompatiblePricingText}</p>}
                 <div className="flex flex-wrap gap-2">
                     <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Zones, products &amp; schedules</a>
@@ -439,25 +446,35 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 </form>;
             })}
         </div>}
-        {status.published_id && (() => {
-            const baseline = rolloutBaseline(status);
-            const values = drafts.rollout?.values ?? {mode: status.mode, rideMins: String(status.max_ride_mins)};
-            const conflict = !!drafts.rollout && drafts.rollout.baseline !== baseline;
-            const disabled = busy || drawing || loadedRevision !== revision || !!loadError;
-            return <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
-                onSubmit={event => {event.preventDefault(); if (disabled || conflict) return;
+        {status.published_id && <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
+                onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
-                        pilot: values.mode === "PILOT", rideMins: Number(values.rideMins),
+                        pilot: rolloutValues.mode === "PILOT", rideMins: Number(rolloutValues.rideMins),
+                        expectedRevision: status.pricing_revision, expectedPublished: status.published_id,
+                        operatingZoneId: Number(rolloutValues.operatingZone),
                     }, "rollout");}}>
-                <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={disabled} value={values.mode} onChange={e => editDraft("rollout", baseline, {...values, mode: e.target.value})}>
+                <label className="text-sm">Checkout mode<select name="mode" className={`block ${control}`} disabled={rolloutDisabled} value={rolloutValues.mode} onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, mode: e.target.value})}>
                     <option value="SHADOW">Review only</option><option value="PILOT">Live branch pilot</option></select></label>
                 <label className="text-sm">Maximum ride (minutes)<input name="rideMins" className={`block w-24 ${control}`}
-                    type="number" min="1" max="30" disabled={disabled} value={values.rideMins} onChange={e => editDraft("rollout", baseline, {...values, rideMins: e.target.value})} required /></label>
-                {conflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
-                {drafts.rollout && <button type="button" className={control} disabled={disabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
-                <button className={control} disabled={disabled || conflict}>Save checkout mode</button>
-            </form>;
-        })()}
+                    type="number" min="1" max="30" disabled={rolloutDisabled} value={rolloutValues.rideMins} onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, rideMins: e.target.value})} required /></label>
+                <div className="w-full min-w-0 space-y-2">
+                    <label className="block text-sm font-semibold">Delivery geography and operating zone
+                        <select name="operatingZone" className={`mt-1 block w-full max-w-full ${control}`}
+                            value={rolloutValues.operatingZone} disabled={rolloutDisabled}
+                            onChange={e => editDraft("rollout", currentRolloutBaseline, {...rolloutValues, operatingZone: e.target.value})}>
+                            <option value="0">Keep separately reviewed boundaries</option>
+                            {status.operating_zone_id && !status.operating_zones?.some(zone => zone.id === status.operating_zone_id) &&
+                                <option value={status.operating_zone_id}>Previously linked zone (inactive)</option>}
+                            {status.operating_zones?.map(zone => <option key={zone.id} value={zone.id}>Use published coverage · {zone.locality_key} · {zone.postal_code}</option>)}
+                        </select>
+                    </label>
+                    <p className="text-sm text-stone-700">The selected zone supplies products, hours and rider schedules for the entire verified road area. No manual boundary is needed. This does not open delivery outside verified coverage.</p>
+                    {rolloutValues.operatingZone !== "0" && rolloutValues.mode === "SHADOW" && <p className="text-sm text-stone-700">The linked zone will apply when live checkout is enabled.</p>}
+                </div>
+                {rolloutConflict && <p role="alert" className="w-full text-sm text-rose-900">Checkout settings changed. Discard this draft and review the latest values.</p>}
+                {drafts.rollout && <button type="button" className={control} disabled={rolloutDisabled} onClick={() => discardDraft("rollout")}>Discard checkout changes</button>}
+                <button className={control} disabled={rolloutDisabled || rolloutConflict}>Save checkout mode</button>
+            </form>}
         {products.length > 0 && <details className="rounded-lg border p-3">
             <summary className="cursor-pointer font-semibold">Product travel limits</summary>
             <form className="mt-3 flex flex-wrap items-end gap-2" onChange={() => setProductDirty(true)} onSubmit={event => {

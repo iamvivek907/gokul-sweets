@@ -69,6 +69,7 @@ try {
     let onlyAlternateCovered = false;
     let scheduledOnlyBranch;
     let acceptedPriceRequests = 0;
+    let privateIdentityReads = 0;
     let rejectDeliveryPrice = false;
     let changedDeliveryPrice = false;
     let nextAsapWindow = false;
@@ -87,6 +88,7 @@ try {
     let newPinWrites = 0;
     let newAddressPosts = 0;
     let rejectNewPin = false;
+    let switchAccountOnSavedPin = false;
     let quotes = 0;
     let reservationCount = 0;
     let abandoned = 0;
@@ -115,6 +117,8 @@ try {
     }
     let heldIdentityResponses;
     let heldAddressResponses;
+    let failNextPrivateIdentity = false;
+    let failPrivateIdentity = false;
     function delayIdentityResponses(addressesOnly = false) {
         let finish;
         const gate = new Promise(resolve => {finish = resolve;});
@@ -153,24 +157,34 @@ try {
         else if (path === "/api/customer/identity/start") json = {};
         else if (path === "/api/customer/identity/exchange") { customerSignedIn=true; otpExchanges++; json={authenticated:true}; }
         else if (path === "/api/customer/identity/me") {
+            if (url.searchParams.get("includeAddresses") === "true") {
+                privateIdentityReads++;
+                if (failNextPrivateIdentity) {
+                    failNextPrivateIdentity = false;
+                    return route.fulfill({status: 503, headers, json: {message: "Temporary identity outage"}});
+                }
+                if (failPrivateIdentity) return route.abort("failed");
+            }
             await heldIdentityResponses;
             if (url.searchParams.get("includeAddresses") === "true") await heldAddressResponses;
             json = customerSignedIn
-                ? {authenticated: true, name: "Test Customer", phone: customerPhone} : {authenticated: false};
+                ? {authenticated: true, name: "Test Customer", phone: customerPhone, checkoutScope: "scope:" + customerPhone} : {authenticated: false};
             if (customerSignedIn && url.searchParams.get("includeAddresses") === "true")
                 json.addresses = customerPhone.endsWith("0001")
                     ? [{id: 11, label: "Other home", addressLine: "House 11 Main Road", locality: "Other locality", postalCode: "226001"}]
                     : [{id: 10, label: "Home", addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001", ...retainedPin},
                         ...(newSavedAddress ? [newSavedAddress] : [])];
         } else if (path === "/api/customer/identity/account/addresses" && request.method() === "POST") {
-            const input = request.postDataJSON();
+            const {expectedCheckoutScope, ...input} = request.postDataJSON();
+            assert.equal(expectedCheckoutScope, "scope:" + customerPhone);
             newAddressPosts++;
             await heldAddressSave;
             newSavedAddress = {id: 12, ...input};
             json = newSavedAddress;
         } else if (path.endsWith("/account/addresses/12/pin")) {
             assert.equal(request.method(), "PUT");
-            const {latitude, longitude, ...details} = request.postDataJSON();
+            const {latitude, longitude, expectedCheckoutScope, ...details} = request.postDataJSON();
+            assert.equal(expectedCheckoutScope, "scope:" + customerPhone);
             assert.deepEqual(details, {addressLine: newSavedAddress.addressLine, locality: newSavedAddress.locality, postalCode: newSavedAddress.postalCode});
             assert.deepEqual({latitude, longitude}, {latitude: 26.85, longitude: 80.94});
             if (rejectNewPin) return route.fulfill({status: 503, headers, json: {}});
@@ -180,8 +194,14 @@ try {
         } else if (path.endsWith("/account/addresses/10/pin")) {
             assert.equal(request.method(), "PUT");
             assert.deepEqual(request.postDataJSON(), {
-                latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001"
+                latitude: 26.85, longitude: 80.94, addressLine: "House 10 Main Road", locality: "Main Road", postalCode: "226001",
+                expectedCheckoutScope: "scope:" + customerPhone
             });
+            if (switchAccountOnSavedPin) {
+                switchAccountOnSavedPin = false;
+                customerPhone = "+919000000001";
+                return route.fulfill({status: 409, headers, json: {message: "Your account changed. Review your delivery address again."}});
+            }
             if (rejectSavedPin) {
                 rejectedPinWrites++;
                 return route.fulfill({status: 503, headers, json: {}});
@@ -383,6 +403,14 @@ try {
         }
         if (new URL(page.url()).searchParams.get("location") !== "1") await confirmCurrentPin();
     }
+    failPrivateIdentity = true;
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: "Retry account check"}).waitFor();
+    assert.equal(await page.getByLabel("Use a saved address").count(), 0);
+    assert.equal(newAddressPosts, 0);
+    failPrivateIdentity = false;
+    await page.getByRole("button", {name: "Retry account check"}).click();
+    await page.getByLabel("Use a saved address").waitFor();
     await page.goto(`${base}/delivery/check`);
     await page.getByLabel("Use a saved address").selectOption("10");
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
@@ -571,10 +599,22 @@ try {
             accountScope: "guest", cartFingerprint: "test-cart", draftDigest: "0".repeat(64)
         }]));
     });
+    failNextPrivateIdentity = true;
     const finishInitialIdentity = delayIdentityResponses();
+    const firstIdentityFailure = page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
+        && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 503);
     const finishInitialQuote = delayNextAreaQuote(false);
     await page.goto(`${base}/delivery/check?restore=1`);
+    await firstIdentityFailure;
     await recover.waitFor();
+    // Release the retry before interactive map steps: its production timeout must not
+    // depend on how long a loaded CI worker takes to fill and confirm the address.
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"
+            && new URL(r.url()).searchParams.get("includeAddresses") === "true" && r.status() === 200),
+        Promise.resolve().then(finishInitialIdentity)
+    ]);
+    await recover.waitFor({state: "hidden"});
     if (!await page.locator("#delivery-locality").isVisible()) {
         await page.getByRole("button", {name: "Enter address details"}).click();
     }
@@ -586,11 +626,6 @@ try {
         page.waitForRequest(r => new URL(r.url()).pathname === "/api/storefront/delivery/quote" && r.method() === "POST"),
         checkArea.click()
     ]);
-    await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === "/api/customer/identity/me"),
-        Promise.resolve().then(finishInitialIdentity)
-    ]);
-    await recover.waitFor({state: "hidden"});
     finishInitialQuote();
     await review.and(page.locator("button:enabled")).waitFor();
     await page.getByLabel("Full delivery address").fill("House 20 Main Road");
@@ -822,6 +857,22 @@ try {
     await locationSelected.waitFor();
     assert.equal(await page.getByLabel("Delivery location map").count(), 0);
     assert.equal(await page.getByLabel("Locality or neighbourhood").inputValue(), "Main Road");
+    // A server-detected account switch cannot be bypassed using the skip-save action.
+    retainedPin = {};
+    await page.goto(`${base}/delivery/check?location=1`);
+    await savedAddress.selectOption("10");
+    await page.evaluate(() => {window.__deliveryTestGps = true;});
+    await useMyLocation.click();
+    await page.getByRole("button", {name: "Confirm delivery location"}).click();
+    switchAccountOnSavedPin = true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await savedAddress.getByRole("option", {name: "Other home · Other locality", exact: true}).waitFor({state: "attached"});
+    assert.equal(await savedAddress.getByRole("option", {name: "Home · Main Road", exact: true}).count(), 0);
+    assert.equal(await page.getByRole("button", {name: "Continue without saving"}).count(), 0);
+    assert.match(page.url(), /delivery\/check/);
+    customerPhone = "+919876543210";
+    retainedPin = {latitude: 26.85, longitude: 80.94};
+
     // Confirm a saved pin before browsing and carry it to the cart without showing the map again.
     await page.goto(`${base}/delivery/check?location=1`);
     await savedAddress.selectOption("10");
@@ -1172,8 +1223,11 @@ try {
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isEnabled(),true);
     rejectDeliveryPrice = false;
     changedDeliveryPrice = true;
+    const beforeValidEstimate = quotes;
     await page.getByRole("button",{name:"Check delivery estimate"}).click();
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(quotes, beforeValidEstimate + 1, "account revalidation must not restart a successful public estimate");
     assert.equal(await page.getByRole("navigation",{name:"Primary navigation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Increase "+product.name}).isVisible(),true);
 
@@ -1182,8 +1236,10 @@ try {
     await page.getByRole("button",{name:"Edit",exact:true}).click();
     const contactName=page.getByLabel("Your name",{exact:true});
     const originalName=await contactName.inputValue();
-    await contactName.fill(originalName+" test");
-    await contactName.fill(originalName);
+    const editedRecipient = originalName + " recipient";
+    await contactName.fill(editedRecipient);
+    const beforeQuantityQuotes = quotes;
+    const beforeQuantityIdentityReads = privateIdentityReads;
     const completeQuantity=delayNextAreaQuote(false);
     const quantityRequest=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/storefront/delivery/quote"
         && r.method()==="POST" && r.postDataJSON().items[0].quantity===2);
@@ -1197,8 +1253,13 @@ try {
         && r.method()==="POST" && r.postDataJSON().quote.items[0].quantity===2);
     completeQuantity();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===2);
-    await updatedPrice;
+    assert.equal((await updatedPrice).postDataJSON().customerName, editedRecipient,
+        "same-account estimate refresh must retain the edited recipient in the price request");
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
+    await page.getByText(editedRecipient,{exact:true}).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(quotes, beforeQuantityQuotes + 2, "quantity preflight and one new estimate, without a quote loop");
+    assert.equal(privateIdentityReads, beforeQuantityIdentityReads + 1, "new estimate still checks the authoritative account once");
     await page.getByRole("button",{name:"Reduce "+product.name}).click();
     await page.waitForFunction(()=>JSON.parse(localStorage.getItem("gokul-cart")).items[0].quantity===1);
     await page.getByRole("button",{name:"Confirm address & pay"}).waitFor();
