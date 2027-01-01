@@ -14,7 +14,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -28,6 +30,72 @@ public class ZoneLookupService {
     private final JdbcTemplate jdbc;
     private final RoadTopologySettings settings;
     private final TopologyRouting routing;
+    // Advisory, instance-local diagnostics. No customer addresses or coordinates are retained.
+    private final Map<Long, RouteHealth> routeHealth = new LinkedHashMap<>(16, 0.75f, true);
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(ZoneLookupService.class);
+
+    /** Latest live route check for the published coverage revision. */
+    private record RouteHealth(UUID version, String status, long checkedAt, long lastWarningAt) {}
+
+    /**
+     * Records the latest branch result without allowing older concurrent checks to overwrite it.
+     */
+    synchronized void recordRouteHealth(
+            long branch, UUID version, long checkedAt, TopologyRouting.RouteAttempt attempt) {
+        long started =
+                MethodTiming.start(
+                        ZoneLookupService.class,
+                        "recordRouteHealth(long,UUID,long,TopologyRouting.RouteAttempt)");
+        try {
+            String status =
+                    attempt.merchantAccessFailed()
+                            ? "MERCHANT_ACCESS_FAILED"
+                            : attempt.ride().isPresent() || attempt.unreachable()
+                                    ? "BRANCH_ACCESS_OK"
+                                    : "ROUTING_UNAVAILABLE";
+            var previous = routeHealth.get(branch);
+            if (previous != null && previous.checkedAt() > checkedAt) return;
+            long lastWarning = previous == null ? 0 : previous.lastWarningAt();
+            if (!"BRANCH_ACCESS_OK".equals(status)
+                    && (previous == null
+                            || !status.equals(previous.status())
+                            || checkedAt - lastWarning >= 60_000)) {
+                LOG.warn("Delivery routing health branchId={} status={}", branch, status);
+                lastWarning = checkedAt;
+            }
+            routeHealth.put(branch, new RouteHealth(version, status, checkedAt, lastWarning));
+            while (routeHealth.size() > 256)
+                routeHealth.remove(routeHealth.keySet().iterator().next());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ZoneLookupService.class,
+                    "recordRouteHealth(long,UUID,long,TopologyRouting.RouteAttempt)");
+        }
+    }
+
+    /** Returns fresh branch-specific diagnostics only for the currently published geometry. */
+    public synchronized Map<String, Object> recentRouteHealth(
+            long branch, Object publishedVersion) {
+        long started =
+                MethodTiming.start(ZoneLookupService.class, "recentRouteHealth(long,Object)");
+        try {
+            var observation = routeHealth.get(branch);
+            if (observation == null
+                    || !String.valueOf(observation.version())
+                            .equals(String.valueOf(publishedVersion))
+                    || System.currentTimeMillis() - observation.checkedAt() > 900_000)
+                return Map.of("live_route_status", "NOT_CHECKED");
+            return Map.of(
+                    "live_route_status",
+                    observation.status(),
+                    "live_route_checked_at_ms",
+                    observation.checkedAt());
+        } finally {
+            MethodTiming.finish(started, ZoneLookupService.class, "recentRouteHealth(long,Object)");
+        }
+    }
 
     private static final String EDGE_CANDIDATES =
             """
@@ -295,7 +363,19 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                             candidate.id(),
                             ignored ->
                                     CompletableFuture.supplyAsync(
-                                            () -> routing.deliveryRoute(candidate.origin(), point),
+                                            () -> {
+                                                long checkedAt = System.currentTimeMillis();
+                                                var attempt =
+                                                        routing.deliveryRoute(
+                                                                candidate.origin(), point);
+                                                if (!shadow)
+                                                    recordRouteHealth(
+                                                            candidate.id(),
+                                                            candidate.version(),
+                                                            checkedAt,
+                                                            attempt);
+                                                return attempt;
+                                            },
                                             executor));
                 }
                 for (var candidate : candidates) {

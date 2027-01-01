@@ -12,7 +12,12 @@ public interface TopologyRouting {
     record Ride(double seconds, double metres) {}
 
     /** A verified ride, a known inaccessible pin, or an inconclusive provider response. */
-    record RouteAttempt(Optional<Ride> ride, boolean unreachable) {}
+    record RouteAttempt(Optional<Ride> ride, boolean unreachable, boolean merchantAccessFailed) {
+        /** Preserves the ordinary provider and customer-pin outcomes. */
+        public RouteAttempt(Optional<Ride> ride, boolean unreachable) {
+            this(ride, unreachable, false);
+        }
+    }
 
     /** Returns cumulative contours keyed by travel minutes. */
     Map<Integer, String> contours(Point origin);

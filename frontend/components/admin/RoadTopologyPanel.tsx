@@ -25,6 +25,7 @@ type Status = {
     mode: "SHADOW" | "PILOT"; max_ride_mins: number; tiers: Tier[];
     operating_zone_id?: number | null; operating_zones?: {id: number; locality_key: string; postal_code: string}[];
     coverage_status?: keyof typeof coverageLabels; published_expires_at_ms?: number;
+    live_route_status?: "NOT_CHECKED" | "BRANCH_ACCESS_OK" | "MERCHANT_ACCESS_FAILED" | "ROUTING_UNAVAILABLE"; live_route_checked_at_ms?: number;
     routing_configured?: boolean; routing_verified?: boolean; draft_has_verified_geometry?: boolean;
     pricing_mode?: "STRICT_COST" | "PUBLISHED_TIER"; pricing_ready?: boolean; pricing_revision?: number; strict_restore_ready?: boolean; cost_snapshot_status?: string; cost_status?: string; incompatible_pricing_tiers?: number[];
     checkout_enabled?: boolean; branch_accepting_orders?: boolean; active_zone_ready?: boolean; zone_unpaused_ready?: boolean; products_ready?: boolean; eligible_zone_ready?: boolean; boundary_required?: boolean; boundary_ready?: boolean; within_hours?: boolean; capacity_today?: boolean;
@@ -316,6 +317,12 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             </div>}
             <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-4 text-stone-900" aria-label="Delivery readiness">
                 <h3 className="font-bold">Delivery readiness</h3>
+                {fresh && status.mode === "PILOT" && status.published_id && <div role="status" className={`rounded-lg border p-3 text-sm ${status.live_route_status === "BRANCH_ACCESS_OK" ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
+                    <p className="font-semibold">{status.live_route_status === "MERCHANT_ACCESS_FAILED" ? "Shop entrance needs attention" : status.live_route_status === "ROUTING_UNAVAILABLE" ? "Latest route check could not be completed" : status.live_route_status === "BRANCH_ACCESS_OK" ? "Latest branch access check passed" : "No recent live route check"}</p>
+                    {status.live_route_status === "MERCHANT_ACCESS_FAILED" && <p>Confirm the actual rider entrance in <Link className="font-semibold underline" href="/admin/branches">Branches</Link>, then review the regenerated coverage.</p>}
+                    {status.live_route_status === "ROUTING_UNAVAILABLE" && <p>Retry the delivery location check. If this persists, check the routing service and branch entrance.</p>}
+                    {status.live_route_checked_at_ms && <p>Last checked: {new Date(status.live_route_checked_at_ms).toLocaleString("en-IN", {timeZone:"Asia/Kolkata"})} IST</p>}
+                </div>}
                 {!status.published_id && <p className="text-sm font-semibold text-amber-950">Publish verified coverage before enabling road-based checkout.</p>}
                 <p className="text-sm text-stone-700">Coverage alone does not confirm that customers can order. Checkout also checks opening hours, eligible items, pricing and rider capacity for the selected address and time.</p>
                 <dl className="space-y-2 text-sm">{readinessRows.map(([label,value,problem])=><div key={label} className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">

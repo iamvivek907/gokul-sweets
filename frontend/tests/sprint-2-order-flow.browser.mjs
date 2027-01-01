@@ -1185,6 +1185,19 @@ try {
     await page.getByRole("link",{name:"Switch to pickup · keep cart"}).waitFor();
     assert.equal(await confirmDeliveryLocation.count(),0);
     locationServiceUnavailable=false;
+    // A late successful retry must not restore delivery after the explicit pickup action.
+    let releasePickupRace;
+    heldLocationCheck=new Promise(resolve=>{releasePickupRace=resolve;});
+    const retryRequest = page.waitForRequest(req=>new URL(req.url()).pathname==="/api/storefront/delivery/location-check");
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await retryRequest;
+    await page.getByRole("link",{name:"Switch to pickup · keep cart"}).click();
+    releasePickupRace();
+    heldLocationCheck=undefined;
+    await page.waitForURL("**/menu");
+    await page.getByRole("region",{name:"Ordering method"}).getByRole("link",{name:"Delivery",exact:true}).waitFor();
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
     const beforeLocationRecovery=locationChecks;
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");

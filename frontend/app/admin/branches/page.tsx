@@ -1,6 +1,7 @@
 "use client";
 import {T} from "@/lib/language";
 
+import BranchLocationPicker from "@/components/admin/BranchLocationPicker";
 import BranchOperationalToggle from "@/components/admin/BranchOperationalToggle";
 import PickupFeeSettings from "@/components/admin/PickupFeeSettings";
 import OnlinePaymentFeeSettings from "@/components/admin/OnlinePaymentFeeSettings";
@@ -1886,73 +1887,15 @@ export default function AdminBranchesPage() {
                                             </Field>
 
 
-                                            <Field
-                                                label="Latitude"
-                                            >
-
-                                                <input
-                                                    inputMode="decimal"
-                                                    value={
-                                                        form.latitude
-                                                    }
-                                                    disabled={
-                                                        saving
-                                                    }
-                                                    onChange={
-                                                        event =>
-                                                            updateField(
-                                                                "latitude",
-                                                                event.target.value
-                                                            )
-                                                    }
-                                                    className="
-                                                        min-h-11
-                                                        w-full
-                                                        rounded-xl
-                                                        border
-                                                        border-[#eadfd6]
-                                                        px-4
-                                                        text-sm
-                                                        text-[#241715]
-                                                    "
+                                            <div className="md:col-span-2">
+                                                <BranchLocationPicker
+                                                    key={`${createMode ? "new" : selectedBranchId}:${form.latitude}:${form.longitude}`}
+                                                    value={form.latitude && form.longitude && Number.isFinite(Number(form.latitude)) && Number.isFinite(Number(form.longitude))
+                                                        ? {latitude:Number(form.latitude),longitude:Number(form.longitude)} : null}
+                                                    disabled={saving}
+                                                    onConfirm={point => setForm(previous => ({...previous, latitude:String(point.latitude), longitude:String(point.longitude)}))}
                                                 />
-
-                                            </Field>
-
-
-                                            <Field
-                                                label="Longitude"
-                                            >
-
-                                                <input
-                                                    inputMode="decimal"
-                                                    value={
-                                                        form.longitude
-                                                    }
-                                                    disabled={
-                                                        saving
-                                                    }
-                                                    onChange={
-                                                        event =>
-                                                            updateField(
-                                                                "longitude",
-                                                                event.target.value
-                                                            )
-                                                    }
-                                                    className="
-                                                        min-h-11
-                                                        w-full
-                                                        rounded-xl
-                                                        border
-                                                        border-[#eadfd6]
-                                                        px-4
-                                                        text-sm
-                                                        text-[#241715]
-                                                    "
-                                                />
-
-                                            </Field>
-
+                                            </div>
 
                                             {
                                                 createMode

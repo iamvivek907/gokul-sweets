@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {mkdir} from 'node:fs/promises';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??'playwright');
 const browser=await chromium.launch({headless:true}),base=process.env.BROWSER_BASE??'http://127.0.0.1:3311';
-const branch={id:1,code:'TEST',name:'Test Gokul branch',active:true,address:'Test address',city:'Test city',phone:'9000000000',openingTime:'08:00:00',closingTime:'22:00:00',pickupAvailable:true};
+const branch={id:1,code:'TEST',name:'Test Gokul branch',active:true,address:'Test address',city:'Test city',phone:'9000000000',openingTime:'08:00:00',closingTime:'22:00:00',pickupAvailable:true,latitude:26.85,longitude:80.94};
 const product=(id,name,categoryId,categoryName,price)=>({id,name,categoryId,categoryName,description:'Synthetic menu item',price,imageUrl:null,available:true,saleMode:'UNIT',minimumWeightGrams:null,weightStepGrams:null});
 const main=product(1,'Test meal',2,'Meals',340),addon=product(2,'Test sweet',1,'Sweets',140),drink=product(3,'Test drink',3,'Drinks',20);
 const offer={rebateId:1,code:'TESTSAVE',name:'Test spend saving',scope:'GENERAL',rebateType:'SLAB',description:null,rebateAmount:69,payableAfterRebate:293,minimumOrderAmount:100,maximumDiscountAmount:100,nextSlabMinimumOrderAmount:500,nextSlabRebateAmount:100,amountNeededForNextSlab:143};
@@ -13,10 +13,12 @@ try {
   const expires=new Date(Date.now()+14*60000).toISOString(),date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(Date.now()+86400000));
   const slot={id:1,branchId:1,slotDate:date,startTime:'18:00:00',endTime:'19:00:00',capacity:50,bookedCount:1,remainingCapacity:49,priorityCapacity:0,priorityBookedCount:0,remainingPriorityCapacity:0,priorityCharge:0,active:true};
   let quoteFailure=true,visual=true,quoteHang=width===390,updateHang=width===390,releaseQuote,releaseUpdate;
+  let branchWrites=0,savedBranch={...branch},failBranchTiles=false;
   let updated=false,quoteCalls=0,updateCalls=0,checkCalls=0,paymentCalls=0,version=0,conflict=false;
   const line=p=>({id:p.id,productId:p.id,productName:p.name,saleMode:'UNIT',quantity:1,weightGrams:null,unitPrice:p.price,taxRate:5,taxAmount:p.price*.05,lineTotal:p.price*1.05});
   const order=()=>({id:1,orderNumber:'GKS-SYNTHETIC',branchId:1,pickupSlotId:1,branchName:branch.name,branchAddress:branch.address,pickupDate:date,pickupStartTime:'18:00:00',pickupEndTime:'19:00:00',pickupType:'NORMAL',fulfillmentType:'PICKUP',customerName:'Test customer',maskedCustomerPhone:'******0000',orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:updated?[line(main),line(addon)]:[line(main)],subtotal:updated?480:340,taxAmount:updated?24:17,priorityCharge:0,convenienceFee:5,convenienceFeeTax:0,totalAmount:updated?509:362,reservationExpiresAt:expires,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
   const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','X-Staff-CSRF':'csrf','Access-Control-Expose-Headers':'X-Staff-CSRF'};
+  await context.route("https://tile.openstreetmap.org/**", route => failBranchTiles ? route.abort("failed") : route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'}));
   await context.route('**/api/**',async route=>{
    const req=route.request(),u=new URL(req.url()),p=u.pathname;let json=[];
    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Allow-Headers':'content-type,x-staff-csrf,if-match'}});
@@ -35,7 +37,8 @@ try {
    else if(p==='/api/orders/GKS-SYNTHETIC/checkout'){updateCalls++;assert.equal(req.method(),'PUT');assert.equal(req.postDataJSON().quoteToken,'test-quote');updated=true;if(updateHang)await new Promise(resolve=>releaseUpdate=resolve);json=order();}
    else if(p==='/api/payments'){paymentCalls++;json={};}
    else if(p==='/api/admin/auth/me')json={staffId:1,username:'test',fullName:'Test admin',roleName:'OWNER_ADMIN',branchIds:[1],permissions:['BRANCH_MANAGE','MENU_MANAGE']};
-   else if(p==='/api/admin/branches')json=[branch];
+   else if(p==='/api/admin/branches')json=[savedBranch];
+   else if(p==='/api/admin/branches/1' && req.method()==='PUT'){const input=req.postDataJSON();branchWrites++;savedBranch={...savedBranch,...input};json=savedBranch;}
    else if(p==='/api/admin/branches/1/offerings') {
     if(req.method()==='PUT'){assert.equal(req.headers()['if-match'],String(version));if(conflict)return route.fulfill({status:409,json:{message:'Branch offerings changed. Reload before saving.'},headers});version++;}
     json={version,draft:[{title:'Draft offering',description:'Private draft description'}],published:[]};
@@ -84,7 +87,30 @@ try {
     assert.equal(await page.getByRole('button',{name:/^(Continue to payment|Review updated total)$/i}).count(),1,'only one visible payment action with both visual flags OFF');
    }
   }
-  await page.goto(`${base}/admin/branches`);await page.getByRole('button',{name:/Test Gokul branch/}).first().click();await page.getByLabel('Offering 1 title',{exact:true}).fill('Updated draft');conflict=true;await page.getByRole('button',{name:'Save offerings draft'}).click();await page.getByRole('alert').filter({hasText:'changed'}).waitFor();assert.equal(version,0);
+  await page.goto(`${base}/admin/branches`);await page.getByRole('button',{name:/Test Gokul branch/}).first().click();
+  const picker=page.getByRole("region",{name:"Branch location"});
+  assert.equal(await page.getByLabel("Latitude",{exact:true}).count(),0);
+  await picker.getByRole("button",{name:"Review or change location on map"}).click();
+  const confirmEntrance=picker.getByRole("button",{name:"Confirm branch entrance"});
+  await picker.getByRole("button",{name:"Use map centre"}).waitFor();
+  await picker.getByRole("button",{name:"Use map centre"}).click();
+  await picker.getByRole("button",{name:"Cancel",exact:true}).click();
+  assert.equal(branchWrites,0,"cancel never writes the branch");
+  failBranchTiles=true;
+  await picker.getByRole("button",{name:"Review or change location on map"}).click();
+  await picker.getByRole("button",{name:"Retry map"}).waitFor();
+  assert.equal(await confirmEntrance.isDisabled(),true,"unloaded imagery cannot confirm an entrance");
+  failBranchTiles=false;
+  await picker.getByRole("button",{name:"Retry map"}).click();
+  await picker.getByRole("button",{name:"Use map centre"}).click();
+  await picker.getByLabel("Branch entrance map").click({position:{x:100,y:100}});
+  await confirmEntrance.click();
+  assert.equal(branchWrites,0,"pin confirmation only changes the unsaved form");
+  await page.getByRole("button",{name:"Save Changes",exact:true}).click();
+  await page.getByText("Branch Test Gokul branch updated successfully.").waitFor();
+  assert.equal(branchWrites,1);
+  assert.ok(savedBranch.latitude!==branch.latitude || savedBranch.longitude!==branch.longitude);
+  await page.getByLabel('Offering 1 title',{exact:true}).fill('Updated draft');conflict=true;await page.getByRole('button',{name:'Save offerings draft'}).click();await page.getByRole('alert').filter({hasText:'changed'}).waitFor();assert.equal(version,0);
   await context.close();
  }
  console.log('PASS: branch offerings, scoped rating/review display, grouped menu, offer-adjacent add-ons, own-reservation check, signed quote refresh, unchanged expiry, compact mobile bottom action and required total review.');
