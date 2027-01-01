@@ -880,7 +880,8 @@ VALUES (?,?,?,'RETURNED',?)
         var riderProof = tripPickupCodes.issue(fixture.token(), trip);
         assertThat(riderProof.code()).matches("[0-9]{6}").isNotEqualTo(staffProof.code());
         assertThat(riderProof.expiresAt()).isEqualTo(staffProof.expiresAt());
-        assertThat(deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest).code()).isNull();
+        assertThat(deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest).code())
+                .isNull();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT failed_attempts FROM delivery_trip_pickup_codes WHERE"

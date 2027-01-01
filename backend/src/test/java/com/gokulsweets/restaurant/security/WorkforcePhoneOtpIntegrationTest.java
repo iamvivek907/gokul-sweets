@@ -116,13 +116,15 @@ class WorkforcePhoneOtpIntegrationTest {
         var settings =
                 new MockEnvironment()
                         .withProperty("gokul.identity.trusted-proxy-cidrs", "192.0.2.10/32");
-        var controller = new WorkforcePhoneOtpController(otp, new IdentityClientConnection(settings));
+        var controller =
+                new WorkforcePhoneOtpController(otp, new IdentityClientConnection(settings));
         var request = new MockHttpServletRequest();
         request.setRemoteAddr("192.0.2.10");
         request.addHeader("X-Forwarded-For", "198.51.100.12");
         request.addHeader("X-Forwarded-Proto", "https");
         assertThat(
-                        controller.start(
+                        controller
+                                .start(
                                         "rider",
                                         new WorkforcePhoneOtpController.Start("9876543204"),
                                         request)
