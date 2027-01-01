@@ -169,6 +169,33 @@ public final class MainActivity extends Activity {
                         WorkspaceStyle.MUTED,
                         false),
                 4);
+        Button phoneLogin = new Button(this);
+        phoneLogin.setText("Sign in with mobile number");
+        WorkspaceStyle.button(phoneLogin, WorkspaceStyle.STAFF, true);
+        WorkspaceStyle.add(loginPanel, phoneLogin, 12);
+        phoneLogin.setOnClickListener(view -> {
+            if (signingIn || !foreground || !vault.read().isEmpty()) return;
+            signingIn = true;
+            refresh.setEnabled(false);
+            in.gokulsweets.mobile.core.PhoneOtpDialog.show(
+                    this, "staff", WorkspaceStyle.STAFF, worker,
+                    () -> foreground && signingIn && vault.read().isEmpty(),
+                    token -> {
+                        vault.save(token);
+                        password.setText("");
+                        status.setTextColor(WorkspaceStyle.MUTED);
+                        renderAccess();
+                        signingIn = false;
+                        registerPush(false);
+                            loadQueue();
+                    },
+                    () -> {
+                        signingIn = false;
+                        refresh.setEnabled(true);
+                    });
+        });
+        WorkspaceStyle.add(loginPanel, WorkspaceStyle.text(this,
+                "Or use your approved device credentials", 14, WorkspaceStyle.MUTED, false), 12);
         username = new EditText(this);
         username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
