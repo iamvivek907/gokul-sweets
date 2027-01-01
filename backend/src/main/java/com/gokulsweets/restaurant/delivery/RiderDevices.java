@@ -86,7 +86,7 @@ CASE WHEN NOT r.active THEN 'SUSPENDED'
                     """
 INSERT INTO rider_devices(rider_id,token_hash,approval_hash,expires_at) VALUES (?,?,?,clock_timestamp()+interval '14 days')
 ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash=excluded.approval_hash,
-expires_at=excluded.expires_at,revoked=false,shift='OFF_DUTY',shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
+expires_at=excluded.expires_at,revoked=false,otp_registration_id=NULL,shift='OFF_DUTY',shift_started_at=date_trunc('milliseconds',clock_timestamp()),last_seen=clock_timestamp(),latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
 """,
                     rider,
                     hash(token),
@@ -192,6 +192,7 @@ ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY',latitude=NULL,
                     rider,
                     hash(java.util.UUID.randomUUID().toString()));
             jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
+            jdbc.update("UPDATE workforce_otp_members SET active=false WHERE rider_id=? AND active", rider);
             if (suspend)
                 jdbc.update("UPDATE delivery_pilot_riders SET active=false WHERE id=?", rider);
         } finally {
@@ -284,6 +285,8 @@ CASE WHEN d.shift<>'ACTIVE' THEN 'OFF_SHIFT'
 FROM rider_devices d JOIN delivery_pilot_riders r ON r.id=d.rider_id
 JOIN branches b ON b.id=r.branch_id
 WHERE d.token_hash=? AND r.active AND b.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
+AND (d.otp_registration_id IS NULL OR EXISTS (SELECT 1 FROM workforce_otp_members m
+    WHERE m.id=d.otp_registration_id AND m.active AND m.rider_id=r.id AND m.branch_id=r.branch_id))
 """,
                             (rs, row) ->
                                     new Identity(
