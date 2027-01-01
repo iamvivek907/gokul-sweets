@@ -27,8 +27,12 @@ public class StaffDeviceSessions {
     private static final String ACTIVE =
             """
 s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
-AND w.staff_id=s.staff_id AND w.revoked_at IS NULL AND w.expires_at>clock_timestamp()
-AND u.active AND u.role_id=s.role_id AND u.updated_at=w.staff_updated_at
+AND ((w.staff_id=s.staff_id AND w.revoked_at IS NULL AND w.expires_at>clock_timestamp()
+      AND u.updated_at=w.staff_updated_at)
+ OR (s.parent_session_hash IS NULL AND u.updated_at=s.otp_staff_updated_at
+      AND EXISTS (SELECT 1 FROM workforce_otp_members m WHERE m.id=s.otp_registration_id
+          AND m.active AND m.staff_id=s.staff_id AND m.branch_id=s.branch_id)))
+AND u.active AND u.role_id=s.role_id
 AND b.active AND (r.name='OWNER_ADMIN' OR EXISTS (
     SELECT 1 FROM staff_branch_access a WHERE a.staff_user_id=u.id AND a.branch_id=s.branch_id))
 AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
@@ -146,7 +150,7 @@ FROM staff_users u WHERE s.staff_id=u.id AND s.approval_hash=? AND u.username=?
                     .query(
                             """
 SELECT s.id,s.staff_id,s.branch_id,s.expires_at
-FROM staff_device_sessions s JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+FROM staff_device_sessions s LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id WHERE
 """
@@ -208,8 +212,7 @@ JOIN branches b ON b.id=s.branch_id WHERE
     public Device renew(String bearer) {
         final long started = MethodTiming.start(StaffDeviceSessions.class, "renew(String)");
         try {
-            int updated =
-                    jdbc.update(
+            jdbc.update(
                             """
 UPDATE staff_device_sessions s
 SET expires_at=LEAST(w.expires_at,s.created_at+interval '12 hours')
@@ -219,7 +222,8 @@ WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
 """
                                     + ACTIVE,
                             tokenHash(bearer));
-            if (updated != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            // OTP sessions have a fixed twelve-hour lease and no parent browser session.
+            // Verify still rejects disabled registrations and changed staff authorization.
             return verify(bearer);
         } finally {
             MethodTiming.finish(started, StaffDeviceSessions.class, "renew(String)");
@@ -255,9 +259,12 @@ WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
             return jdbc.query(
                     """
 SELECT s.id,s.staff_id,s.branch_id,s.expires_at FROM staff_device_sessions s
-JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 WHERE s.staff_id=? AND s.branch_id=? AND s.revoked_at IS NULL
-AND s.expires_at>clock_timestamp() AND w.revoked_at IS NULL AND w.expires_at>clock_timestamp()
+AND s.expires_at>clock_timestamp()
+AND ((w.revoked_at IS NULL AND w.expires_at>clock_timestamp()) OR
+    (s.parent_session_hash IS NULL AND EXISTS (SELECT 1 FROM workforce_otp_members m
+        WHERE m.id=s.otp_registration_id AND m.active)))
 ORDER BY s.created_at DESC LIMIT 50
 """,
                     (rs, row) ->
