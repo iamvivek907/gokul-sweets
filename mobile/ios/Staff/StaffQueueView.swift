@@ -254,15 +254,24 @@ struct StaffQueueView: View {
                             Toggle(stop.orderNumber, isOn: Binding(
                                 get: { labels.contains(stop.orderId) },
                                 set: { selected in
+                                    pickupCode = ""
                                     if selected { labels.insert(stop.orderId) } else { labels.remove(stop.orderId) }
                                 }
                             ))
                         }
                     }
-                    SecureField("Rider’s 6-digit pickup code", text: $pickupCode).keyboardType(.numberPad)
-                    Button("Confirm pickup") { Task { await confirmHandover(trip) } }
-                        .disabled(handingOver || labels.count != trip.stops.count
-                                  || pickupCode.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
+                    if !pickupCode.isEmpty {
+                        Text(pickupCode).font(.system(size: 34, weight: .bold, design: .monospaced))
+                            .privacySensitive()
+                        Text("Give this code to the assigned rider in person. Valid for up to 5 minutes.")
+                    }
+                    Button("Generate pickup code") { Task { await confirmHandover(trip) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(handingOver || labels.count != trip.stops.count)
+                    Text("The rider confirms collection using the code.").font(.footnote)
+                    if status.hasPrefix("Could not generate") || status.hasPrefix("Code unavailable") {
+                        Text(status).foregroundStyle(.secondary).font(.footnote)
+                    }
                 }
                 .navigationTitle("Hand over to \(trip.rider)")
                 .toolbar { Button("Cancel") { handover = nil; pickupCode = "" } }
@@ -325,19 +334,19 @@ struct StaffQueueView: View {
         guard !handingOver, !token.isEmpty, token == DeviceAccess.read() else { return }
         handingOver = true
         defer { handingOver = false }
-        let message: String
         do {
-            _ = try await DeviceAPI.request("staff/trips/\(trip.id)/dispatch", method: "POST", token: token,
-                                            body: ["code": pickupCode], orderNumbers: trip.stops.map(\.orderNumber))
-            message = "Pickup confirmed."
+            let data = try await DeviceAPI.request("staff/trips/\(trip.id)/pickup-code", method: "POST", token: token,
+                                                   body: [:], orderNumbers: trip.stops.map(\.orderNumber))
+            struct Proof: Decodable { let code: String? }
+            let proof = try JSONDecoder().decode(Proof.self, from: data)
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            pickupCode = proof.code ?? ""
+            if pickupCode.isEmpty { status = "Code unavailable. Wait for the previous code to expire and retry." }
         } catch {
-            message = "Pickup could not be confirmed. Check the rider code and refresh before handing over packages."
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            pickupCode = ""
+            status = "Could not generate pickup code. Refresh the trip before retrying."
         }
-        guard token == DeviceAccess.read(), scenePhase == .active else { return }
-        handover = nil
-        pickupCode = ""
-        status = message
-        if request == nil { loadQueue() }
     }
 
     private func signIn() {
