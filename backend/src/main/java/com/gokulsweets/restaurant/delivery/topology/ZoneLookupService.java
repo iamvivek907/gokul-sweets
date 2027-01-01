@@ -284,27 +284,28 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             }
             var allowed = new ArrayList<Offer>();
             boolean missing = false;
+            boolean unreachable = false;
+            boolean transitLimited = false;
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 var point = new TopologyRouting.Point(lat, lng);
-                var routes =
-                        new HashMap<
-                                Long,
-                                CompletableFuture<java.util.Optional<TopologyRouting.Ride>>>();
+                var routes = new HashMap<Long, CompletableFuture<TopologyRouting.RouteAttempt>>();
                 var offered = new HashSet<Long>();
                 for (var candidate : candidates) {
                     routes.computeIfAbsent(
                             candidate.id(),
                             ignored ->
                                     CompletableFuture.supplyAsync(
-                                            () -> routing.route(candidate.origin(), point),
+                                            () -> routing.deliveryRoute(candidate.origin(), point),
                                             executor));
                 }
                 for (var candidate : candidates) {
                     if (offered.contains(candidate.id())) continue;
                     int max = rideLimit(candidate, hint, products);
-                    var ride = routes.get(candidate.id()).join();
+                    var attempt = routes.get(candidate.id()).join();
+                    var ride = attempt.ride();
                     if (ride.isEmpty()) {
-                        missing = true;
+                        if (attempt.unreachable()) unreachable = true;
+                        else missing = true;
                         continue;
                     }
                     long seconds = (long) Math.ceil(ride.get().seconds());
@@ -324,6 +325,8 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
                                         candidate.shared(),
                                         candidate.preparation(),
                                         candidate.publishedTierPricing()));
+                    } else {
+                        transitLimited = true;
                     }
                 }
             }
@@ -336,7 +339,11 @@ AND v.input_revision=(%s) AND (?::bigint IS NULL OR j.branch_id=?))
             return new Result(
                     !allowed.isEmpty()
                             ? "COVERED"
-                            : missing ? "ROUTING_UNAVAILABLE" : "TRANSIT_LIMIT",
+                            : missing
+                                    ? "ROUTING_UNAVAILABLE"
+                                    : transitLimited || !unreachable
+                                            ? "TRANSIT_LIMIT"
+                                            : "PIN_UNREACHABLE",
                     List.copyOf(allowed),
                     pickup);
         } finally {

@@ -74,8 +74,8 @@ public class DeliveryBoundaryService {
             validate(input.vertices());
             jdbc
                     .query(
-                            "SELECT 1 FROM delivery_zones WHERE branch_id = ? AND id = ? FOR"
-                                    + " UPDATE",
+                            "SELECT 1 FROM delivery_zones WHERE branch_id = ? AND id = ? AND"
+                                    + " archived_at IS NULL FOR UPDATE",
                             (rs, row) -> rs.getInt(1),
                             branchId,
                             zoneId)

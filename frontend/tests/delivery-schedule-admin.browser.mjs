@@ -6,7 +6,7 @@ const base = process.env.BROWSER_BASE ?? "http://127.0.0.1:3311";
 const headers = {
     "Access-Control-Allow-Origin": base,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET,PUT,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "content-type,x-staff-csrf",
     "Access-Control-Expose-Headers": "X-Staff-CSRF",
 };
@@ -19,6 +19,15 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
+    let savedSchedule = null;
+    let recoverCalls = 0;
+    let removeCalls = 0;
+    let removeConflict = true;
+    let remoteRemoval = false;
+    let refreshedZoneReads = 0;
+    let coverageReads = 0;
+    let createCalls = 0;
+    let editCalls = 0;
     let manualSaved = null;
     let windowReads = 0;
     let releaseStale, staleStarted;
@@ -43,8 +52,32 @@ try {
         ]);
         if (path === "/api/branches/1") return json({id: 1, name: "Gokul Tamkuhi Road"});
         if (path === "/api/storefront/features") return json({deliveryLocalityCheck:true, deliveryCapacity:true});
-        if (path.endsWith("/zones/generation")) return route.fulfill({headers,status:404,json:{}});
-        if (path === branch + "/delivery-zones") return json(zones);
+        if (path.endsWith("/zones/generation")) {
+            coverageReads++;
+            return route.fulfill({headers,status:404,json:{}});
+        }
+        if (path === branch + "/delivery-zones") {
+            if (request.method() === "POST") {
+                createCalls++;
+                if (createCalls === 1) return route.fulfill({headers,status:409,json:{message:"A live zone already exists."}});
+                return json({id:13,branchId:1,...request.postDataJSON()});
+            }
+            if (remoteRemoval) {
+                refreshedZoneReads++;
+                return json(zones.filter(zone => zone.id !== 12));
+            }
+            return json(zones);
+        }
+        if (path === branch + "/delivery-zones/13" && request.method() === "PUT") {
+            editCalls++;
+            return json({id:13,branchId:1,...request.postDataJSON()});
+        }
+        if ((path === branch + "/delivery-zones/12" || path === branch + "/delivery-zones/13") && request.method() === "DELETE") {
+            removeCalls++;
+            if (removeConflict) return route.fulfill({headers, status:409, json:{message:"Zone has reservations."}});
+            if (remoteRemoval) return route.fulfill({headers,status:404,json:{message:"Zone not found."}});
+            return route.fulfill({headers,status:204});
+        }
         if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
         if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);
         if (path === branch + "/delivery-zones/11/windows") {
@@ -65,9 +98,20 @@ try {
                 saves++;
                 requestStarted();
                 await saveResponse;
-                return json({id:99, zoneId:11, ...request.postDataJSON()});
+                savedSchedule = {id:99, zoneId:11, revision:0, ...request.postDataJSON()};
+                return json(savedSchedule);
             }
-            return json([]);
+            return json(savedSchedule ? [savedSchedule] : []);
+        }
+        if (path === branch + "/delivery-zones/11/recurring-windows/99/recover-legacy" && request.method() === "POST") {
+            recoverCalls++;
+            if (recoverCalls === 1) {
+                assert.equal(request.postDataJSON().expectedRevision, 0);
+                savedSchedule = {...savedSchedule, revision:1, weekdayMask:1};
+                return route.fulfill({status:409, headers, json:{message:"Schedule changed"}});
+            }
+            assert.equal(request.postDataJSON().expectedRevision, 1);
+            return json(2);
         }
         return json([]);
     });
@@ -131,7 +175,63 @@ try {
     await page.getByRole("button",{name:"Close schedule"}).click();
     await region.waitFor({state:"hidden"});
     assert.equal(confirmations,5);
-    console.log("Recurring schedule validation, save protection and assigned branch labels passed.");
+    const remove = page.getByRole("button",{name:"Remove delivery zone Market Road"});
+    await remove.click(); // existing dismiss handler
+    assert.equal(removeCalls,0);
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.accept());
+    await remove.click();
+    await page.getByRole("alert").filter({hasText:"Zone has reservations."}).waitFor();
+    assert.equal(await remove.count(),1);
+    removeConflict=false;
+    const coverageBeforeRemoval = coverageReads;
+    await remove.click();
+    await page.getByText("Delivery zone removed. Order history is preserved.").waitFor();
+    assert.equal(await remove.count(),0);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
+    assert.equal(removeCalls,2);
+    await page.waitForFunction(() => document.querySelectorAll("button").length > 0);
+    for (let i=0; i<30 && coverageReads===coverageBeforeRemoval; i++) await new Promise(resolve=>setTimeout(resolve,100));
+    assert.ok(coverageReads > coverageBeforeRemoval,"coverage controls refresh after zone removal");
+    await page.getByRole("button",{name:"New zone",exact:true}).click();
+    await page.getByLabel("Locality",{exact:true}).fill("Market Road");
+    await page.getByLabel("Six-digit PIN",{exact:true}).fill("274406");
+    await page.getByLabel("Opens (IST)",{exact:true}).fill("10:00");
+    await page.getByLabel("Closes (IST)",{exact:true}).fill("20:00");
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByRole("alert").filter({hasText:"A live zone already exists."}).waitFor();
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByText("Zone saved. Review coverage", {exact:false}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Market Road"}).count(),1);
+    await page.getByLabel("Closes (IST)",{exact:true}).fill("19:00");
+    await page.getByRole("button",{name:"Save zone",exact:true}).click();
+    await page.getByText("Zone saved. Review coverage", {exact:false}).waitFor();
+    assert.equal(createCalls,2);
+    assert.equal(editCalls,1);
+    remoteRemoval=true;
+    await page.getByRole("button",{name:"Remove delivery zone Market Road"}).click();
+    await page.getByText("This zone was already removed. Delivery zones refreshed.").waitFor();
+    assert.equal(refreshedZoneReads,1);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Market Road"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
+    await page.getByRole("button",{name:"Delivery schedule for Main Road"}).click();
+    await region.getByText("Recover older windows",{exact:true}).click();
+    const recover = region.getByRole("button",{name:"Recover available riders"});
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.dismiss());
+    await recover.click();
+    assert.equal(recoverCalls,0);
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.accept());
+    await recover.click();
+    await region.getByRole("alert").filter({hasText:"The schedule changed."}).waitFor();
+    await region.getByText("Mon · 1 orders per window",{exact:true}).waitFor();
+    assert.equal(recoverCalls,1,"conflict must not automatically retry recovery");
+    await region.getByText("Recover older windows",{exact:true}).click();
+    await recover.click();
+    await region.getByText("Recovered 2 rider availability entries in older windows.").waitFor();
+    assert.equal(recoverCalls,2);
+    console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();
 }

@@ -4,9 +4,9 @@ import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Template = {id: number; zoneId: number; startsAt: string; endsAt: string;
-    weekdayMask: number; riderCapacity: number; active: boolean; riderIds: number[]};
+    weekdayMask: number; riderCapacity: number; active: boolean; riderIds: number[]; revision: number};
 type Rider = {id: number; displayName: string; active: boolean};
-type Draft = Omit<Template, "id" | "zoneId">;
+type Draft = Omit<Template, "id" | "zoneId" | "revision">;
 const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const field = "mt-1 min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900";
 const empty: Draft = {startsAt: "10:00", endsAt: "11:00", weekdayMask: 127, riderCapacity: 1, active: true, riderIds: []};
@@ -68,6 +68,32 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
         } catch {if (!controller.signal.aborted) setError("Could not confirm the schedule. Check its hours, riders and capacity before retrying.");}
         finally {if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false);}
     }
+    async function recoverLegacy(item: Template) {
+        if (disabled || pending.current || editing || !item.active) return;
+        if (!window.confirm("Recover riders freed by removed zones in matching future older windows? This may increase capacity up to the saved schedule. Paused windows, explicit rider unavailability, existing reservations and windows edited under the new system are preserved.")) return;
+        const controller = new AbortController();
+        pending.current = controller;
+        setBusy(true); setError(""); setMessage("");
+        try {
+            const response = await adminFetch(`${endpoint}/${item.id}/recover-legacy`, authorization, {
+                method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({expectedRevision: item.revision})
+            });
+            if (controller.signal.aborted) return;
+            if (response.status === 409 || response.status === 404) {
+                setTemplates([]); setAvailable(undefined);
+                setError("The schedule changed. Review the refreshed schedule before trying recovery again.");
+                setRevision(value => value + 1);
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const count = await response.json() as number;
+            if (controller.signal.aborted) return;
+            setMessage(count > 0 ? `Recovered ${count} rider availability entries in older windows.` : "No eligible older rider availability needed recovery.");
+            onGenerated();
+        } catch {if (!controller.signal.aborted) setError("Could not confirm rider recovery. Refresh the windows before retrying.");}
+        finally {if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false);}
+    }
     if (available === false) return null;
     return <section aria-label="Recurring delivery schedule" className="space-y-3 rounded-xl border border-stone-300 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -86,6 +112,11 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
                 <p className="text-sm text-stone-700">{item.riderIds.map(id => riders.find(r => r.id === id)?.displayName ?? "Unavailable rider").join(", ")}</p>
                 <p className={item.active ? "text-sm font-semibold text-emerald-800" : "text-sm font-semibold text-stone-700"}>{item.active ? "Generating" : "Stopped"}</p></div>
             <button type="button" disabled={disabled || busy || editing} className="min-h-11 rounded-lg border px-4 font-semibold" onClick={() => {setEditingId(item.id);setForm({startsAt:item.startsAt.slice(0,5),endsAt:item.endsAt.slice(0,5),weekdayMask:item.weekdayMask,riderCapacity:item.riderCapacity,active:item.active,riderIds:item.riderIds});setEditing(true);setMessage("");}}>Edit</button>
+            {item.active && <details className="basis-full text-sm text-stone-700">
+                <summary className="min-h-11 cursor-pointer py-3 font-semibold">Recover older windows</summary>
+                <p className="mb-2">If a duplicate zone was removed, restore its available riders to matching older windows after reviewing this schedule.</p>
+                <button type="button" disabled={disabled || busy || editing} className="min-h-11 rounded-lg border border-stone-500 bg-white px-3 font-semibold text-stone-900 disabled:opacity-50" onClick={()=>void recoverLegacy(item)}>Recover available riders</button>
+            </details>}
         </div>)}
         {editing && <form onSubmit={save} className="grid min-w-0 gap-3 rounded-xl bg-stone-50 p-3 sm:grid-cols-2">
             <label className="min-w-0 text-sm font-semibold">Start (IST)<input type="time" required disabled={busy} readOnly={editingId !== null} className={field} value={form.startsAt} onChange={e=>setForm({...form,startsAt:e.target.value})}/></label>

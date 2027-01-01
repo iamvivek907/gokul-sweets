@@ -16,6 +16,7 @@ export default function DeliverySetupPage() {
     const [section, setSection] = useState<"zones" | "riders">("riders");
     const [unsaved, setUnsaved] = useState(false);
     const [roadUnsaved, setRoadUnsaved] = useState(false);
+    const [zoneRevision, setZoneRevision] = useState(0);
     const dirty = unsaved || roadUnsaved;
     const canLeave = () => !dirty || window.confirm("Leave delivery setup? Unsaved coverage, zone or schedule changes may be lost.");
     useEffect(() => {
@@ -70,8 +71,8 @@ export default function DeliverySetupPage() {
             ? <RiderDeviceRoster key={`riders:${profile.staffId}:${branch}`} path={`/api/admin/branches/${branch}/delivery-dispatch`}
                 branchId={branch} authorization={authorization} canManage={canManage} onZoneSetup={() => setSection("zones")} />
             : <div key={`zones:${profile.staffId}:${branch}`} className="space-y-5">
-                <RoadTopologyPanel branchId={branch} authorization={authorization} canReset={profile.roleName === "OWNER_ADMIN"} onUnsavedChange={setRoadUnsaved} />
-                <DeliveryZonesSettings branchId={branch} authorization={authorization} onUnsavedChange={setUnsaved} />
+                <RoadTopologyPanel branchId={branch} authorization={authorization} canReset={profile.roleName === "OWNER_ADMIN"} onUnsavedChange={setRoadUnsaved} zoneRevision={zoneRevision} />
+                <DeliveryZonesSettings branchId={branch} authorization={authorization} onUnsavedChange={setUnsaved} onZonesChanged={() => setZoneRevision(value => value + 1)} />
             </div>)}
     </main>;
 }

@@ -8,9 +8,11 @@ import jakarta.validation.constraints.*;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.Time;
 import java.time.LocalTime;
@@ -89,6 +91,45 @@ WHERE bp.branch_id=? AND bp.available AND p.active AND c.active ORDER BY lower(p
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(DeliveryZoneService.class, "configure(long,Configuration)");
         try {
+            return write(branchId, input, null, false);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos,
+                    DeliveryZoneService.class,
+                    "configure(long,Configuration)");
+        }
+    }
+
+    /** Creates a new zone identity, even when a historical zone used the same name. */
+    @Transactional
+    public Zone create(long branchId, Configuration input) {
+        long started = MethodTiming.start(DeliveryZoneService.class, "create(long,Configuration)");
+        try {
+            return write(branchId, input, null, true);
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneService.class, "create(long,Configuration)");
+        }
+    }
+
+    /** Edits only the identified live zone; stale edits cannot affect a replacement zone. */
+    @Transactional
+    public Zone edit(long branchId, long zoneId, Configuration input) {
+        long started =
+                MethodTiming.start(DeliveryZoneService.class, "edit(long,long,Configuration)");
+        try {
+            return write(branchId, input, zoneId, false);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryZoneService.class, "edit(long,long,Configuration)");
+        }
+    }
+
+    /** Validates and serializes zone identity changes with archiving and topology rollout. */
+    private Zone write(long branchId, Configuration input, Long expectedZone, boolean create) {
+        long started =
+                MethodTiming.start(
+                        DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
+        try {
             if (!enabled()) throw new IllegalStateException("Delivery configuration is disabled.");
             if (branches.findById(branchId).isEmpty())
                 throw new IllegalArgumentException("Unknown branch.");
@@ -117,15 +158,45 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                             "Products must be active on this branch menu.");
             }
             String locality = canonical(input.locality());
-            Long zoneId =
-                    jdbc.queryForObject(
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            if (expectedZone != null
+                    && !Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE id=? AND"
+                                        + " branch_id=? AND locality_key=? AND postal_code=? AND"
+                                        + " archived_at IS NULL)",
+                                    Boolean.class,
+                                    expectedZone,
+                                    branchId,
+                                    locality,
+                                    input.postalCode())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone was removed or changed. Refresh delivery zones.");
+            if (!create
+                    && expectedZone == null
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM delivery_zones WHERE branch_id=?"
+                                        + " AND locality_key=? AND postal_code=? AND archived_at IS"
+                                        + " NOT NULL)",
+                                    Boolean.class,
+                                    branchId,
+                                    locality,
+                                    input.postalCode())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone was removed. Refresh and use New zone to recreate it.");
+            var zoneIds =
+                    jdbc.queryForList(
                             """
 INSERT INTO delivery_zones (branch_id, locality_key, postal_code, opens_at, closes_at, active, rider_paused)
 VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (branch_id, locality_key, postal_code) DO UPDATE SET
+ON CONFLICT (branch_id, locality_key, postal_code) WHERE archived_at IS NULL DO UPDATE SET
     opens_at = EXCLUDED.opens_at, closes_at = EXCLUDED.closes_at,
     active = EXCLUDED.active, rider_paused = EXCLUDED.rider_paused,
     updated_at = CURRENT_TIMESTAMP
+WHERE NOT ? AND (?::bigint IS NULL OR delivery_zones.id=?)
 RETURNING id
 """,
                             Long.class,
@@ -135,7 +206,16 @@ RETURNING id
                             Time.valueOf(input.opensAt()),
                             Time.valueOf(input.closesAt()),
                             input.active(),
-                            input.riderPaused());
+                            input.riderPaused(),
+                            create,
+                            expectedZone,
+                            expectedZone);
+            if (zoneIds.isEmpty())
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "A live zone already exists with this name and PIN. Refresh and edit that"
+                                + " zone.");
+            Long zoneId = zoneIds.getFirst();
             jdbc.update("DELETE FROM delivery_zone_products WHERE zone_id = ?", zoneId);
             for (Long productId : productIds)
                 jdbc.update(
@@ -154,9 +234,94 @@ RETURNING id
                     productIds);
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos,
-                    DeliveryZoneService.class,
-                    "configure(long,Configuration)");
+                    started, DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
+        }
+    }
+
+    /**
+     * Removes a duplicate from operational setup without deleting historical foreign-key targets.
+     * Serialize with topology rollout, zone edits, window generation and reservations.
+     */
+    @Transactional
+    public void archive(long branchId, long zoneId) {
+        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long)");
+        try {
+            if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
+            var zones =
+                    jdbc.queryForList(
+                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND"
+                                    + " archived_at IS NULL FOR NO KEY UPDATE",
+                            Long.class,
+                            branchId,
+                            zoneId);
+            if (zones.isEmpty())
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
+            // The topology schema is optional; baseline delivery must work without it.
+            if (Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT to_regclass('branch_zone_policy') IS NOT NULL AND"
+                                        + " EXISTS (SELECT 1 FROM information_schema.columns WHERE"
+                                        + " table_schema=current_schema() AND"
+                                        + " table_name='branch_zone_policy' AND"
+                                        + " column_name='operating_zone_id')",
+                                    Boolean.class))
+                    && Boolean.TRUE.equals(
+                            jdbc.queryForObject(
+                                    "SELECT EXISTS(SELECT 1 FROM branch_zone_policy WHERE"
+                                            + " branch_id=? AND operating_zone_id=?)",
+                                    Boolean.class,
+                                    branchId,
+                                    zoneId)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Select another operating zone in Checkout settings before removing this"
+                                + " zone.");
+            // Lock future/current windows before testing reservations. Hold creation locks the same
+            // row.
+            jdbc.queryForList(
+                    """
+SELECT id FROM delivery_capacity_windows WHERE zone_id=?
+ AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
+ ORDER BY id FOR UPDATE
+""",
+                    Long.class,
+                    zoneId);
+            if (Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM delivery_capacity_windows w WHERE w.zone_id=?
+ AND ((w.service_date + w.ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') AND w.reserved_count>0)
+ OR EXISTS(SELECT 1 FROM delivery_pilot_assignments a
+     WHERE a.window_id=w.id AND a.state IN ('ASSIGNED','DISPATCHED'))
+ OR EXISTS(SELECT 1 FROM orders o WHERE o.delivery_window_id=w.id
+     AND o.order_status IN ('PENDING_PAYMENT','CONFIRMED','PREPARING','READY_FOR_DELIVERY','OUT_FOR_DELIVERY'))))
+""",
+                            Boolean.class,
+                            zoneId)))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "This zone has upcoming reservations or active deliveries. Remove it after"
+                                + " they finish.");
+            jdbc.update(
+                    "UPDATE delivery_recurring_windows SET active=false, revision=revision+1 WHERE"
+                            + " zone_id=?",
+                    zoneId);
+            jdbc.update(
+                    """
+UPDATE delivery_capacity_windows SET paused=true WHERE zone_id=?
+ AND service_date + ends_at > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')
+""",
+                    zoneId);
+            jdbc.update(
+                    """
+UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_paused=true,
+ updated_at=CURRENT_TIMESTAMP WHERE branch_id=? AND id=?
+""",
+                    branchId,
+                    zoneId);
+        } finally {
+            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long)");
         }
     }
 
@@ -183,7 +348,8 @@ RETURNING id
             return jdbc.query(
                     """
                     SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused
-                    FROM delivery_zones WHERE branch_id = ? ORDER BY locality_key, postal_code
+                    FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
+                    ORDER BY locality_key, postal_code
                     """,
                     (rs, row) ->
                             new Zone(

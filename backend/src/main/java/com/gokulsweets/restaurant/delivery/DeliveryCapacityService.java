@@ -118,7 +118,7 @@ SELECT CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
        CASE WHEN b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
             THEN least(z.closes_at,b.closing_time) END
 FROM delivery_zones z JOIN branches b ON b.id=z.branch_id
-WHERE z.id=? AND z.branch_id=? FOR UPDATE OF z
+WHERE z.id=? AND z.branch_id=? AND z.archived_at IS NULL FOR UPDATE OF z
 """,
                                     (rs, row) ->
                                             new LocalTime[] {
@@ -146,7 +146,7 @@ INSERT INTO delivery_capacity_windows (zone_id, service_date, starts_at, ends_at
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (zone_id, service_date, starts_at, ends_at) DO UPDATE SET
     rider_capacity = EXCLUDED.rider_capacity, paused = EXCLUDED.paused,
-    updated_at = CURRENT_TIMESTAMP
+    recurring_managed = false, recurring_legacy = false, updated_at = CURRENT_TIMESTAMP
 WHERE delivery_capacity_windows.reserved_count <= EXCLUDED.rider_capacity
 RETURNING id, reserved_count
 """,
@@ -359,6 +359,10 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of());
                     if (!coverage.candidates().isEmpty())
                         return new LocationAvailability(true, false, false, "ZONE_SETUP_REQUIRED");
+                    if ("TRANSIT_LIMIT".equals(coverage.status()))
+                        return new LocationAvailability(false, false, false, "TRANSIT_LIMIT");
+                    if ("PIN_UNREACHABLE".equals(coverage.status()))
+                        return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                     if ("ROUTING_UNAVAILABLE".equals(coverage.status())
                             || "UNVERIFIED_COVERAGE".equals(coverage.status()))
                         throw new ResponseStatusException(
@@ -398,6 +402,10 @@ ORDER BY z.id
                                     latitude, longitude, null, request.branchId(), List.of())
                             : null;
             if (roadResult != null && roadResult.candidates().isEmpty()) {
+                if ("TRANSIT_LIMIT".equals(roadResult.status()))
+                    return new LocationAvailability(false, false, false, "TRANSIT_LIMIT");
+                if ("PIN_UNREACHABLE".equals(roadResult.status()))
+                    return new LocationAvailability(false, false, false, "PIN_UNREACHABLE");
                 if ("ROUTING_UNAVAILABLE".equals(roadResult.status())
                         || "UNVERIFIED_COVERAGE".equals(roadResult.status()))
                     throw new ResponseStatusException(
@@ -945,6 +953,8 @@ AND (?::bigint IS NULL OR z.id=?)
                             case "OUTSIDE_DELIVERY_ZONE" ->
                                     "This pin is outside our delivery area. You can still choose"
                                             + " pickup.";
+                            case "PIN_UNREACHABLE" ->
+                                    "Choose an accessible entrance on the map, or select pickup.";
                             case "TRANSIT_LIMIT" ->
                                     "The ride is too long for this cart. Choose pickup or review"
                                             + " your items.";

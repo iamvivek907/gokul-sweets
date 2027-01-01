@@ -3,7 +3,7 @@
 import {getBranch} from "@/services/branchApi";
 import type {DeliveryPoint} from "@/components/location/DeliveryMap";
 import {useEffect, useState, type FormEvent} from "react";
-import {listDeliveryZones, listEligibleDeliveryProducts, saveDeliveryZone, type DeliveryZone, type EligibleDeliveryProduct, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
+import {listDeliveryZones, listEligibleDeliveryProducts, removeDeliveryZone, saveDeliveryZone, type DeliveryZone, type EligibleDeliveryProduct, type ZoneConfiguration} from "@/services/adminDeliveryZonesApi";
 import {DeliveryCapacitySettings} from "@/components/admin/DeliveryCapacitySettings";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {zoneConfigurationChanged} from "@/lib/deliveryZoneForm";
@@ -14,7 +14,7 @@ const empty: ZoneConfiguration = {locality: "", postalCode: "", opensAt: "10:00"
 const field = "mt-1 block min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-stone-900";
 const secondary = "min-h-11 rounded-lg border border-stone-300 bg-white px-3 font-semibold disabled:opacity-50";
 
-export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}: {branchId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void}) {
+export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange, onZonesChanged}: {branchId: number; authorization: string; onUnsavedChange?: (dirty: boolean) => void; onZonesChanged?: () => void}) {
     const features = useStorefrontFeatures();
     const [zones, setZones] = useState<DeliveryZone[]>([]);
     const [products, setProducts] = useState<EligibleDeliveryProduct[]>([]);
@@ -92,13 +92,44 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
         try {
             const updated = await saveDeliveryZone(branchId, authorization, {
                 ...form, locality: form.locality.trim(), postalCode: form.postalCode.trim(),
-            });
+            }, zoneId);
             setZones(current => [...current.filter(zone => zone.id !== updated.id), updated]
                 .sort((a, b) => a.locality.localeCompare(b.locality)));
+            onZonesChanged?.();
             edit(updated, true);
             setNotice("Zone saved. Review coverage and configure recurring delivery hours and riders once.");
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : "Could not save the delivery zone.");
+        } finally {setBusy(false);}
+    }
+
+    async function remove(zone: DeliveryZone) {
+        if (!canLeave()) return;
+        if (!window.confirm(`Remove "${zone.locality} · ${zone.postalCode}" from delivery setup? Existing orders and history will be preserved. This zone will stop accepting new orders.`)) return;
+        setBusy(true);
+        setError("");
+        setNotice("");
+        try {
+            const removed = await removeDeliveryZone(branchId, authorization, zone.id);
+            if (removed) {
+                setZones(current => current.filter(item => item.id !== zone.id));
+                onZonesChanged?.();
+            } else {
+                const latest = await listDeliveryZones(branchId, authorization);
+                setZones(latest);
+                onZonesChanged?.();
+                if (latest.some(item => item.id === zone.id)) {
+                    throw new Error("Could not remove this zone. Review the current delivery settings and try again.");
+                }
+            }
+            setFormOpen(false);
+            setZoneId(undefined);
+            setMapZone(undefined);
+            setScheduleZone(undefined);
+            setNotice(removed ? "Delivery zone removed. Order history is preserved."
+                : "This zone was already removed. Delivery zones refreshed.");
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : "Could not remove this delivery zone.");
         } finally {setBusy(false);}
     }
 
@@ -141,6 +172,8 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange}
             {features?.deliveryCapacity === true && <button type="button" className="min-h-11 rounded-lg px-3 text-sm font-semibold text-[#7a1625] underline" disabled={busy}
                 aria-label={`Delivery schedule for ${zone.locality}`} aria-expanded={scheduleZone?.id === zone.id}
                 onClick={()=>{if (!canLeave()) return;setScheduleZone(zone);setMapZone(undefined);setZoneId(zone.id);setFormOpen(false);setError("");setNotice("");}}>Schedule & riders</button>}
+            <button type="button" className="min-h-11 rounded-lg px-3 text-sm font-semibold text-red-800 underline disabled:opacity-50"
+                disabled={busy} aria-label={`Remove delivery zone ${zone.locality}`} onClick={() => void remove(zone)}>Remove zone</button>
             </div>
         </li>)}</ul>}
         {features?.deliveryAddressBoundaries === true && mapZone && <DeliveryBoundarySettings key={`boundary-${mapZone.id}`}

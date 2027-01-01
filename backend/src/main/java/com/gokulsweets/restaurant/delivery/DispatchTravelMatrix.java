@@ -1,5 +1,7 @@
 package com.gokulsweets.restaurant.delivery;
 
+import com.gokulsweets.restaurant.delivery.topology.TopologyRouting;
+import com.gokulsweets.restaurant.delivery.topology.ValhallaTopologyRouting;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +23,12 @@ public class DispatchTravelMatrix {
 
     @Value("${gokul.delivery.trips.allow-estimates:false}")
     private boolean allowEstimates;
+
+    private final ValhallaTopologyRouting valhalla;
+
+    public DispatchTravelMatrix(ValhallaTopologyRouting valhalla) {
+        this.valhalla = valhalla;
+    }
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient client =
@@ -91,6 +99,26 @@ public class DispatchTravelMatrix {
                     Thread.currentThread().interrupt();
                 } catch (Exception unavailable) {
                     /* Provider input and credentials are excluded from logs. */
+                }
+            } else {
+                var routed =
+                        valhalla.dispatchMatrix(
+                                points.stream()
+                                        .map(
+                                                p ->
+                                                        new TopologyRouting.Point(
+                                                                p.latitude(), p.longitude()))
+                                        .toList());
+                if (routed.isPresent()) {
+                    long[][] seconds = new long[n][n], metres = new long[n][n];
+                    for (int i = 0; i < n; i++)
+                        for (int j = 0; j < n; j++) {
+                            var ride = routed.get()[i][j];
+                            seconds[i][j] =
+                                    ride == null ? -1 : (long) Math.ceil(ride.seconds() * 1.25);
+                            metres[i][j] = ride == null ? -1 : (long) Math.ceil(ride.metres());
+                        }
+                    return new Result(new TripOptimizer.Matrix(seconds, metres), true, true);
                 }
             }
             long[][] seconds = new long[n][n], metres = new long[n][n];

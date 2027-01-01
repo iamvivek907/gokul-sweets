@@ -11,9 +11,15 @@ public interface TopologyRouting {
     /** A directional estimate in seconds and metres. */
     record Ride(double seconds, double metres) {}
 
+    /** A verified ride, a known inaccessible pin, or an inconclusive provider response. */
+    record RouteAttempt(Optional<Ride> ride, boolean unreachable) {}
+
     /** Returns cumulative contours keyed by travel minutes. */
     Map<Integer, String> contours(Point origin);
 
     /** Estimates the ride from the branch or pickup to the destination. */
     Optional<Ride> route(Point from, Point to);
+
+    /** Checks a customer destination and distinguishes unreachable pins from provider failures. */
+    RouteAttempt deliveryRoute(Point from, Point to);
 }

@@ -266,15 +266,16 @@ WHERE w.id = ? AND z.branch_id = ? AND (NOT ? OR (
                     && Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     """
-                                    SELECT EXISTS(
-                                        SELECT 1 FROM delivery_rider_availability a
-                                        JOIN delivery_capacity_windows w ON w.id=a.window_id
-                                        JOIN delivery_capacity_windows target ON target.id=?
-                                        WHERE a.rider_id=? AND a.available AND w.id<>target.id
-                                        AND w.service_date=target.service_date
-                                        AND w.starts_at<target.ends_at
-                                        AND w.ends_at>target.starts_at)
-                                    """,
+SELECT EXISTS(
+    SELECT 1 FROM delivery_rider_availability a
+    JOIN delivery_capacity_windows w ON w.id=a.window_id
+    JOIN delivery_zones existing ON existing.id=w.zone_id AND existing.archived_at IS NULL
+    JOIN delivery_capacity_windows target ON target.id=?
+    WHERE a.rider_id=? AND a.available AND w.id<>target.id
+    AND w.service_date=target.service_date
+    AND w.starts_at<target.ends_at
+    AND w.ends_at>target.starts_at)
+""",
                                     Boolean.class,
                                     windowId,
                                     riderId)))

@@ -4,7 +4,8 @@
 
 The existing delivery pilot remains available. Enable grouped trips separately with
 `GOKUL_DELIVERY_TRIPS_ENABLED=true` after DEV validation, and `GOKUL_DELIVERY_TRIPS_AUTO_ENABLED=true`
-only after staff rehearse trip offers and handoffs. Both default off. The existing delivery pilot
+only after staff rehearse trip offers and handoffs. The declared DEV environment can enable these
+through its mobile enrollment defaults; set explicit overrides when staging a rollout. The existing delivery pilot
 and economics features must also be enabled.
 
 Store verified delivery pins only after order creation, separately from public order summaries.
@@ -14,13 +15,33 @@ minutes) cannot qualify for matching. Paused, stale, suspended and revoked devic
 new assignments. A phone logged out online has its credential revoked and requires reapproval.
 A disconnected phone becomes stale; the supervisor can revoke it immediately from the portal.
 
-Set `GOKUL_DELIVERY_ROUTING_URL` to a trusted OSRM-compatible driving table service that supports
-duration and distance annotations. The service receives coordinates only, and must be approved
-for the branch's customer location data. The default is empty. A missing or failed routing provider
-uses clearly labelled conservative straight-line-based road estimates for previews. Automatically
-offering estimated routes requires the explicit DEV setting `GOKUL_DELIVERY_TRIPS_ALLOW_ESTIMATES=true`
-(default false). Production requires a validated road matrix, calibrated uncertainty and actual
-device rehearsals. No external route service is provisioned by this change.
+Dispatch reuses the existing verified private Valhalla road-routing configuration when
+`GOKUL_DELIVERY_ROUTING_URL` is empty. It checks the walking connections to the original
+destination and rider pins, and never offers routes with unverified access. An explicitly
+configured OSRM-compatible driving table service remains an override for existing installations.
+Only send coordinates to an approved private provider. The URL examples below are **documentation
+placeholders**, not live endpoints, and must not be deployed.
+
+```dotenv
+# Examples only; do not replace a working deployment's values.
+GOKUL_DELIVERY_TOPOLOGY_ENABLED=true
+GOKUL_DELIVERY_TOPOLOGY_WORKER_ENABLED=true
+GOKUL_DELIVERY_VALHALLA_URL=http://valhalla.internal.example.invalid:8002
+GOKUL_DELIVERY_VALHALLA_COSTING=motor_scooter
+GOKUL_DELIVERY_VALHALLA_DATASET=<operator-reviewed-dataset>
+GOKUL_DELIVERY_VALHALLA_PROFILE_VERIFIED=false
+# Verify against real rider journeys before setting true.
+# Leave empty to reuse verified Valhalla:
+GOKUL_DELIVERY_ROUTING_URL=
+# Optional override example (not a real endpoint):
+# GOKUL_DELIVERY_ROUTING_URL=http://osrm.internal.example.invalid:5000
+GOKUL_DELIVERY_TRIPS_ALLOW_ESTIMATES=false
+```
+
+A missing or failed provider permits clearly labelled conservative estimates for previews only.
+Automatically offering estimated routes requires the explicit DEV setting
+`GOKUL_DELIVERY_TRIPS_ALLOW_ESTIMATES=true` (default false). Production requires validated routing
+and actual device rehearsals. No additional provider or paid routing service is required.
 
 The optimizer evaluates every feasible permutation of one to three stops in a bounded horizon
 of up to 12 candidate orders and 20 riders. For each rider/subset it keeps the lowest scoring

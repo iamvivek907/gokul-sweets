@@ -805,6 +805,30 @@ VALUES (?,?,?,'RETURNED',?)
                 .isZero();
     }
 
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void dispatchPreviewSkipsRoutingWithoutOrdersOrEligibleRiders() {
+        var empty = tripFixture(0);
+        org.mockito.Mockito.clearInvocations(routing);
+        assertThat(deliveryTrips.preview(empty.branch()).plan().trips()).isEmpty();
+        org.mockito.Mockito.verify(routing, org.mockito.Mockito.never())
+                .compute(org.mockito.ArgumentMatchers.anyList());
+
+        var ineligible = tripFixture(1);
+        jdbc.update(
+                "UPDATE delivery_rider_availability SET available=false WHERE rider_id=? AND"
+                        + " window_id=?",
+                ineligible.rider(),
+                ineligible.window());
+        org.mockito.Mockito.clearInvocations(routing);
+        var preview = deliveryTrips.preview(ineligible.branch());
+        assertThat(preview.canOffer()).isTrue();
+        assertThat(preview.plan().trips()).isEmpty();
+        assertThat(preview.attention()).containsAll(ineligible.ids());
+        org.mockito.Mockito.verify(routing, org.mockito.Mockito.never())
+                .compute(org.mockito.ArgumentMatchers.anyList());
+    }
+
     private record TripFixture(
             long branch,
             long window,
