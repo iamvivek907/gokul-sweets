@@ -563,6 +563,7 @@ WHERE o.order_number=?
                         stop -> {
                             assertThat(stop.latitude()).isNull();
                             assertThat(stop.longitude()).isNull();
+                            assertThat(stop.customerPhone()).isNull();
                         });
         deliveryTrips.decide(fixture.token(), trip, true);
         assertThat(deliveryTrips.riderTrips(fixture.token()).getFirst().stops())
@@ -570,6 +571,7 @@ WHERE o.order_number=?
                         stop -> {
                             assertThat(stop.latitude()).isNull();
                             assertThat(stop.longitude()).isNull();
+                            assertThat(stop.customerPhone()).isEqualTo("9999999999");
                         });
         // Simulate the persisted state after dispatch, without the pickup-code workflow.
         jdbc.update("UPDATE delivery_trips SET state='IN_PROGRESS' WHERE id=?", trip);
@@ -1812,6 +1814,79 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                         jdbc.queryForObject(
                                 "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
                 .isEqualTo("COMPLETED");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void twoOnlineRidersCompeteForOneOrderAndDeclineReleasesIt() throws Exception {
+        var fixture = tripFixture(1);
+        long second =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Second claimant') RETURNING id",
+                        Long.class,
+                        fixture.branch());
+        jdbc.update(
+                "INSERT INTO delivery_rider_availability(rider_id,window_id,available) VALUES"
+                        + " (?,?,true)",
+                second,
+                fixture.window());
+        String other = "Bearer " + riderDevices.enroll(fixture.branch(), second).token();
+        riderDevices.shift(other, "ACTIVE");
+        riderDevices.location(other, 26.8, 84.1, System.currentTimeMillis(), 10);
+        deliveryTrips.changeOfferRollout(fixture.branch(), true, "Test road review", false);
+        org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+        org.springframework.test.context.transaction.TestTransaction.end();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var automatic = ReflectionTestUtils.getField(deliveryTrips, "automatic");
+        ReflectionTestUtils.setField(deliveryTrips, "automatic", true);
+        try {
+            var first =
+                    pool.submit(
+                            () -> {
+                                start.await();
+                                return deliveryTrips.findAvailableOffer(fixture.token());
+                            });
+            var competing =
+                    pool.submit(
+                            () -> {
+                                start.await();
+                                return deliveryTrips.findAvailableOffer(other);
+                            });
+            start.countDown();
+            boolean firstWon = first.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            boolean secondWon = competing.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(firstWon ^ secondWon).isTrue();
+            String winner = firstWon ? fixture.token() : other;
+            String loser = firstWon ? other : fixture.token();
+            long losingRider = firstWon ? second : fixture.rider();
+            var offer = deliveryTrips.riderTrips(winner).getFirst();
+            assertThat(deliveryTrips.riderTrips(loser)).isEmpty();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT count(*) FROM delivery_trip_stops WHERE order_id=?"
+                                            + " AND active",
+                                    Integer.class,
+                                    fixture.ids().getFirst()))
+                    .isEqualTo(1);
+            deliveryTrips.decide(winner, offer.id(), false);
+            var replacement = deliveryTrips.offerBranch(fixture.branch());
+            assertThat(replacement).hasSize(1);
+            assertThat(deliveryTrips.riderTrips(loser).getFirst().riderId()).isEqualTo(losingRider);
+            deliveryTrips.decide(loser, replacement.getFirst(), true);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT rider_id FROM delivery_pilot_assignments WHERE"
+                                            + " order_id=? AND state='ASSIGNED'",
+                                    Long.class,
+                                    fixture.ids().getFirst()))
+                    .isEqualTo(losingRider);
+        } finally {
+            pool.shutdownNow();
+            ReflectionTestUtils.setField(deliveryTrips, "automatic", automatic);
+            deliveryTrips.changeOfferRollout(fixture.branch(), false, "End test", true);
+        }
     }
 
     @Test
