@@ -21,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
+import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +60,23 @@ class WorkforcePhoneOtpIntegrationTest {
                 .withProperty("gokul.rider-devices.enabled", "true");
         otp = new WorkforcePhoneOtp(jdbc, transactions, settings, authorization, staffDevices,
                 new IdentityExchangeRateLimiter(jdbc, settings), verifier, provider);
+    }
+
+    @Test
+    void untrustedPlaintextRequestsDoNotSendOrVerifySms() {
+        var controller = new WorkforcePhoneOtpController(otp,
+                new IdentityClientConnection(new MockEnvironment()));
+        var request = new MockHttpServletRequest();
+        request.setRemoteAddr("192.0.2.83");
+        request.addHeader("X-Forwarded-Proto", "https");
+        assertThatThrownBy(() -> controller.start("rider",
+                new WorkforcePhoneOtpController.Start("9876543203"), request))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> controller.verify("rider",
+                new WorkforcePhoneOtpController.Verify(UUID.randomUUID(), "123456"), request))
+                .isInstanceOf(ResponseStatusException.class);
+        verify(provider, never()).request(eq("sendOtp"), anyMap());
+        verify(provider, never()).request(eq("verifyOtp"), anyMap());
     }
 
     @Test
