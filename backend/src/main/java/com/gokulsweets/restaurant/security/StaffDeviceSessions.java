@@ -213,15 +213,15 @@ JOIN branches b ON b.id=s.branch_id WHERE
         final long started = MethodTiming.start(StaffDeviceSessions.class, "renew(String)");
         try {
             jdbc.update(
-                            """
+                    """
 UPDATE staff_device_sessions s
 SET expires_at=LEAST(w.expires_at,s.created_at+interval '12 hours')
 FROM staff_sessions w,staff_users u,roles r,branches b
 WHERE w.token_hash=s.parent_session_hash AND u.id=s.staff_id AND r.id=u.role_id
     AND b.id=s.branch_id AND
 """
-                                    + ACTIVE,
-                            tokenHash(bearer));
+                            + ACTIVE,
+                    tokenHash(bearer));
             // OTP sessions have a fixed twelve-hour lease and no parent browser session.
             // Verify still rejects disabled registrations and changed staff authorization.
             return verify(bearer);
