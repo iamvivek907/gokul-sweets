@@ -1,7 +1,7 @@
 package com.gokulsweets.restaurant.security;
 
-import com.gokulsweets.restaurant.observability.MethodTiming;
 import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
+import com.gokulsweets.restaurant.observability.MethodTiming;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -9,9 +9,9 @@ import lombok.RequiredArgsConstructor;
 
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
@@ -35,12 +35,19 @@ public class WorkforcePhoneOtpController {
     @PostMapping("/api/mobile/v1/{role:staff|rider}/otp/start")
     public ResponseEntity<WorkforcePhoneOtp.Challenge> start(
             @PathVariable String role, @RequestBody Start input, HttpServletRequest request) {
-        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "start(String,Start,HttpServletRequest)");
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class,
+                        "start(String,Start,HttpServletRequest)");
         try {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
                     .body(otp.start(role, input.phone(), secureSource(request)));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "start(String,Start,HttpServletRequest)");
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtpController.class,
+                    "start(String,Start,HttpServletRequest)");
         }
     }
 
@@ -48,20 +55,28 @@ public class WorkforcePhoneOtpController {
     @PostMapping("/api/mobile/v1/{role:staff|rider}/otp/verify")
     public ResponseEntity<ApprovedDeviceLogin.Session> verify(
             @PathVariable String role, @RequestBody Verify input, HttpServletRequest request) {
-        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "verify(String,Verify,HttpServletRequest)");
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class,
+                        "verify(String,Verify,HttpServletRequest)");
         try {
             secureSource(request);
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
                     .body(otp.verify(role, input.challenge(), input.otp()));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "verify(String,Verify,HttpServletRequest)");
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtpController.class,
+                    "verify(String,Verify,HttpServletRequest)");
         }
     }
 
     /** Requires TLS and uses only server-observed or explicitly trusted forwarding information. */
     private String secureSource(HttpServletRequest request) {
         final long started =
-                MethodTiming.start(WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
         try {
             var connection = connections.resolve(request);
             if (!connection.secure()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -69,7 +84,8 @@ public class WorkforcePhoneOtpController {
         } catch (IllegalStateException invalid) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
         }
     }
 
@@ -77,26 +93,38 @@ public class WorkforcePhoneOtpController {
     @GetMapping("/api/admin/branches/{branch}/workforce-otp/{role:staff|rider}/{account}")
     public ResponseEntity<WorkforcePhoneOtp.Registration> registration(
             @PathVariable long branch, @PathVariable String role, @PathVariable long account) {
-        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "registration(long,String,long)");
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class, "registration(long,String,long)");
         try {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
                     .body(otp.registration(role, branch, account));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "registration(long,String,long)");
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtpController.class, "registration(long,String,long)");
         }
     }
 
     /** Registers or removes a number with explicit owner authorization. */
     @PutMapping("/api/admin/branches/{branch}/workforce-otp/{role:staff|rider}/{account}")
     public ResponseEntity<WorkforcePhoneOtp.Registration> register(
-            @PathVariable long branch, @PathVariable String role, @PathVariable long account,
+            @PathVariable long branch,
+            @PathVariable String role,
+            @PathVariable long account,
             @RequestBody Register input) {
-        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "register(long,String,long,Register)");
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class, "register(long,String,long,Register)");
         try {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
                     .body(otp.register(role, branch, account, input.phone()));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "register(long,String,long,Register)");
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtpController.class,
+                    "register(long,String,long,Register)");
         }
     }
 }
