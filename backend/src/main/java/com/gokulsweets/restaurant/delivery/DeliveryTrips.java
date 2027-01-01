@@ -1091,49 +1091,67 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
     /** The device controller has already verified the staff branch and dispatch permission. */
     List<StopView> lockVerifiedDispatch(long branch, UUID trip, PickupManifest manifest) {
         final long started =
-                MethodTiming.start(DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+                MethodTiming.start(
+                        DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
         try {
             return lockHandover(branch, trip, manifest, false, null);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
         }
     }
 
     /** Validates staff labels without moving custody, then issues the staff-only pickup proof. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
-    public DeliveryTripPickupCodes.PickupCode issueStaffPickup(long branch, UUID trip, PickupManifest manifest) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+    public DeliveryTripPickupCodes.PickupCode issueStaffPickup(
+            long branch, UUID trip, PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
         try {
             if (manifest == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             if (lockHandover(branch, trip, manifest, true, null).isEmpty())
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Trip already dispatched.");
             return pickupCodes.issueStaff(trip);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
         }
     }
 
-    /** Revalidates the current rider inside the order/rider/trip lock sequence before consuming proof. */
+    /**
+     * Revalidates the current rider inside the order/rider/trip lock sequence before consuming
+     * proof.
+     */
     List<StopView> lockRiderPickup(String bearer, UUID trip, String code) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
         try {
             var rider = devices.workspace(bearer);
-            if (!Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=? AND branch_id=?)",
-                    Boolean.class, trip, rider.riderId(), rider.branchId())))
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=?"
+                                    + " AND branch_id=?)",
+                            Boolean.class,
+                            trip,
+                            rider.riderId(),
+                            rider.branchId())))
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             var manifest = new PickupManifest(code, List.of());
             return lockHandover(rider.branchId(), trip, manifest, false, bearer);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
         }
     }
 
     /** Shared transactional validation for both handover directions. */
-    private List<StopView> lockHandover(long branch, UUID trip, PickupManifest manifest, boolean issuing, String riderBearer) {
+    private List<StopView> lockHandover(
+            long branch, UUID trip, PickupManifest manifest, boolean issuing, String riderBearer) {
         final long started =
                 MethodTiming.start(
-                        DeliveryTrips.class, "lockHandover(long,UUID,PickupManifest,boolean,String)");
+                        DeliveryTrips.class,
+                        "lockHandover(long,UUID,PickupManifest,boolean,String)");
         try {
             requireEnabled();
             var ids =
@@ -1166,9 +1184,14 @@ WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
             if (riderBearer != null) {
                 var rider = devices.workspace(riderBearer);
                 if (rider.branchId() != branch
-                        || !Boolean.TRUE.equals(jdbc.queryForObject(
-                            "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=? AND branch_id=?)",
-                            Boolean.class, trip, rider.riderId())))
+                        || !Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND"
+                                                + " rider_id=? AND branch_id=?)",
+                                        Boolean.class,
+                                        trip,
+                                        rider.riderId(),
+                                        branch)))
                     throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             }
             if (states.isEmpty()
@@ -1228,7 +1251,9 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
             return stops;
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTrips.class, "lockHandover(long,UUID,PickupManifest,boolean,String)");
+                    started,
+                    DeliveryTrips.class,
+                    "lockHandover(long,UUID,PickupManifest,boolean,String)");
         }
     }
 
