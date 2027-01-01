@@ -125,6 +125,9 @@ public class DeliveryTrips {
     /** Remaining active destination. */
     private record RunningStop(long id, DispatchTravelMatrix.Point point, long earliest) {}
 
+    // Per-stripe monotonic cooldown bounds explicit routing requests without retaining rider IDs.
+    private final long[] nextPullNanos = new long[dispatchLocks.length];
+
     /** Internal immutable planning state. */
     private record Candidate(
             long id,
@@ -349,8 +352,58 @@ SELECT EXISTS (SELECT 1 FROM delivery_branch_offer_rollout WHERE branch_id=? AND
         }
     }
 
+    /**
+     * A rider can request a fresh offer when the automatic queue is empty. The existing
+     * optimizer and reservation transaction still decide whether the work is feasible.
+     * Do not accept on the rider's behalf: a reviewed offer has the usual expiry and consent.
+     */
+    public boolean findAvailableOffer(String bearer) {
+        requireEnabled();
+        var rider = devices.workspace(bearer);
+        long branch = rider.branchId();
+        if (!automatic || !automatedAtBranch(branch))
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Self-service offers are not enabled for this branch.");
+        if (!"ACTIVE".equals(rider.shift()) || !"FRESH".equals(rider.locationStatus()))
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Go online with a fresh location to find deliveries.");
+        int stripe = Math.floorMod(Long.hashCode(branch), dispatchLocks.length);
+        var lock = dispatchLocks[stripe];
+        // Never queue an unbounded number of expensive route computations behind the scheduler.
+        if (!lock.tryLock()) return false;
+        try {
+            // Existing work is already visible in the workspace; do not reroute it.
+            if (Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND state IN ('OFFERED','ACCEPTED'))",
+                    Boolean.class, rider.riderId()))) return false;
+            long now = System.nanoTime();
+            if (nextPullNanos[stripe] != 0 && now - nextPullNanos[stripe] < 0) return false;
+            nextPullNanos[stripe] = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+            // Look only at the caller's own eligible work. Limit each explicit request.
+            for (int offset = 0; offset < 180; offset += 60) {
+                var page = plan(branch, null, offset, rider.riderId());
+                if (!page.proposal().canOffer()) return false;
+                if (!page.proposal().plan().trips().isEmpty()) {
+                    var offered = transactions.execute(status ->
+                            reserve(branch, page.proposal().plan().trips(), null,
+                                    page.positions(), true, bearer));
+                    return offered != null && !offered.isEmpty();
+                }
+                if (!page.scanMore()) return false;
+            }
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Produces a rolling planning horizon with conservative readiness and live availability. */
     private PlanningPage plan(long branch, UUID replacement, int offset) {
+        return plan(branch, replacement, offset, null);
+    }
+
+    /** For a rider-initiated request, restrict both the routing input and eligible candidates. */
+    private PlanningPage plan(long branch, UUID replacement, int offset, Long requestedRider) {
         final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID,int)");
         try {
             long now = Instant.now().getEpochSecond();
@@ -447,6 +500,7 @@ FROM delivery_pilot_riders r JOIN rider_devices d ON d.rider_id=r.id
 WHERE r.branch_id=? AND r.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
 AND d.shift='ACTIVE' AND d.last_seen>clock_timestamp()-interval '2 minutes'
 AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
+AND (?::bigint IS NULL OR r.id=?)
 AND (?::uuid IS NULL OR r.id=(SELECT rider_id FROM delivery_trips WHERE id=?::uuid AND state='ACCEPTED'))
 AND NOT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('OFFERED','ACCEPTED') AND t.id IS DISTINCT FROM ?::uuid)
 AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.rider_id=r.id AND a.trip_id IS NULL AND a.state IN ('ASSIGNED','DISPATCHED'))
@@ -460,13 +514,15 @@ ORDER BY r.id LIMIT 20
                                             rs.getObject(4, Long.class),
                                             rs.getDouble(5)),
                             branch,
+                            requestedRider,
+                            requestedRider,
                             replacement,
                             replacement,
                             replacement);
             // Predict only short discretionary waits, and never extend the absolute ready-hold
             // limit.
             List<Long> deferred = new ArrayList<>();
-            if (predictive && replacement == null) {
+            if (predictive && replacement == null && requestedRider == null) {
                 var retained = new ArrayList<Candidate>();
                 for (var order : orders) {
                     boolean alone =
@@ -798,6 +854,16 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
             UUID original,
             Map<Long, PickupPosition> positions,
             boolean scheduled) {
+        return reserve(branch, plans, original, positions, scheduled, null);
+    }
+
+    private List<UUID> reserve(
+            long branch,
+            List<TripOptimizer.Trip> plans,
+            UUID original,
+            Map<Long, PickupPosition> positions,
+            boolean scheduled,
+            String riderBearer) {
         final long started =
                 MethodTiming.start(
                         DeliveryTrips.class,
@@ -826,6 +892,15 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                         "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE",
                         Long.class,
                         rider);
+            // The phone may have signed out, been replaced or gone off duty during routing.
+            // Verify its current credential while holding the roster locks used by enrollment.
+            if (riderBearer != null) {
+                var current = devices.workspace(riderBearer);
+                if (current.branchId() != branch || !"ACTIVE".equals(current.shift())
+                        || !"FRESH".equals(current.locationStatus())
+                        || plans.stream().anyMatch(plan -> plan.riderId() != current.riderId()))
+                    return List.of();
+            }
             for (var plan : plans) {
                 if (jdbc.queryForList(
                                 "SELECT id FROM delivery_pilot_riders WHERE id=? AND branch_id=?"
