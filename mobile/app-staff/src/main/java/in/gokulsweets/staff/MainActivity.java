@@ -1107,21 +1107,33 @@ public final class MainActivity extends Activity {
 
     private void confirmDecline(String order) {
         EditText reason = new EditText(this);
-        reason.setHint("Reason for declining");
+        reason.setHint("Reason for the customer");
+        WorkspaceStyle.field(reason, WorkspaceStyle.STAFF);
         reason.setFilters(
                 new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(240)});
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Decline " + order)
+                .setMessage("The customer will receive this reason. A full refund will be requested.")
                 .setView(reason)
                 .setNegativeButton("Back", null)
-                .setPositiveButton(
-                        "Decline",
-                        (dialog, which) -> {
-                            if (reason.getText().toString().trim().isEmpty())
-                                status.setText("Enter a decline reason.");
-                            else submit(order, "DECLINE", reason.getText().toString().trim());
-                        })
-                .show();
+                .setPositiveButton("Decline and refund", null)
+                .create();
+        dialog.show();
+        Button decline = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        decline.setEnabled(false);
+        reason.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                decline.setEnabled(!s.toString().trim().isEmpty());
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        decline.setOnClickListener(view -> {
+            String message = reason.getText().toString().trim();
+            if (message.isEmpty() || message.length() > 240) return;
+            dialog.dismiss();
+            submit(order, "DECLINE", message);
+        });
     }
 
     private void submit(String order, String action, String reason) {
