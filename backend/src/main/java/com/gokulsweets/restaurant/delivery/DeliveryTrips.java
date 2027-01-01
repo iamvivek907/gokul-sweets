@@ -379,7 +379,7 @@ SELECT EXISTS (SELECT 1 FROM delivery_branch_offer_rollout WHERE branch_id=? AND
                 if (Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND"
-                                    + " state IN ('OFFERED','ACCEPTED'))",
+                                        + " state IN ('OFFERED','ACCEPTED'))",
                                 Boolean.class,
                                 rider.riderId()))) return false;
                 long now = System.nanoTime();
