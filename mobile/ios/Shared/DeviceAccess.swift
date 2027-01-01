@@ -96,8 +96,8 @@ enum DeviceAPI {
         query: [URLQueryItem] = []
     ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 5
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = path.contains("/otp/") ? 20 : 5
+        config.timeoutIntervalForResource = path.contains("/otp/") ? 25 : 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: EnvironmentProbe.RejectRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
