@@ -491,7 +491,7 @@ public final class MainActivity extends Activity {
                         || label.equals("Accept offer")
                         || label.equals("Find available deliveries")
                         || label.equals("Navigate to customer")
-                        || label.equals("Show branch pickup code")
+                        || label.equals("Enter branch pickup code")
                         || label.equals("Confirm delivered"));
         WorkspaceStyle.add(content, button, 8);
         return button;
@@ -986,7 +986,7 @@ public final class MainActivity extends Activity {
                         8);
             }
             if ("ACCEPTED".equals(state)) {
-                action(card, "Show branch pickup code", () -> showPickupCode(token, id));
+                action(card, "Enter branch pickup code", () -> enterBranchPickupCode(token, id));
             }
             if ("IN_PROGRESS".equals(state)) {
                 var forecast = new TextView(this);
@@ -1139,6 +1139,31 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void enterBranchPickupCode(String token, String trip) {
+        if (busy || !foreground || !token.equals(vault.read())) return;
+        var code = new EditText(this);
+        code.setHint("6-digit code from shop staff");
+        code.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        code.setSaveEnabled(false);
+        code.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
+        pickupCodeDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Confirm branch pickup")
+                .setMessage("Enter the code from staff after checking the packages.")
+                .setView(code).setNegativeButton("Cancel", null)
+                .setPositiveButton("Confirm", ( dialog, which) -> {
+                    String entered = code.getText().toString();
+                    code.setText("");
+                    if (!entered.matches("[0-9]{6}")) {
+                        status.setText("Enter the six-digit branch pickup code.");
+                        return;
+                    }
+                    try {
+                        tripRequest(token, "rider/trips/" + trip + "/confirm-pickup",
+                                new JSONObject().put("code", entered));
+                    } catch (Exception ignored) {}
+                }).show();
+    }
+
     private void showPickupCode(String token, String trip) {
         if (busy || !foreground || !token.equals(vault.read())) return;
         busy = true;
@@ -1236,6 +1261,8 @@ public final class MainActivity extends Activity {
                                                     && (e.status == 400 || e.status == 409))
                                             ? "Delivery not confirmed. Check the code and delivery"
                                                     + " window, or contact your supervisor."
+                                            : path.endsWith("/confirm-pickup") && (e.status == 400 || e.status == 409)
+                                                    ? "Pickup not confirmed. Check the code from shop staff."
                                             : path.endsWith("/find-available") && e.status == 409
                                                     ? "No eligible delivery offer right now. Try again shortly."
                                                     : "Decision rejected. Check the refreshed trip before"
