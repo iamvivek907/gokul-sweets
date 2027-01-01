@@ -75,8 +75,8 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
                     deviceHash,
                     String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000)));
             return jdbc.queryForObject(
-                    "SELECT CASE WHEN failed_attempts<5 AND NOT staff_issued THEN code END,expires_at"
-                            + " FROM delivery_trip_pickup_codes WHERE trip_id=?",
+                    "SELECT CASE WHEN failed_attempts<5 AND NOT staff_issued THEN code"
+                            + " END,expires_at FROM delivery_trip_pickup_codes WHERE trip_id=?",
                     (rs, row) ->
                             new PickupCode(rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
                     trip);
@@ -105,7 +105,8 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
 """,
                     String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000)),
                     trip);
-            return jdbc.query(
+            return jdbc
+                    .query(
                             """
 SELECT CASE WHEN p.failed_attempts<5 AND p.staff_issued THEN p.code END,p.expires_at
 FROM delivery_trip_pickup_codes p JOIN delivery_trips t ON t.id=p.trip_id
@@ -114,11 +115,16 @@ WHERE p.trip_id=? AND t.state='ACCEPTED' AND NOT t.pending_revision AND r.active
   AND NOT d.revoked AND d.shift IN ('ACTIVE','PAUSED') AND d.expires_at>clock_timestamp()
   AND d.token_hash=p.device_hash AND p.expires_at>clock_timestamp()
 """,
-                            (rs, row) -> new PickupCode(rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
+                            (rs, row) ->
+                                    new PickupCode(
+                                            rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
                             trip)
                     .stream()
                     .findFirst()
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Pickup code unavailable."));
+                    .orElseThrow(
+                            () ->
+                                    new ResponseStatusException(
+                                            HttpStatus.CONFLICT, "Pickup code unavailable."));
         } finally {
             MethodTiming.finish(started, DeliveryTripPickupCodes.class, "issueStaff(UUID)");
         }
@@ -150,8 +156,7 @@ WHERE p.trip_id=? AND t.state='ACCEPTED' AND NOT t.pending_revision AND r.active
                 MethodTiming.start(DeliveryTripPickupCodes.class, "consume(UUID,String,boolean)");
         try {
             if (code == null || !code.matches("[0-9]{6}")) {
-                throw new PickupCodeRejectedException(
-                        "Enter the six-digit branch pickup code.");
+                throw new PickupCodeRejectedException("Enter the six-digit branch pickup code.");
             }
             int consumed =
                     jdbc.update(
@@ -186,13 +191,13 @@ RETURNING failed_attempts
                                     trip,
                                     staffIssued))) {
                 throw new PickupCodeRejectedException(
-                        "Too many tries. Check when a new pickup code is"
-                                + " available.");
+                        "Too many tries. Check when a new pickup code is" + " available.");
             }
             throw new PickupCodeRejectedException(
                     "Pickup code incorrect or expired. Ask for the current pickup code.");
         } finally {
-            MethodTiming.finish(started, DeliveryTripPickupCodes.class, "consume(UUID,String,boolean)");
+            MethodTiming.finish(
+                    started, DeliveryTripPickupCodes.class, "consume(UUID,String,boolean)");
         }
     }
 }
