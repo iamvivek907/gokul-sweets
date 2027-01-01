@@ -78,11 +78,13 @@ public class WorkforcePhoneOtpController {
                 MethodTiming.start(
                         WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
         try {
-            var connection = connections.resolve(request);
-            if (!connection.secure()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-            return connection.sourceAddress();
-        } catch (IllegalStateException invalid) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            try {
+                var connection = connections.resolve(request);
+                if (!connection.secure()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                return connection.sourceAddress();
+            } catch (IllegalStateException invalid) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            }
         } finally {
             MethodTiming.finish(
                     started, WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
