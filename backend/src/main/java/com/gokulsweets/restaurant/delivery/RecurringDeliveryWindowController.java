@@ -63,4 +63,22 @@ public class RecurringDeliveryWindowController {
                     "save(long,long,RecurringDeliveryWindows.Configuration)");
         }
     }
+
+    /** Explicitly recovers archived-zone rider availability for an existing legacy schedule. */
+    @PostMapping("/{templateId}/recover-legacy")
+    public int recoverLegacy(
+            @PathVariable long branchId, @PathVariable long zoneId, @PathVariable long templateId) {
+        long started =
+                MethodTiming.start(
+                        RecurringDeliveryWindowController.class, "recoverLegacy(long,long,long)");
+        try {
+            authorization.requireBranchAccess(branchId);
+            return recurring.recoverLegacy(branchId, zoneId, templateId);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    RecurringDeliveryWindowController.class,
+                    "recoverLegacy(long,long,long)");
+        }
+    }
 }

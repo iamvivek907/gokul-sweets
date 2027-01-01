@@ -312,6 +312,103 @@ class ValhallaTopologyRoutingTest {
         }
     }
 
+    @Test
+    void distantRiderAndFailedBlocksDoNotDiscardVerifiedLocalLegs() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var errorCode = new java.util.concurrent.atomic.AtomicInteger(154);
+        server.createContext(
+                "/sources_to_targets",
+                exchange -> {
+                    var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+                    var source = input.path("sources");
+                    var target = input.path("targets");
+                    boolean distant = false;
+                    for (var a : source)
+                        for (var b : target)
+                            if (Math.abs(a.path("lon").asDouble() - b.path("lon").asDouble()) > 2)
+                                distant = true;
+                    int status = distant ? (errorCode.get() == 503 ? 503 : 400) : 200;
+                    Object body;
+                    if (distant) {
+                        body =
+                                Map.of(
+                                        "error_code",
+                                        errorCode.get(),
+                                        "error",
+                                        "matrix request rejected");
+                    } else {
+                        var rows = new java.util.ArrayList<List<Map<String, Object>>>();
+                        for (int i = 0; i < source.size(); i++) {
+                            var row = new java.util.ArrayList<Map<String, Object>>();
+                            for (int j = 0; j < target.size(); j++) {
+                                var a = source.get(i);
+                                var b = target.get(j);
+                                row.add(
+                                        Map.of(
+                                                "from_index",
+                                                i,
+                                                "to_index",
+                                                j,
+                                                "time",
+                                                300,
+                                                "distance",
+                                                2,
+                                                "begin_lat",
+                                                a.path("lat").asDouble(),
+                                                "begin_lon",
+                                                a.path("lon").asDouble(),
+                                                "end_lat",
+                                                b.path("lat").asDouble(),
+                                                "end_lon",
+                                                b.path("lon").asDouble()));
+                            }
+                            rows.add(row);
+                        }
+                        body = Map.of("units", "kilometers", "sources_to_targets", rows);
+                    }
+                    byte[] bytes = MAPPER.writeValueAsBytes(body);
+                    exchange.sendResponseHeaders(status, bytes.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(bytes);
+                    }
+                });
+        server.start();
+        try {
+            var settings = mock(RoadTopologySettings.class);
+            when(settings.ready()).thenReturn(true);
+            when(settings.verified()).thenReturn(true);
+            when(settings.costing()).thenReturn("motor_scooter");
+            when(settings.routingUrl())
+                    .thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
+            var adapter = new DispatchTravelMatrix(new ValhallaTopologyRouting(settings, MAPPER));
+            ReflectionTestUtils.setField(adapter, "routingUrl", "");
+            var points =
+                    List.of(
+                            new DispatchTravelMatrix.Point(26, 84),
+                            new DispatchTravelMatrix.Point(26, 84.01),
+                            new DispatchTravelMatrix.Point(26, 90));
+            for (int code : List.of(154, 170, 171, 442)) {
+                errorCode.set(code);
+                var result = adapter.compute(points);
+                assertThat(result.canOffer()).isTrue();
+                assertThat(result.matrix().seconds()[0][1]).isEqualTo(375);
+                assertThat(result.matrix().seconds()[1][0]).isEqualTo(375);
+                assertThat(result.matrix().seconds()[2][0]).isEqualTo(-1);
+            }
+            var multiBlock =
+                    new java.util.ArrayList<>(java.util.Collections.nCopies(12, points.getFirst()));
+            multiBlock.set(1, points.get(1));
+            multiBlock.add(points.getLast());
+            errorCode.set(503);
+            var result = adapter.compute(multiBlock);
+            assertThat(result.canOffer()).isTrue();
+            assertThat(result.matrix().seconds()[0][1]).isEqualTo(375);
+            assertThat(result.matrix().seconds()[12][0]).isEqualTo(-1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static JsonNode trip(String shape) {
         return MAPPER.valueToTree(
                 Map.of(

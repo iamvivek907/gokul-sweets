@@ -19,6 +19,8 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
+    let savedSchedule = null;
+    let recoverCalls = 0;
     let removeCalls = 0;
     let removeConflict = true;
     let remoteRemoval = false;
@@ -96,9 +98,14 @@ try {
                 saves++;
                 requestStarted();
                 await saveResponse;
-                return json({id:99, zoneId:11, ...request.postDataJSON()});
+                savedSchedule = {id:99, zoneId:11, ...request.postDataJSON()};
+                return json(savedSchedule);
             }
-            return json([]);
+            return json(savedSchedule ? [savedSchedule] : []);
+        }
+        if (path === branch + "/delivery-zones/11/recurring-windows/99/recover-legacy" && request.method() === "POST") {
+            recoverCalls++;
+            return json(2);
         }
         return json([]);
     });
@@ -201,6 +208,18 @@ try {
     assert.equal(refreshedZoneReads,1);
     assert.equal(await page.getByRole("button",{name:"Remove delivery zone Market Road"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Remove delivery zone Main Road"}).count(),1);
+    await page.getByRole("button",{name:"Delivery schedule for Main Road"}).click();
+    await region.getByText("Recover older windows",{exact:true}).click();
+    const recover = region.getByRole("button",{name:"Recover available riders"});
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.dismiss());
+    await recover.click();
+    assert.equal(recoverCalls,0);
+    page.removeAllListeners("dialog");
+    page.on("dialog",dialog=>void dialog.accept());
+    await recover.click();
+    await region.getByText("Recovered 2 rider availability entries in older windows.").waitFor();
+    assert.equal(recoverCalls,1);
     console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();

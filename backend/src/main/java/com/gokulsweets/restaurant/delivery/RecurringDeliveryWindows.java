@@ -279,7 +279,42 @@ RETURNING id
         final long __gokulMethodStartedNanos =
                 MethodTiming.start(RecurringDeliveryWindows.class, "materialize(long)");
         try {
-            if (!enabled()) return;
+            materializeWindows(templateId, false);
+        } finally {
+            MethodTiming.finish(
+                    __gokulMethodStartedNanos, RecurringDeliveryWindows.class, "materialize(long)");
+        }
+    }
+
+    /** Explicit, branch-scoped recovery for future pre-provenance windows only. */
+    @Transactional
+    public int recoverLegacy(long branchId, long zoneId, long templateId) {
+        long started =
+                MethodTiming.start(RecurringDeliveryWindows.class, "recoverLegacy(long,long,long)");
+        try {
+            requireEnabled();
+            zoneHours(branchId, zoneId, true);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_recurring_windows WHERE id=? AND"
+                                + " zone_id=? AND active)",
+                            Boolean.class,
+                            templateId,
+                            zoneId))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            return materializeWindows(templateId, true);
+        } finally {
+            MethodTiming.finish(
+                    started, RecurringDeliveryWindows.class, "recoverLegacy(long,long,long)");
+        }
+    }
+
+    /** Generates new windows or explicitly recovers older ones under the same locks. */
+    private int materializeWindows(long templateId, boolean legacyOnly) {
+        long started =
+                MethodTiming.start(
+                        RecurringDeliveryWindows.class, "materializeWindows(long,boolean)");
+        try {
+            if (!enabled()) return 0;
             // Match the editor's zone -> template -> rider lock order. The window insert
             // also needs a foreign-key lock on the zone.
             var zones =
@@ -291,9 +326,9 @@ RETURNING id
                             """,
                             Long.class,
                             templateId);
-            if (zones.isEmpty()) return;
+            if (zones.isEmpty()) return 0;
             var t = read(templateId, true);
-            if (t == null || !t.active()) return;
+            if (t == null || !t.active()) return 0;
             // Lock riders in stable order before checking overlaps. Manual rider assignment
             // also locks the rider row. Disabled riders are never counted by the automation.
             var riders =
@@ -307,6 +342,7 @@ RETURNING id
                             """,
                             Long.class,
                             templateId);
+            int recovered = 0;
             LocalDate today = LocalDate.now(inventoryClock);
             LocalTime now = LocalTime.now(inventoryClock);
             for (int offset = 0; offset < 7; offset++) {
@@ -331,6 +367,10 @@ AND w.starts_at<? AND w.ends_at>?)
                                     t.startsAt()))) eligible.add(rider);
                 }
                 if (eligible.isEmpty()) continue;
+                if (legacyOnly) {
+                    recovered += reconcileArchivedRiders(t, date, eligible, true);
+                    continue;
+                }
                 var windows =
                         jdbc.queryForList(
                                 """
@@ -361,21 +401,23 @@ RETURNING id
                                 rider,
                                 windows.getFirst());
                 } else {
-                    reconcileArchivedRiders(t, date, eligible);
+                    reconcileArchivedRiders(t, date, eligible, false);
                 }
             }
+            return recovered;
         } finally {
             MethodTiming.finish(
-                    __gokulMethodStartedNanos, RecurringDeliveryWindows.class, "materialize(long)");
+                    started, RecurringDeliveryWindows.class, "materializeWindows(long,boolean)");
         }
     }
 
-    /** Only fill missing rider rows on an unpaused, future, automatically managed window. */
-    private void reconcileArchivedRiders(Template t, LocalDate date, List<Long> eligible) {
+    /** Fills missing rider rows on future managed windows or explicitly approved legacy windows. */
+    private int reconcileArchivedRiders(
+            Template t, LocalDate date, List<Long> eligible, boolean legacyOnly) {
         long started =
                 MethodTiming.start(
                         RecurringDeliveryWindows.class,
-                        "reconcileArchivedRiders(Template,LocalDate,List<Long>)");
+                        "reconcileArchivedRiders(Template,LocalDate,List<Long>,boolean)");
         try {
             var targets =
                     jdbc.queryForList(
@@ -383,7 +425,8 @@ RETURNING id
 SELECT w.id FROM delivery_capacity_windows w
 JOIN delivery_zones z ON z.id=w.zone_id JOIN branches b ON b.id=z.branch_id
 WHERE w.zone_id=? AND w.service_date=? AND w.starts_at=? AND w.ends_at=?
-AND w.recurring_managed AND NOT w.paused AND z.active AND NOT z.rider_paused
+AND ((? AND w.recurring_legacy AND NOT w.recurring_managed) OR (NOT ? AND w.recurring_managed))
+AND NOT w.paused AND z.active AND NOT z.rider_paused
 AND z.archived_at IS NULL AND b.active AND b.operational
 AND b.opening_time IS NOT NULL AND b.closing_time IS NOT NULL
 AND greatest(z.opens_at,b.opening_time)<=w.starts_at AND least(z.closes_at,b.closing_time)>=w.ends_at
@@ -393,8 +436,10 @@ FOR NO KEY UPDATE OF w
                             t.zoneId(),
                             date,
                             t.startsAt(),
-                            t.endsAt());
-            if (targets.isEmpty()) return;
+                            t.endsAt(),
+                            legacyOnly,
+                            legacyOnly);
+            if (targets.isEmpty()) return 0;
             long target = targets.getFirst();
             int added = 0;
             for (long rider : eligible) {
@@ -432,11 +477,15 @@ WHERE w.id=?
 """,
                         t.riderCapacity(),
                         target);
+            // Retain legacy provenance until the administrator explicitly edits the window.
+            // Recovery remains idempotent and never converts it into an automatically managed
+            // window.
+            return added;
         } finally {
             MethodTiming.finish(
                     started,
                     RecurringDeliveryWindows.class,
-                    "reconcileArchivedRiders(Template,LocalDate,List<Long>)");
+                    "reconcileArchivedRiders(Template,LocalDate,List<Long>,boolean)");
         }
     }
 }

@@ -146,7 +146,7 @@ INSERT INTO delivery_capacity_windows (zone_id, service_date, starts_at, ends_at
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (zone_id, service_date, starts_at, ends_at) DO UPDATE SET
     rider_capacity = EXCLUDED.rider_capacity, paused = EXCLUDED.paused,
-    recurring_managed = false, updated_at = CURRENT_TIMESTAMP
+    recurring_managed = false, recurring_legacy = false, updated_at = CURRENT_TIMESTAMP
 WHERE delivery_capacity_windows.reserved_count <= EXCLUDED.rider_capacity
 RETURNING id, reserved_count
 """,

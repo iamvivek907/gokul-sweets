@@ -197,7 +197,7 @@ export default function DeliveryTripBoard({path,authorization,canDispatch,canRes
         </label>
         {filter&&matching.length===0&&<p role="status" className="text-sm">No matching trips.</p>}
         {proposal&&<div className="rounded-xl border border-[#e8ded6] bg-white p-4">
-            <div className="flex items-center justify-between gap-2"><h3 className="font-bold">Proposed trips</h3><span className="text-sm text-stone-700">{proposal.roadBased?"Road routes":"Estimated routes"}</span></div>
+            <div className="flex items-center justify-between gap-2"><h3 className="font-bold">Proposed trips</h3><span className="text-sm text-stone-700">{proposal.canOffer && !proposal.plan.trips.length && !proposal.roadBased ? "No trips ready" : proposal.roadBased ? "Road routes" : "Estimated routes"}</span></div>
             <p className="mt-1 text-sm">{proposal.plan.candidates} feasible routes evaluated</p>
             {proposal.plan.trips.map(trip=><div key={trip.riderId} className="mt-3 border-t pt-3">
                 <div className="flex flex-wrap justify-between gap-2"><strong>{trip.stops.length} {trip.stops.length===1?"order":"orders"} · Rider #{trip.riderId}</strong><span>{(trip.metres/1000).toFixed(1)} km · {money(trip.payout)} est. payout</span></div>

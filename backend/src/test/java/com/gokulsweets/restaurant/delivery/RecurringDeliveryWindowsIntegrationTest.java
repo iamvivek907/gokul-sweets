@@ -255,7 +255,8 @@ SELECT id FROM delivery_capacity_windows WHERE zone_id=? ORDER BY service_date
                         day.plusDays(3), LocalTime.of(10, 0), LocalTime.of(11, 0), 1, false));
         // Simulates a window created before ownership provenance existed.
         jdbc.update(
-                "UPDATE delivery_capacity_windows SET recurring_managed=false WHERE id=?",
+                "UPDATE delivery_capacity_windows SET recurring_managed=false,"
+                    + " recurring_legacy=true WHERE id=?",
                 windows.get(4));
 
         zoneService.archive(branch, oldZone);
@@ -294,6 +295,25 @@ SELECT available FROM delivery_rider_availability WHERE rider_id=? AND window_id
                                 freed,
                                 windows.get(1)))
                 .isFalse();
+        assertThat(recurring.recoverLegacy(branch, target, replacement.id())).isEqualTo(1);
+        assertThat(recurring.recoverLegacy(branch, target, replacement.id())).isZero();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT rider_capacity FROM delivery_capacity_windows WHERE"
+                                    + " zone_id=? ORDER BY service_date",
+                                Integer.class,
+                                target))
+                .containsExactly(2, 1, 1, 1, 2, 2, 2);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT recurring_managed FROM delivery_capacity_windows WHERE"
+                                    + " id=?",
+                                Boolean.class,
+                                windows.get(4)))
+                .isFalse();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> recurring.recoverLegacy(branch, target, old.id()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 
     private int count(long zone) {

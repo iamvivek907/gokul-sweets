@@ -129,19 +129,35 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
             var accessCache = new HashMap<AccessPair, RouteAttempt>();
             var locations = points.stream().map(ValhallaTopologyRouting::location).toList();
-            for (int i = 0; i < n; i += MATRIX_BLOCK) {
-                for (int j = 0; j < n; j += MATRIX_BLOCK) {
-                    if (!matrixBlock(
-                            points,
-                            locations,
-                            result,
-                            accessCache,
-                            deadline,
-                            i,
-                            Math.min(i + MATRIX_BLOCK, n),
-                            j,
-                            Math.min(j + MATRIX_BLOCK, n))) return Optional.empty();
+            boolean complete = true;
+            // Branch-connected legs are essential for any trip. Give them priority
+            // over optional inter-order legs when the shared request budget is exhausted.
+            for (int phase = 0; phase < 2; phase++) {
+                for (int i = 0; i < n; i += MATRIX_BLOCK) {
+                    for (int j = 0; j < n; j += MATRIX_BLOCK) {
+                        if ((phase == 0) != (i == 0 || j == 0)) continue;
+                        complete &=
+                                matrixBlock(
+                                        points,
+                                        locations,
+                                        result,
+                                        accessCache,
+                                        deadline,
+                                        i,
+                                        Math.min(i + MATRIX_BLOCK, n),
+                                        j,
+                                        Math.min(j + MATRIX_BLOCK, n));
+                    }
                 }
+            }
+            if (!complete) {
+                // A failed block must not discard independently verified legs. Unknown legs
+                // remain null and can never be used by the optimizer.
+                for (int i = 0; i < n; i++)
+                    for (int j = 0; j < n; j++)
+                        if (!points.get(i).equals(points.get(j)) && result[i][j] != null)
+                            return Optional.of(result);
+                return Optional.empty();
             }
             return Optional.of(result);
         } finally {
@@ -192,7 +208,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                 if (!response.unreachable()) return false;
                 if (last - first > 1 && last - first >= targetLast - targetFirst) {
                     int middle = first + (last - first) / 2;
-                    return matrixBlock(
+                    boolean firstHalf =
+                            matrixBlock(
                                     points,
                                     locations,
                                     result,
@@ -201,8 +218,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     first,
                                     middle,
                                     targetFirst,
-                                    targetLast)
-                            && matrixBlock(
+                                    targetLast);
+                    boolean secondHalf =
+                            matrixBlock(
                                     points,
                                     locations,
                                     result,
@@ -212,10 +230,12 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     last,
                                     targetFirst,
                                     targetLast);
+                    return firstHalf && secondHalf;
                 }
                 if (targetLast - targetFirst > 1) {
                     int middle = targetFirst + (targetLast - targetFirst) / 2;
-                    return matrixBlock(
+                    boolean firstHalf =
+                            matrixBlock(
                                     points,
                                     locations,
                                     result,
@@ -224,8 +244,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     first,
                                     last,
                                     targetFirst,
-                                    middle)
-                            && matrixBlock(
+                                    middle);
+                    boolean secondHalf =
+                            matrixBlock(
                                     points,
                                     locations,
                                     result,
@@ -235,6 +256,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     last,
                                     middle,
                                     targetLast);
+                    return firstHalf && secondHalf;
                 }
                 if (points.get(first).equals(points.get(targetFirst)))
                     result[first][targetFirst] = new Ride(0, 0);
@@ -252,6 +274,13 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     var cell = row.get(j - targetFirst);
                     if (cell.path("from_index").asInt(-1) != i - first
                             || cell.path("to_index").asInt(-1) != j - targetFirst) return false;
+                }
+            }
+            for (int i = first; i < last; i++) {
+                var row = rows.get(i - first);
+                for (int j = targetFirst; j < targetLast; j++) {
+                    if (System.nanoTime() >= deadline) return false;
+                    var cell = row.get(j - targetFirst);
                     if (points.get(i).equals(points.get(j))) {
                         result[i][j] = new Ride(0, 0);
                         continue;
@@ -715,11 +744,21 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     return new RoutingResponse(Optional.empty(), false, false);
                 if (response.statusCode() != 200) {
                     if (response.statusCode() == 400) {
-                        String error = mapper.readTree(response.body()).path("error").asText();
+                        var failure = mapper.readTree(response.body());
+                        String error = failure.path("error").asText();
+                        int code = failure.path("error_code").asInt(-1);
                         boolean missing = "No suitable edges near location".equals(error);
                         boolean disconnected = "No path could be found for input".equals(error);
                         return new RoutingResponse(
-                                Optional.empty(), missing, missing || disconnected);
+                                Optional.empty(),
+                                missing,
+                                missing
+                                        || disconnected
+                                        || ("/sources_to_targets".equals(path)
+                                                && (code == 154
+                                                        || code == 170
+                                                        || code == 171
+                                                        || code == 442)));
                     }
                     return new RoutingResponse(Optional.empty(), false, false);
                 }

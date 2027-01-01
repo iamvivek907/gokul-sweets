@@ -554,6 +554,8 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
             Map<Long, PickupPosition> positions = new HashMap<>();
             for (var r : riders) {
                 if (r.lat() == null || r.lon() == null) continue;
+                Set<Long> eligible = eligibility.getOrDefault(r.id(), Set.of());
+                if (eligible.isEmpty()) continue;
                 // A dispatched rider can be reserved for a future pickup only after its planned
                 // return.
                 if (r.returnAt() != null && r.returnAt() <= now) continue;
@@ -568,7 +570,6 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
                         r.id(),
                         new PickupPosition(
                                 origin.getFirst(), points.get(point), r.returnAt() != null));
-                Set<Long> eligible = eligibility.getOrDefault(r.id(), Set.of());
                 available.add(
                         new TripOptimizer.Rider(
                                 r.id(),
@@ -577,6 +578,21 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
                                 Math.max(1, capacity),
                                 eligible,
                                 r.earnings()));
+            }
+            if (inputs.isEmpty() || available.isEmpty()) {
+                var unserved = inputs.stream().map(TripOptimizer.Order::id).toList();
+                var needsAttention = new ArrayList<>(attention);
+                needsAttention.addAll(unserved);
+                return new PlanningPage(
+                        new Proposal(
+                                new TripOptimizer.Plan(List.of(), unserved, 0),
+                                false,
+                                true,
+                                List.copyOf(deferred),
+                                List.copyOf(needsAttention),
+                                replacement == null && hasRevisionCandidates(branch)),
+                        fetched == 60 && !riders.isEmpty(),
+                        Map.copyOf(positions));
             }
             var matrix = routing.compute(points);
             var mandatory =
