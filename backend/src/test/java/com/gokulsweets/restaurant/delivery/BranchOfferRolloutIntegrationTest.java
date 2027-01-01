@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
+import java.util.List;
 
 @SpringBootTest
 @Transactional
@@ -68,11 +69,14 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
         var flags = new EnhancementProperties();
         flags.setDeliveryDispatchPilot(true);
         flags.setDeliveryEconomics(true);
+        var devices = mock(RiderDevices.class);
+        when(devices.workspace("fixture")).thenReturn(new RiderDevices.Workspace(
+                rider, branch, "Drill rider", "ACTIVE", List.of(), "FRESH"));
         var service =
                 new DeliveryTrips(
                         jdbc,
                         auth,
-                        mock(RiderDevices.class),
+                        devices,
                         mock(TripOptimizer.class),
                         mock(DispatchTravelMatrix.class),
                         new TransactionTemplate(transactions),
@@ -82,6 +86,8 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
         ReflectionTestUtils.setField(service, "automatic", true);
 
         assertThat(service.offerRollout(branch).automated()).isFalse();
+        assertThatThrownBy(() -> service.findAvailableOffer("fixture"))
+                .hasMessageContaining("Self-service offers are not enabled");
         service.offerAutomatically(branch);
         assertThat(
                         jdbc.queryForObject(
@@ -96,6 +102,12 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
                                 .automated())
                 .isTrue();
         verify(auth).requirePermission(PermissionName.BRANCH_MANAGE);
+        // An already assigned rider cannot generate another offer.
+        assertThat(service.findAvailableOffer("fixture")).isFalse();
+        when(devices.workspace("fixture")).thenReturn(new RiderDevices.Workspace(
+                rider, branch, "Drill rider", "ACTIVE", List.of(), "STALE"));
+        assertThatThrownBy(() -> service.findAvailableOffer("fixture"))
+                .hasMessageContaining("fresh location");
 
         assertThatThrownBy(() -> service.changeOfferRollout(branch, true, "Stale approval", false))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
