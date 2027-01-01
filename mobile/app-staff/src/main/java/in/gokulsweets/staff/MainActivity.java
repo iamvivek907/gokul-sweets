@@ -998,95 +998,46 @@ public final class MainActivity extends Activity {
             WorkspaceStyle.add(sheet.content(), check, 4);
             checklist.add(check);
         }
-        WorkspaceStyle.add(
-                sheet.content(),
-                WorkspaceStyle.text(this, "Rider’s pickup code", 22, WorkspaceStyle.INK, true),
-                16);
-        var code = new EditText(this);
-        code.setHint("Enter the rider’s 6-digit code");
-        code.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        code.setSaveEnabled(false);
-        code.setFilters(
-                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
-        WorkspaceStyle.field(code, WorkspaceStyle.STAFF);
-        WorkspaceStyle.add(sheet.content(), code, 6);
+        var proof = WorkspaceStyle.text(
+                this, "Check each package, then generate the pickup code.", 18, WorkspaceStyle.INK, true);
+        WorkspaceStyle.add(sheet.content(), proof, 18);
         var current = sheet.dialog();
-        Button confirm = footerAction(sheet.footer(), "Confirm pickup", true, () -> {});
-        Runnable update =
-                () ->
-                        confirm.setEnabled(
-                                !handingOver
-                                        && code.getText().toString().matches("[0-9]{6}")
-                                        && checklist.stream()
-                                                .allMatch(
-                                                        android.widget.CompoundButton::isChecked));
-        for (var check : checklist)
-            check.setOnCheckedChangeListener((view, checked) -> update.run());
-        code.addTextChangedListener(
-                new android.text.TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
-
-                    @Override
-                    public void onTextChanged(CharSequence text, int start, int before, int count) {
-                        update.run();
-                    }
-
-                    @Override
-                    public void afterTextChanged(android.text.Editable text) {}
-                });
+        Button confirm = footerAction(sheet.footer(), "Generate pickup code", true, () -> {});
+        Runnable update = () -> confirm.setEnabled(
+                !handingOver && checklist.stream().allMatch(android.widget.CompoundButton::isChecked));
+        for (var check : checklist) check.setOnCheckedChangeListener((view, checked) -> {
+            proof.setText("Check each package, then generate the pickup code.");
+            update.run();
+        });
         update.run();
-        confirm.setOnClickListener(
-                view -> {
-                    String entered = code.getText().toString();
-                    if (!entered.matches("[0-9]{6}")) {
-                        code.setError("Enter the 6-digit pickup code.");
-                        return;
-                    }
-                    if (handingOver || !token.equals(vault.read())) return;
-                    handingOver = true;
-                    confirm.setEnabled(false);
-                    worker.execute(
-                            () -> {
-                                String feedback;
-                                try {
-                                    PrivateApi.request(
-                                            "staff/trips/" + trip + "/dispatch",
-                                            "POST",
-                                            token,
-                                            new JSONObject()
-                                                    .put("code", entered)
-                                                    .put("orderNumbers", new JSONArray(labels)),
-                                            null);
-                                    feedback = "Pickup confirmed.";
-                                } catch (PrivateApi.Rejected error) {
-                                    feedback =
-                                            error.status == 401 || error.status == 403
-                                                    ? "This device cannot confirm pickup. Ask a supervisor."
-                                                    : "Pickup was not confirmed. Refresh and check the trip and rider code.";
-                                } catch (Exception unclear) {
-                                    feedback =
-                                            "Pickup status is uncertain. Refresh before handing over packages.";
-                                }
-                                String message = feedback;
-                                runOnUiThread(
-                                        () -> {
-                                            handingOver = false;
-                                            current.dismiss();
-                                            if (isDestroyed()
-                                                    || !foreground
-                                                    || !token.equals(vault.read())) return;
-                                            android.widget.Toast.makeText(
-                                                            this,
-                                                            message,
-                                                            android.widget.Toast.LENGTH_LONG)
-                                                    .show();
-                                            cancelRequest();
-                                            loadQueue();
-                                        });
-                            });
+        confirm.setOnClickListener(view -> {
+            if (handingOver || !token.equals(vault.read())
+                    || !checklist.stream().allMatch(android.widget.CompoundButton::isChecked)) return;
+            handingOver = true;
+            confirm.setEnabled(false);
+            for (var check : checklist) check.setEnabled(false);
+            worker.execute(() -> {
+                String message;
+                try {
+                    var result = PrivateApi.request("staff/trips/" + trip + "/pickup-code",
+                            "POST", token, new JSONObject().put("orderNumbers", new JSONArray(labels)), null);
+                    String code = result.optString("code", "");
+                    message = code.matches("[0-9]{6}")
+                            ? code + "\nGive this code to the assigned rider in person. Valid for up to 5 minutes."
+                            : "Code unavailable. Wait for the previous code to expire and try again.";
+                } catch (Exception error) {
+                    message = "Could not generate a pickup code. Refresh the trip before retrying.";
+                }
+                String result = message;
+                runOnUiThread(() -> {
+                    handingOver = false;
+                    if (isDestroyed() || !foreground || !token.equals(vault.read()) || !current.isShowing()) return;
+                    proof.setText(result);
+                    for (var check : checklist) check.setEnabled(true);
+                    update.run();
                 });
+            });
+        });
     }
 
     private void resetQueue() {
