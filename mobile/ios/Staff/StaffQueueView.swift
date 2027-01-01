@@ -143,6 +143,7 @@ struct StaffQueueView: View {
                                                 }.buttonStyle(.borderless)
                                             }
                                         }
+                                        .controlSize(.large)
                                         .disabled(request != nil)
                                     }
                                 }
@@ -277,9 +278,9 @@ struct StaffQueueView: View {
         .alert("Decline paid order", isPresented: Binding(
             get: { declineOrder != nil }, set: { if !$0 { declineOrder = nil } }
         )) {
-            TextField("Reason for declining", text: $declineReason)
+            TextField("Reason for the customer", text: $declineReason)
             Button("Back", role: .cancel) { declineOrder = nil }
-            Button("Decline", role: .destructive) {
+            Button("Decline and refund", role: .destructive) {
                 if let order = declineOrder {
                     let reason = declineReason.trimmingCharacters(in: .whitespacesAndNewlines)
                     if reason.isEmpty || reason.count > 240 { status = "Enter a reason of up to 240 characters." }
@@ -287,7 +288,8 @@ struct StaffQueueView: View {
                 }
                 declineOrder = nil
             }
-        } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
+            .disabled(declineReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || declineReason.count > 240)
+        } message: { Text("The customer will receive this reason. A full refund will be requested.") }
     }
 
     private func loadDetail(_ order: String) async {
