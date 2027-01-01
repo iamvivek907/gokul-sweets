@@ -199,11 +199,23 @@ public class AdminBranchService {
             // Refresh under the exclusive branch lock: checkout/holds take a shared lock
             // before committing new delivery work. Do not change an in-flight trip origin.
             entityManager.refresh(branch, LockModeType.PESSIMISTIC_WRITE);
+            if (request.expectedUpdatedAt() != null
+                    && !request.expectedUpdatedAt().equals(branch.getUpdatedAt()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Branch settings changed. Reload before saving.");
             var coordinateOrder = Comparator.nullsFirst(Comparator.<BigDecimal>naturalOrder());
             boolean locationChanged =
                     coordinateOrder.compare(branch.getLatitude(), request.latitude()) != 0
                             || coordinateOrder.compare(branch.getLongitude(), request.longitude())
                                     != 0;
+            // Legacy clients may still edit ordinary fields, but never overwrite the pin
+            // without a current revision and explicit confirmation.
+            if (locationChanged
+                    && (request.expectedUpdatedAt() == null
+                            || !Boolean.TRUE.equals(request.locationConfirmed())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Reload the branch and confirm its location on the map before saving.");
             if (locationChanged && branchRepository.hasUnfinishedDeliveryWork(branchId))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
@@ -223,6 +235,7 @@ public class AdminBranchService {
                     request.openingTime(),
                     request.closingTime());
             Branch saved = branchRepository.saveAndFlush(branch);
+            entityManager.refresh(saved);
             log.info(
                     "Branch updated: branchId={}, code={}, updatedByStaffUserId={}",
                     saved.getId(),

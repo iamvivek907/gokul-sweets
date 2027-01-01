@@ -10,7 +10,7 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange, minimumZoom = 14, mapLabel, instruction}: {
+export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange, minimumZoom = 14, mapLabel, instruction, recenterRevision = 0, onUserInteraction}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
@@ -23,9 +23,12 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     minimumZoom?: number;
     mapLabel?: string;
     instruction?: string;
+    recenterRevision?: number;
+    onUserInteraction?: () => void;
 }) {
     const element = useRef<HTMLDivElement>(null);
     const picker = useRef(onPick);
+    const userInteraction = useRef(onUserInteraction);
     const startingCenter = useRef(center);
     const [initializationAttempt, setInitializationAttempt] = useState(0);
     const [map, setMap] = useState<{map: LeafletMap; overlay: LayerGroup; leaflet: typeof import("leaflet")}>();
@@ -39,6 +42,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const refreshVerification = useRef<(() => void) | null>(null);
     const pointLatitude = points[0]?.latitude, pointLongitude = points[0]?.longitude;
     useEffect(() => {picker.current = onPick;}, [onPick]);
+    useEffect(() => {userInteraction.current = onUserInteraction;}, [onUserInteraction]);
     useEffect(() => {verify.current = onVerificationChange;}, [onVerificationChange]);
     useEffect(() => {
         visiblePoint.current = pointLatitude == null || pointLongitude == null
@@ -49,6 +53,11 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     useEffect(() => {
         let stopped = false;
         let current: LeafletMap | undefined;
+        // Actual user input, not Leaflet's programmatic zoom/move events, cancels stale GPS.
+        const container = element.current;
+        const interacted = () => userInteraction.current?.();
+        const interactionEvents = ["pointerdown", "keydown", "wheel"];
+        interactionEvents.forEach(event => container?.addEventListener(event, interacted, {capture:true, passive:true}));
         void import("leaflet").then(leaflet => {
             if (stopped || !element.current) return;
             const start = startingCenter.current ?? INDIA;
@@ -95,6 +104,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
         }).catch(() => {if (!stopped) {stopped=true; pickReady.current=false; retryTiles.current=null; refreshVerification.current=null; current?.remove(); current=undefined; setMap(undefined); setCanPick(false); setImageryReady(false); setUnavailable(true);verify.current?.(null);}});
         return () => {stopped = true; pickReady.current = false; retryTiles.current = null;
+            interactionEvents.forEach(event => container?.removeEventListener(event, interacted, true));
             refreshVerification.current = null; verify.current?.(null); current?.remove();};
     }, [readOnly, initializationAttempt, minimumZoom]);
 
@@ -104,7 +114,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
         if (!map || centreLatitude == null || centreLongitude == null) return;
         // Saved addresses and a fresh GPS fix can arrive after the map has mounted.
         map.map.setView([centreLatitude, centreLongitude], Math.max(minimumZoom, map.map.getZoom()), {animate: false});
-    }, [map, centreLatitude, centreLongitude, minimumZoom]);
+    }, [map, centreLatitude, centreLongitude, minimumZoom, recenterRevision]);
 
     useEffect(() => {
         if (!map) return;

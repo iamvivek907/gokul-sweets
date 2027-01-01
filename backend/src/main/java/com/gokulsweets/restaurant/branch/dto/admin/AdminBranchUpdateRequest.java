@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 /**
@@ -21,6 +22,8 @@ import java.time.LocalTime;
  * @param longitude the longitude
  * @param openingTime the opening time
  * @param closingTime the closing time
+ * @param expectedUpdatedAt the branch revision loaded by the administrator
+ * @param locationConfirmed whether the administrator explicitly confirmed the map pin
  */
 public record AdminBranchUpdateRequest(
         @NotBlank @Size(max = 150) String name,
@@ -42,4 +45,6 @@ public record AdminBranchUpdateRequest(
         BigDecimal latitude,
         BigDecimal longitude,
         LocalTime openingTime,
-        LocalTime closingTime) {}
+        LocalTime closingTime,
+        LocalDateTime expectedUpdatedAt,
+        Boolean locationConfirmed) {}

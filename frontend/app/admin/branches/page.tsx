@@ -66,6 +66,8 @@ interface BranchFormState {
     closingTime: string;
 
     active: boolean;
+    expectedUpdatedAt: string | null;
+    locationConfirmed: boolean;
 }
 
 
@@ -94,7 +96,9 @@ const EMPTY_FORM: BranchFormState = {
 
     closingTime: "",
 
-    active: true
+    active: true,
+    expectedUpdatedAt: null,
+    locationConfirmed: false
 };
 
 
@@ -161,7 +165,9 @@ function toFormState(
                 : "",
 
         active:
-            branch.active
+            branch.active,
+        expectedUpdatedAt: branch.updatedAt ?? null,
+        locationConfirmed: false
     };
 }
 
@@ -717,6 +723,9 @@ export default function AdminBranchesPage() {
 
                 const request:
                     AdminBranchUpdateRequest = {
+
+                    expectedUpdatedAt: form.expectedUpdatedAt,
+                    locationConfirmed: form.locationConfirmed,
 
                     name:
                         form.name.trim(),
@@ -1903,7 +1912,7 @@ export default function AdminBranchesPage() {
                                                     value={form.latitude && form.longitude && Number.isFinite(Number(form.latitude)) && Number.isFinite(Number(form.longitude))
                                                         ? {latitude:Number(form.latitude),longitude:Number(form.longitude)} : null}
                                                     disabled={saving}
-                                                    onConfirm={point => setForm(previous => ({...previous, latitude:String(point.latitude), longitude:String(point.longitude)}))}
+                                                    onConfirm={point => setForm(previous => ({...previous, latitude:String(point.latitude), longitude:String(point.longitude), locationConfirmed:true}))}
                                                 />
                                             </div>
 

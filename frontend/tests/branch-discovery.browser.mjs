@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {mkdir} from 'node:fs/promises';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??'playwright');
 const browser=await chromium.launch({headless:true}),base=process.env.BROWSER_BASE??'http://127.0.0.1:3311';
-const branch={id:1,code:'TEST',name:'Test Gokul branch',active:true,address:'Test address',city:'Test city',phone:'9000000000',openingTime:'08:00:00',closingTime:'22:00:00',pickupAvailable:true,latitude:26.8500007,longitude:80.9400003};
+const branch={id:1,code:'TEST',name:'Test Gokul branch',active:true,address:'Test address',city:'Test city',phone:'9000000000',openingTime:'08:00:00',closingTime:'22:00:00',pickupAvailable:true,latitude:26.8500007,longitude:80.9400003,updatedAt:"2026-12-31T09:00:00"};
 const product=(id,name,categoryId,categoryName,price)=>({id,name,categoryId,categoryName,description:'Synthetic menu item',price,imageUrl:null,available:true,saleMode:'UNIT',minimumWeightGrams:null,weightStepGrams:null});
 const main=product(1,'Test meal',2,'Meals',340),addon=product(2,'Test sweet',1,'Sweets',140),drink=product(3,'Test drink',3,'Drinks',20);
 const offer={rebateId:1,code:'TESTSAVE',name:'Test spend saving',scope:'GENERAL',rebateType:'SLAB',description:null,rebateAmount:69,payableAfterRebate:293,minimumOrderAmount:100,maximumDiscountAmount:100,nextSlabMinimumOrderAmount:500,nextSlabRebateAmount:100,amountNeededForNextSlab:143};
@@ -38,7 +38,12 @@ try {
    else if(p==='/api/payments'){paymentCalls++;json={};}
    else if(p==='/api/admin/auth/me')json={staffId:1,username:'test',fullName:'Test admin',roleName:'OWNER_ADMIN',branchIds:[1],permissions:['BRANCH_MANAGE','MENU_MANAGE']};
    else if(p==='/api/admin/branches')json=[savedBranch];
-   else if(p==='/api/admin/branches/1' && req.method()==='PUT'){const input=req.postDataJSON();branchWrites++;savedBranch={...savedBranch,...input};json=savedBranch;}
+   else if(p==='/api/admin/branches/1' && req.method()==='PUT'){
+    const {expectedUpdatedAt,locationConfirmed,...input}=req.postDataJSON();
+    if(expectedUpdatedAt!==savedBranch.updatedAt)return route.fulfill({status:409,headers,json:{message:"Branch settings changed. Reload before saving."}});
+    if(input.latitude!==savedBranch.latitude||input.longitude!==savedBranch.longitude)assert.equal(locationConfirmed,true,"changing coordinates requires explicit map confirmation");
+    branchWrites++;savedBranch={...savedBranch,...input,updatedAt:`2026-12-31T09:00:0${branchWrites}`};json=savedBranch;
+   }
    else if(p==='/api/admin/branches/1/offerings') {
     if(req.method()==='PUT'){assert.equal(req.headers()['if-match'],String(version));if(conflict)return route.fulfill({status:409,json:{message:'Branch offerings changed. Reload before saving.'},headers});version++;}
     json={version,draft:[{title:'Draft offering',description:'Private draft description'}],published:[]};
@@ -94,6 +99,35 @@ try {
   const confirmEntrance=picker.getByRole("button",{name:"Confirm branch entrance"});
   const saveBranch=page.getByRole("button",{name:"Save Changes",exact:true});
   assert.equal(await saveBranch.isDisabled(),true,"cannot save while a map edit is open");
+  // Deterministic identical GPS fixes, with delayed callbacks controlled by the test.
+  await page.evaluate(()=>{window.branchGpsCallbacks=[];Object.defineProperty(navigator.geolocation,"getCurrentPosition",{configurable:true,value:success=>window.branchGpsCallbacks.push(success)});});
+  const map=picker.getByLabel("Branch entrance map");
+  const locate=picker.getByRole("button",{name:"Find my current location"});
+  const releaseGps=()=>page.evaluate(({latitude,longitude})=>{const callback=window.branchGpsCallbacks.shift();if(!callback)throw new Error("GPS request missing");callback({coords:{latitude,longitude,accuracy:5}});},branch);
+  const waitForPinOffset=(centred)=>page.waitForFunction(centred=>{
+    const map=document.querySelector('[aria-label="Branch entrance map"]');
+    const pin=map?.querySelector(".delivery-location-pin");
+    if(!map||!pin)return false;
+    const m=map.getBoundingClientRect(),p=pin.getBoundingClientRect();
+    const delta=Math.abs((p.left+p.width/2)-(m.left+m.width/2));
+    return centred?delta<5:delta>30;
+  },centred);
+  const dragMap=async()=>{
+    await map.scrollIntoViewIfNeeded();
+    const box=await map.boundingBox();assert.ok(box);
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();await page.mouse.move(box.x+box.width/2+70,box.y+box.height/2,{steps:12});await page.mouse.up();
+    await waitForPinOffset(false);
+  };
+  await locate.click();await releaseGps();await waitForPinOffset(true);
+  await dragMap();
+  await locate.click();await releaseGps();await waitForPinOffset(true);
+  // A manual pan after requesting GPS must win over a delayed fix.
+  await locate.click();await dragMap();await releaseGps();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await waitForPinOffset(false);
+  assert.equal(await picker.getByText(/GPS accuracy/).count(),0);
+  await locate.click();await releaseGps();await waitForPinOffset(true);
   await confirmEntrance.click();
   assert.equal(branchWrites,0,"review confirmation does not write");
   await saveBranch.click();
@@ -121,6 +155,18 @@ try {
   await page.getByText("Branch Test Gokul branch updated successfully.").waitFor();
   assert.equal(branchWrites,2);
   assert.ok(savedBranch.latitude!==branch.latitude || savedBranch.longitude!==branch.longitude);
+  // Another administrator moves the pin while this form still has its older revision.
+  await page.waitForFunction(()=>[...document.querySelectorAll("button")].some(b=>b.textContent?.trim()==="Save Changes"&&!b.disabled));
+  savedBranch={...savedBranch,latitude:26.851,longitude:80.941,updatedAt:"2026-12-31T09:00:09"};
+  await saveBranch.click();
+  await page.getByText("Branch settings changed. Reload before saving.").waitFor();
+  assert.equal(branchWrites,2,"stale form is rejected instead of restoring the old pin");
+  await page.getByRole("button",{name:"Refresh",exact:true}).click();
+  await saveBranch.click();
+  await page.getByText("Branch Test Gokul branch updated successfully.").waitFor();
+  assert.equal(branchWrites,3);
+  assert.equal(savedBranch.latitude,26.851);
+  assert.equal(savedBranch.longitude,80.941);
   await page.getByLabel('Offering 1 title',{exact:true}).fill('Updated draft');conflict=true;await page.getByRole('button',{name:'Save offerings draft'}).click();await page.getByRole('alert').filter({hasText:'changed'}).waitFor();assert.equal(version,0);
   await context.close();
  }

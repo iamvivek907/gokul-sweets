@@ -84,9 +84,11 @@ INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amo
                         new BigDecimal("26.85000070"),
                         new BigDecimal("80.9400003"),
                         null,
-                        null);
-        assertThat(adminBranches.updateBranch(branch, unchanged).name())
-                .isEqualTo("Renamed branch");
+                        null,
+                        adminBranches.getBranch(branch).updatedAt(),
+                        false);
+        var renamed = adminBranches.updateBranch(branch, unchanged);
+        assertThat(renamed.name()).isEqualTo("Renamed branch");
         var moved =
                 new AdminBranchUpdateRequest(
                         "Renamed branch",
@@ -99,7 +101,9 @@ INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amo
                         new BigDecimal("26.851"),
                         new BigDecimal("80.941"),
                         null,
-                        null);
+                        null,
+                        renamed.updatedAt(),
+                        true);
         assertThatThrownBy(() -> adminBranches.updateBranch(branch, moved))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Finish active delivery orders");
@@ -112,6 +116,115 @@ INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amo
         jdbc.update("UPDATE orders SET order_status='DELIVERED' WHERE id=?", order);
         assertThat(adminBranches.updateBranch(branch, moved).latitude())
                 .isEqualByComparingTo("26.851");
+    }
+
+    @Test
+    void concurrentBranchEditorsCannotRestoreOldPinWithoutFreshConfirmation() {
+        Long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches(code,name,latitude,longitude) VALUES (?,"
+                                + "'Branch',26.8500007,80.9400003) RETURNING id",
+                        Long.class,
+                        UUID.randomUUID().toString());
+        var staff = new StaffUser();
+        staff.setId(7L);
+        when(authorization.getCurrentStaff()).thenReturn(staff);
+        var first = adminBranches.getBranch(branch);
+        var second = adminBranches.getBranch(branch);
+        var moved =
+                adminBranches.updateBranch(
+                        branch,
+                        new AdminBranchUpdateRequest(
+                                "Branch",
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                new BigDecimal("26.851"),
+                                new BigDecimal("80.941"),
+                                null,
+                                null,
+                                first.updatedAt(),
+                                true));
+        assertThat(moved.updatedAt()).isNotEqualTo(second.updatedAt());
+        // Even a stale explicitly confirmed edit cannot replace the freshly published pin.
+        for (boolean confirmed : new boolean[] {false, true}) {
+            var stale =
+                    new AdminBranchUpdateRequest(
+                            "Stale name",
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            second.latitude(),
+                            second.longitude(),
+                            null,
+                            null,
+                            second.updatedAt(),
+                            confirmed);
+            assertThatThrownBy(() -> adminBranches.updateBranch(branch, stale))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("Branch settings changed");
+        }
+        var unconfirmed =
+                new AdminBranchUpdateRequest(
+                        "Stale name",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        second.latitude(),
+                        second.longitude(),
+                        null,
+                        null,
+                        moved.updatedAt(),
+                        false);
+        assertThatThrownBy(() -> adminBranches.updateBranch(branch, unconfirmed))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("confirm its location");
+        var legacy =
+                new AdminBranchUpdateRequest(
+                        "Stale name",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        second.latitude(),
+                        second.longitude(),
+                        null,
+                        null,
+                        null,
+                        false);
+        assertThatThrownBy(() -> adminBranches.updateBranch(branch, legacy))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("confirm its location");
+        var ordinary =
+                new AdminBranchUpdateRequest(
+                        "New name",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        moved.latitude(),
+                        moved.longitude(),
+                        null,
+                        null,
+                        moved.updatedAt(),
+                        false);
+        var saved = adminBranches.updateBranch(branch, ordinary);
+        assertThat(saved.name()).isEqualTo("New name");
+        assertThat(saved.latitude()).isEqualByComparingTo("26.851");
+        assertThat(saved.longitude()).isEqualByComparingTo("80.941");
     }
 
     @Test
