@@ -228,11 +228,17 @@ public class DeliveryTripController {
     @PostMapping("/api/mobile/v1/rider/trips/find-available")
     public ResponseEntity<Void> findAvailable(
             @RequestHeader(value = "Authorization", required = false) String bearer) {
-        if (!trips.findAvailableOffer(bearer))
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.CONFLICT,
-                    "No eligible delivery offer right now. Try again shortly.");
-        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        final long started =
+                MethodTiming.start(DeliveryTripController.class, "findAvailable(String)");
+        try {
+            if (!trips.findAvailableOffer(bearer))
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "No eligible delivery offer right now. Try again shortly.");
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "findAvailable(String)");
+        }
     }
 
     /** Resolves the selected offer under the verified rider identity. */
