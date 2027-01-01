@@ -176,8 +176,8 @@ SELECT id FROM workforce_otp_members WHERE role=? AND coalesce(staff_id,rider_id
                             if ("staff".equals(role))
                                 jdbc.update(
                                         "UPDATE staff_device_sessions SET"
-                                            + " revoked_at=clock_timestamp() WHERE"
-                                            + " otp_registration_id=? AND revoked_at IS NULL",
+                                                + " revoked_at=clock_timestamp() WHERE"
+                                                + " otp_registration_id=? AND revoked_at IS NULL",
                                         prior);
                             else
                                 jdbc.update(
@@ -441,7 +441,7 @@ ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash
         try {
             jdbc.update(
                     "DELETE FROM workforce_otp_challenges WHERE"
-                        + " expires_at<clock_timestamp()-interval '1 day'");
+                            + " expires_at<clock_timestamp()-interval '1 day'");
         } finally {
             MethodTiming.finish(started, WorkforcePhoneOtp.class, "prune()");
         }
