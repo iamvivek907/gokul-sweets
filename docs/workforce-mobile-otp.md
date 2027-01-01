@@ -50,3 +50,22 @@ and failed-attempt count. It cannot disclose the staff-issued proof, or confirm
 custody without branch staff checking every package label. Staff cannot switch
 back until expiry; use the rider-code fallback instead. Updated screens hide
 expired proof and show its remaining validity.
+
+## Owner portal setup
+
+- Staff: Admin → Staff → select an active staff account → Mobile number sign-in.
+  Choose an assigned branch if needed and save the registered number.
+- Rider: Admin → Delivery dispatch → Delivery setup → Riders → select the
+  rider → Mobile number sign-in. Device approval remains an alternative; it
+  is not an extra requirement for OTP sign-in.
+- Delivery fees: Delivery setup → Coverage & schedule → Set delivery fees.
+  Set each published tier's fee and minimum order. Review and approve the
+  published-tier pricing policy as owner to charge the entered fixed fees.
+  Strict cost mode instead calculates a fee subject to its cost policy and
+  uses the entered tier fee as a floor. Existing paid orders are unchanged.
+- Delivery menu: Delivery setup → Coverage & schedule → Set delivery menu
+  & hours → select the zone → Select all eligible products → Save zone.
+  The selection includes all currently eligible branch products, even when
+  a search is active. Adding a new dish later requires updating the zone.
+  Up to 5,000 dishes may be saved together; customer availability, hours,
+  stock, travel limits and other checkout rules remain enforced.

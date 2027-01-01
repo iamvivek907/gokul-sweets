@@ -19,6 +19,7 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
+    let owner = false, riderPhone = "", riderRevoked = false;
     let savedSchedule = null;
     let recoverCalls = 0;
     let removeCalls = 0;
@@ -27,6 +28,7 @@ try {
     let refreshedZoneReads = 0;
     let coverageReads = 0;
     let createCalls = 0;
+    const menu = Array.from({length:125}, (_,i)=>({productId:i+1, productName:i===0?"Samosa":`Dish ${i+1}`}));
     let editCalls = 0;
     let manualSaved = null;
     let windowReads = 0;
@@ -44,7 +46,7 @@ try {
         if (request.method() === "OPTIONS") return route.fulfill({headers, status: 204});
         if (path === "/api/admin/auth/me") return route.fulfill({
             headers: {...headers, "X-Staff-CSRF": "test-csrf"},
-            json: {staffId: 77, username: "manager", fullName: "Manager", roleName: "MANAGER",
+            json: {staffId: 77, username: "manager", fullName: "Manager", roleName: owner ? "OWNER_ADMIN" : "MANAGER",
                 branchIds: [1, 2], permissions: ["ORDER_VIEW", "BRANCH_MANAGE"]},
         });
         if (path === "/api/branches") return json([
@@ -59,6 +61,7 @@ try {
         if (path === branch + "/delivery-zones") {
             if (request.method() === "POST") {
                 createCalls++;
+                assert.deepEqual(request.postDataJSON().productIds, menu.map(item=>item.productId));
                 if (createCalls === 1) return route.fulfill({headers,status:409,json:{message:"A live zone already exists."}});
                 return json({id:13,branchId:1,...request.postDataJSON()});
             }
@@ -70,6 +73,7 @@ try {
         }
         if (path === branch + "/delivery-zones/13" && request.method() === "PUT") {
             editCalls++;
+            assert.deepEqual(request.postDataJSON().productIds, menu.map(item=>item.productId));
             return json({id:13,branchId:1,...request.postDataJSON()});
         }
         if ((path === branch + "/delivery-zones/12" || path === branch + "/delivery-zones/13") && request.method() === "DELETE") {
@@ -78,7 +82,18 @@ try {
             if (remoteRemoval) return route.fulfill({headers,status:404,json:{message:"Zone not found."}});
             return route.fulfill({headers,status:204});
         }
-        if (path === branch + "/delivery-zones/products") return json([{productId:1, productName:"Samosa"}]);
+        if (path === branch + "/delivery-zones/products") return json(menu);
+        if (path === branch + "/delivery-dispatch/rider-devices") return json([{riderId:1,name:"Test rider",active:true,presence:riderRevoked?"REVOKED":"ACTIVE",zones:[]}]);
+        if (path === branch + "/workforce-otp/rider/1") {
+            if (request.method() === "PUT") {
+                riderPhone = "+91" + request.postDataJSON().phone;
+            }
+            return json({phone:riderPhone});
+        }
+        if (path === branch + "/delivery-dispatch/rider-devices/1" && request.method()==="DELETE") {
+            riderPhone=""; riderRevoked=true;
+            return route.fulfill({headers,status:204});
+        }
         if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);
         if (path === branch + "/delivery-zones/11/windows") {
             if (request.method() === "PUT") {
@@ -198,6 +213,14 @@ try {
     await page.getByLabel("Six-digit PIN",{exact:true}).fill("274406");
     await page.getByLabel("Opens (IST)",{exact:true}).fill("10:00");
     await page.getByLabel("Closes (IST)",{exact:true}).fill("20:00");
+    await page.getByLabel("Find a product").fill("Samosa");
+    await page.getByRole("button",{name:"Select matching products",exact:true}).click();
+    await page.getByText("Delivery menu · 1 of 125 eligible products selected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Select all eligible products (125)",exact:true}).click();
+    await page.getByText("Delivery menu · 125 of 125 eligible products selected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Clear matching products",exact:true}).click();
+    await page.getByText("Delivery menu · 124 of 125 eligible products selected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Select all eligible products (125)",exact:true}).click();
     await page.getByRole("button",{name:"Save zone",exact:true}).click();
     await page.getByRole("alert").filter({hasText:"A live zone already exists."}).waitFor();
     await page.getByRole("button",{name:"Save zone",exact:true}).click();
@@ -231,7 +254,20 @@ try {
     await recover.click();
     await region.getByText("Recovered 2 rider availability entries in older windows.").waitFor();
     assert.equal(recoverCalls,2);
-    console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
+    owner=true;
+    await page.goto(base + "/admin/delivery-dispatch/setup");
+    await page.getByRole("button",{name:/Test rider/}).click();
+    const phone = page.getByLabel("Registered mobile");
+    await phone.fill("9876543205");
+    await page.getByRole("button",{name:"Save mobile number"}).click();
+    await page.getByText("Mobile sign-in registered.",{exact:true}).waitFor();
+    assert.equal(riderPhone,"+919876543205");
+    await page.getByText("Manage access",{exact:true}).click();
+    await page.getByRole("button",{name:"Revoke phone",exact:true}).click();
+    await page.getByText("Rider access updated.",{exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('input[type=tel]')?.value==="");
+    assert.equal(riderPhone,"");
+    console.log("Recurring schedules, large menu selection, rider phone registration and revocation passed.");
 } finally {
     await browser.close();
 }

@@ -867,6 +867,17 @@ VALUES (?,(now() AT TIME ZONE 'Asia/Kolkata')::date,'00:00','23:59:59',1,false)
                         generation, lookup(450), staff, jdbc, null, economics, flags);
         flags.setDeliveryEconomics(false);
         flags.setDeliveryDispatchPilot(false);
+        var tierRows = (List<?>) controller.status(branch).get("tiers");
+        var core = (java.util.Map<?, ?>) tierRows.getFirst();
+        assertThat(core.get("zone_id"))
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                """
+SELECT min(z.id) FROM branch_zones z JOIN branch_zone_jobs j ON j.published_id=z.version_id
+WHERE j.branch_id=? AND z.tier=1
+""",
+                                Long.class,
+                                branch));
         assertThat(controller.status(branch))
                 .containsEntry("boundary_required", true)
                 .containsEntry("boundary_ready", false)

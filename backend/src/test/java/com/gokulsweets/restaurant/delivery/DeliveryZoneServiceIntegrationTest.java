@@ -21,6 +21,7 @@ import java.util.UUID;
 class DeliveryZoneServiceIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired BranchRepository branches;
+    @Autowired jakarta.validation.Validator validator;
 
     @Test
     void exactAreaRequiresActiveBranchRiderAndEligibleProductAndNeverPromisesCheckout() {
@@ -92,6 +93,56 @@ class DeliveryZoneServiceIntegrationTest {
         jdbc.update("UPDATE branch_products SET available = true WHERE branch_id = ?", branch);
         jdbc.update("UPDATE branches SET active = false WHERE id = ?", branch);
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
+    }
+
+    @Test
+    void savesAllEligibleProductsForALargeBranchMenu() {
+        var flags = new EnhancementProperties();
+        enable(flags);
+        var service = new DeliveryZoneService(flags, jdbc, branches);
+        String key = UUID.randomUUID().toString().substring(0, 8);
+        long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches (code,name) VALUES (?, 'Bulk test') RETURNING id",
+                        Long.class,
+                        "BULK-" + key);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories(code,name) VALUES (?, 'Bulk dishes') RETURNING id",
+                        Long.class,
+                        "BULK-" + key);
+        var products =
+                jdbc.queryForList(
+                        """
+INSERT INTO products(code,category_id,name,base_price)
+SELECT ? || n, ?, 'Dish ' || n, 100 FROM generate_series(1,125) n RETURNING id
+""",
+                        Long.class,
+                        key + "-",
+                        category);
+        jdbc.batchUpdate(
+                "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?)",
+                products,
+                125,
+                (statement, product) -> {
+                    statement.setLong(1, branch);
+                    statement.setLong(2, product);
+                });
+        var request =
+                new DeliveryZoneService.Configuration(
+                        "Bulk Area",
+                        "274406",
+                        LocalTime.of(10, 0),
+                        LocalTime.of(20, 0),
+                        true,
+                        false,
+                        products);
+        assertThat(validator.validate(request)).isEmpty();
+        var saved = service.create(branch, request);
+        assertThat(service.list(branch).getFirst().productIds())
+                .containsExactlyInAnyOrderElementsOf(products);
+        assertThat(saved.productIds()).hasSize(125);
+        assertThat(service.eligibleProducts(branch)).hasSize(125);
     }
 
     @Test

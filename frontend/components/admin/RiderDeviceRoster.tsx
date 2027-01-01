@@ -33,6 +33,8 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
+    const [phoneRevision, setPhoneRevision] = useState(0);
+    const [phoneBusy, setPhoneBusy] = useState(false);
     const [available, setAvailable] = useState<boolean>();
     const scope = useRef<AbortController | null>(null);
     const revision = useRef(0);
@@ -90,7 +92,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             setSelectedId(added.id);
             setSearch("");setFilter("all");
             setName("");
-            setMessage(`${added.displayName} added. Approve their phone for sign-in.`);
+            setMessage(`${added.displayName} added. Register their mobile number for SMS sign-in, or use device approval.`);
             setStep(2);
         } catch {
             if (!controller.signal.aborted) setError("Could not confirm the rider was added. Check the roster before retrying.");
@@ -101,7 +103,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
 
     async function change(rider: Rider, action: "approve" | "revoke" | "suspend" | "reactivate") {
         const controller = scope.current;
-        if (!controller || controller.signal.aborted || busy) return;
+        if (!controller || controller.signal.aborted || busy || phoneBusy) return;
         if (action === "suspend" && !window.confirm("Suspend this rider and revoke their phone? Resolve any active delivery first.")) return;
         if (action === "revoke" && !window.confirm("Revoke access on this rider’s phone?")) return;
         if (action === "approve" && !["NOT_ENROLLED", "MANUAL", "EXPIRED", "REVOKED"].includes(rider.presence)
@@ -125,9 +127,13 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                 ...row, presence: action === "approve" ? "OFF_DUTY" : action === "suspend" ? "SUSPENDED" : "REVOKED",
                 active: action === "reactivate" || (action !== "suspend" && row.active),
             } : row));
+            if (action === "revoke" || action === "suspend" || action === "reactivate") setPhoneRevision(value => value + 1);
             setMessage(approved ? "Phone approved. Give the rider their sign-in details." : "Rider access updated.");
         } catch {
-            if (!controller.signal.aborted) setError("Could not confirm the change. Check the roster before retrying.");
+            if (!controller.signal.aborted) {
+                if (action === "revoke" || action === "suspend" || action === "reactivate") setPhoneRevision(value => value + 1);
+                setError("Could not confirm the change. Check the roster before retrying.");
+            }
         } finally {
             if (!controller.signal.aborted) setBusy(false);
         }
@@ -142,7 +148,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
         <div>
 
             <h2 className="text-xl font-bold text-stone-900">{["Riders", "Rider access", "Individual availability"][step - 1]}</h2>
-            {step === 1 && <p className="mt-1 text-sm text-stone-700">Approve a phone once. Set regular working hours under Coverage & schedule; use individual availability only for exceptions.</p>}
+            {step === 1 && <p className="mt-1 text-sm text-stone-700">Register each rider’s mobile number for SMS sign-in. Device approval is an alternative. Set regular working hours under Coverage & schedule; use individual availability only for exceptions.</p>}
         </div>
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}</p>}
@@ -174,7 +180,7 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                 {visible.length === 0 && <p className="rounded-lg border border-dashed p-4 text-sm text-stone-700">{riders.length ? "No riders match your search." : "No riders have been added to this branch."}</p>}
                 <ul className="max-h-80 space-y-2 overflow-y-auto">
                     {visible.map(rider => <li key={rider.riderId}>
-                        <button type="button" aria-pressed={selectedId === rider.riderId} disabled={busy}
+                        <button type="button" aria-pressed={selectedId === rider.riderId} disabled={busy || phoneBusy}
                             onClick={() => {setSelectedId(rider.riderId);setCredential(undefined);setShowPassword(false);setError("");setMessage("");setStep(2);}}
                             className={`flex min-h-14 w-full flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-left ${selectedId === rider.riderId ? "border-[#7a1625] bg-[#fff7f2]" : "border-stone-200 bg-white"}`}>
                             <span className="min-w-0"><strong className="block break-words">{rider.name}</strong><small className="text-stone-700">{rider.zones?.length ? `${rider.zones.length} active zone assignments` : "No active windows"}</small></span>
@@ -188,23 +194,23 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             {step > 1 && selected && <div className="min-w-0 space-y-4 rounded-xl border border-stone-200 p-4">
                 <div><h3 className="break-words text-lg font-bold">{selected.name}</h3><p className="text-sm text-stone-700">Rider #{selected.riderId}</p></div>
                 {selected.active && profile?.roleName === "OWNER_ADMIN" && <WorkforcePhoneRegistration
-                    key={selected.riderId} role="rider" account={selected.riderId}
-                    branches={[{id: branchId, name: "Current branch"}]} authorization={authorization}/>}
+                    key={`${selected.riderId}:${phoneRevision}`} role="rider" account={selected.riderId}
+                    branches={[{id: branchId, name: "Current branch"}]} authorization={authorization} blocked={busy} onBusyChange={setPhoneBusy}/>}
                 {step === 2 && <div>
                     <h4 className="font-semibold">Phone access · {presence[selected.presence] ?? selected.presence}</h4>
                     <p className="mt-1 text-sm text-stone-700">The rider signs in once and allows precise location. A fresh approval is only needed for a new or revoked phone.</p>
                     {canManage && <div className="mt-2 flex flex-wrap gap-2">
                         {selected.active ? <>
-                            {needsApproval(selected) && <button className={primary} disabled={busy} onClick={() => void change(selected, "approve")}>Approve phone</button>}
+                            {needsApproval(selected) && <button className={primary} disabled={busy || phoneBusy} onClick={() => void change(selected, "approve")}>Approve phone</button>}
                             <details>
                                 <summary className="flex min-h-11 cursor-pointer items-center rounded-lg border px-3 font-semibold">Manage access</summary>
                                 <div className="mt-2 flex flex-wrap gap-2">
-                                    {!needsApproval(selected) && <><button className={outline} disabled={busy} onClick={() => void change(selected, "approve")}>Replace phone approval</button>
-                                    <button className={outline} disabled={busy} onClick={() => void change(selected, "revoke")}>Revoke phone</button></>}
-                                    <button className={outline} disabled={busy} onClick={() => void change(selected, "suspend")}>Suspend rider</button>
+                                    {!needsApproval(selected) && <><button className={outline} disabled={busy || phoneBusy} onClick={() => void change(selected, "approve")}>Replace phone approval</button>
+                                    <button className={outline} disabled={busy || phoneBusy} onClick={() => void change(selected, "revoke")}>Revoke phone</button></>}
+                                    <button className={outline} disabled={busy || phoneBusy} onClick={() => void change(selected, "suspend")}>Suspend rider</button>
                                 </div>
                             </details>
-                        </> : <button className={outline} disabled={busy} onClick={() => void change(selected, "reactivate")}>Reactivate rider</button>}
+                        </> : <button className={outline} disabled={busy || phoneBusy} onClick={() => void change(selected, "reactivate")}>Reactivate rider</button>}
                     </div>}
                 </div>}
                 {step === 2 && credential && <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
@@ -224,11 +230,11 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
                         branchId={branchId} authorization={authorization} onZoneSetup={onZoneSetup}/>}
                 </div>}
                 <div className="flex flex-wrap gap-3">
-                    <button className={outline} disabled={busy} onClick={() => {
+                    <button className={outline} disabled={busy || phoneBusy} onClick={() => {
                         setCredential(undefined);setShowPassword(false);setMessage("");setError("");setStep(step - 1);
                     }}>{step === 2 ? "Done" : "Back"}</button>
-                    {step === 2 && canManage && <button className={outline} disabled={busy} onClick={()=>{setCredential(undefined);setShowPassword(false);onZoneSetup();}}>Recurring schedules</button>}
-                    {step === 2 && <button className={primary} disabled={busy || !selected.active ||
+                    {step === 2 && canManage && <button className={outline} disabled={busy || phoneBusy} onClick={()=>{setCredential(undefined);setShowPassword(false);onZoneSetup();}}>Recurring schedules</button>}
+                    {step === 2 && <button className={primary} disabled={busy || phoneBusy || !selected.active ||
                         ["NOT_ENROLLED", "MANUAL", "EXPIRED", "REVOKED"].includes(selected.presence)}
                         onClick={() => {setCredential(undefined);setShowPassword(false);setMessage("");setStep(3);}}>
                         Manage individual availability

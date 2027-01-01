@@ -21,6 +21,8 @@ let created = false;
 let reset = false;
 let registeredMobile = "";
 let malformedRegistration = true;
+let loseRegistrationResponse = false;
+let registrationWrites = 0;
 
 await context.route("**/api/**", async route => {
     const request = route.request();
@@ -52,7 +54,9 @@ await context.route("**/api/**", async route => {
         if (method === "PUT") {
             assert.equal(request.headers()["x-staff-csrf"], csrf);
             const value = request.postDataJSON().phone;
+            registrationWrites++;
             registeredMobile = value ? "+91" + value : "";
+            if (loseRegistrationResponse) return route.abort("failed");
             return respond(200, {phone: registeredMobile});
         }
     }
@@ -142,8 +146,15 @@ try {
     const mobileSection = page.getByRole("heading", {name: "Mobile number sign-in"}).locator("..").locator("..");
     await mobileSection.getByRole("button", {name: "Retry", exact: true}).click();
     await mobileSection.getByLabel("Registered mobile").fill("9876543204");
+    loseRegistrationResponse = true;
     await mobileSection.getByRole("button", {name: "Save mobile number"}).click();
-    await mobileSection.getByText("Mobile sign-in registered.").waitFor();
+    await mobileSection.getByText("Could not confirm registration. Reload before retrying.").waitFor();
+    assert.equal(await mobileSection.getByRole("button", {name: "Save mobile number"}).isDisabled(),true);
+    assert.equal(registrationWrites,1);
+    loseRegistrationResponse = false;
+    await mobileSection.getByRole("button", {name: "Retry", exact:true}).click();
+    await mobileSection.getByRole("button", {name: "Remove sign-in"}).waitFor();
+    assert.equal(await mobileSection.getByLabel("Registered mobile").inputValue(), "+919876543204");
     assert.equal(registeredMobile, "+919876543204");
     page.once("dialog", dialog => dialog.accept());
     await mobileSection.getByRole("button", {name: "Remove sign-in"}).click();

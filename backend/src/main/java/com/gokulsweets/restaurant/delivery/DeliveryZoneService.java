@@ -217,11 +217,14 @@ RETURNING id
                                 + " zone.");
             Long zoneId = zoneIds.getFirst();
             jdbc.update("DELETE FROM delivery_zone_products WHERE zone_id = ?", zoneId);
-            for (Long productId : productIds)
-                jdbc.update(
-                        "INSERT INTO delivery_zone_products (zone_id, product_id) VALUES (?, ?)",
-                        zoneId,
-                        productId);
+            jdbc.batchUpdate(
+                    "INSERT INTO delivery_zone_products (zone_id, product_id) VALUES (?, ?)",
+                    productIds,
+                    250,
+                    (statement, productId) -> {
+                        statement.setLong(1, zoneId);
+                        statement.setLong(2, productId);
+                    });
             return new Zone(
                     zoneId,
                     branchId,
@@ -484,7 +487,7 @@ ORDER BY b.name
             @NotNull LocalTime closesAt,
             boolean active,
             boolean riderPaused,
-            @NotNull @Size(max = 100) List<@NotNull @Positive Long> productIds) {}
+            @NotNull @Size(max = 5000) List<@NotNull @Positive Long> productIds) {}
 
     /**
      * Immutable zone data contract.

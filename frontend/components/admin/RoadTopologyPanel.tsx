@@ -7,7 +7,7 @@ import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap
 import {adminFetch} from "@/services/adminApi";
 import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/services/adminDeliveryZonesApi";
 
-type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
+type Tier = {tier: number; enabled: boolean; fee: number; minimum: number; zone_id?: number | null};
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
 const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
 const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins, status.pricing_revision, status.operating_zone_id]);
@@ -297,6 +297,10 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? alreadyPublished ? "Current version published" : status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
         </div>
+        <nav aria-label="Delivery configuration shortcuts" className="flex flex-wrap gap-2">
+            {status.published_id && <a href="#coverage-pricing" className={`${control} inline-flex items-center text-stone-900`}>Set delivery fees</a>}
+            <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Set delivery menu &amp; hours</a>
+        </nav>
         <div className="min-w-0 space-y-3" aria-label="Coverage readiness">
             {status.published_id && <div role="status" className={`rounded-xl border p-4 ${live ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
                 <h3 className="text-lg font-bold">{live ? "Coverage published" : coverageStatus ? coverageLabels[coverageStatus] : "Coverage status unavailable"}</h3>
@@ -406,7 +410,8 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         </div>}
         {hasDrafts && <button type="button" className={control} disabled={busy || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision)} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
         {status.published_id && <section id="coverage-pricing" className="scroll-mt-28 space-y-3 rounded-xl border border-stone-200 p-4 text-stone-900" aria-label="Delivery pricing policy">
-            <h3 className="text-lg font-bold">Delivery pricing</h3>
+            <h3 className="text-lg font-bold">Delivery fees & minimum orders</h3>
+            <p className="text-sm text-stone-700">Set charges for each published road tier below. The approved tier pricing mode charges the entered delivery fee; strict cost mode treats it as a minimum fee.</p>
             <p className="text-sm">{!fresh ? "Refreshing pricing settings…" : fixedPricing ? "Published tier fees and minimums are used at checkout." : legacyPricing ? "Existing locality-based pricing is used at checkout." : "Strict cost policy is used at checkout."}</p>
             {fresh && status.pricing_ready === false && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">{economicsDisabled ? "Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout." : incompatiblePricingText ?? "Delivery pricing is not ready. The owner can approve the saved tier prices or restore valid cost inputs."}</p>}
             {fixedPricing && status.cost_snapshot_status !== "READY" && <p className="text-sm text-stone-700">Cost estimates are unavailable; contribution reporting will exclude orders without a verified cost snapshot.</p>}
@@ -423,17 +428,17 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                     <p className="text-sm">The approved prices replace the strict profitability gate for road-based checkout. Actual profitability may vary.</p></> : <p className="text-sm font-semibold">Restore strict cost pricing? Future delivery orders will be checked against the strict fee and contribution limits. Existing orders are unchanged.</p>}
                     {pricingChanged && <p role="alert">Pricing settings changed. Cancel and review again.</p>}
                     <div className="flex flex-wrap gap-2"><button className={control} type="button" disabled={busy} onClick={()=>setPricingReview(undefined)}>Cancel review</button>
-                        <button className={primary} type="button" disabled={pricingBusy || !!pricingChanged || (pricingReview.mode === "STRICT_COST" ? status.strict_restore_ready !== true : economicsDisabled || status.mode !== "PILOT" || pricingReview.tiers.length!==3)} onClick={()=>void save(`${base}/pricing`,"PUT",pricingReview.mode === "STRICT_COST" ? "Strict pricing restored." : "Published tier pricing enabled.",{mode:pricingReview.mode,tiers:pricingReview.tiers,expectedRevision:pricingReview.revision})}>{pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier pricing"}</button></div>
+                        <button className={primary} type="button" disabled={pricingBusy || !!pricingChanged || (pricingReview.mode === "STRICT_COST" ? status.strict_restore_ready !== true : economicsDisabled || status.mode !== "PILOT" || pricingReview.tiers.length!==3)} onClick={()=>void save(`${base}/pricing`,"PUT",pricingReview.mode === "STRICT_COST" ? "Strict pricing restored." : "Published tier pricing enabled.",{mode:pricingReview.mode,tiers:pricingReview.tiers.map(({tier,enabled,fee,minimum})=>({tier,enabled,fee,minimum})),expectedRevision:pricingReview.revision})}>{pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier pricing"}</button></div>
                 </div>}
             </>}
             {!canReset && !economicsDisabled && status.pricing_ready === false && <p className="text-sm">Ask the owner to review delivery pricing.</p>}
-        </section>}
-        {active.length > 0 && <div className="space-y-2">
+        {status.tiers.some(item => item.zone_id != null || active.some(feature => feature.properties?.tier === item.tier)) && <div className="space-y-2">
             <h3 className="text-lg font-semibold">Published tier settings</h3>
             {approvedPricing && !canReset && <p className="text-sm text-stone-700">Only the owner can change approved fees and minimums. You can still open or pause tiers.</p>}
             {status.tiers.map(item => {
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
-                if (!zone) return null;
+                const zoneId = item.zone_id ?? zone?.properties?.zoneId;
+                if (zoneId == null) return null;
                 const key = String(item.tier);
                 const baseline = tierBaseline(item, status.published_id, status.pricing_mode, status.pricing_revision);
                 const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
@@ -442,7 +447,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 const disabled = busy || drawing || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
                 return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
-                        void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
+                        void save(`/api/admin/zones/${zoneId}/status`, "PATCH", "Tier settings saved.", {
                             enabled: values.enabled === "true", fee: Number(values.fee), minimum: Number(values.minimum),
                             expected: {enabled:item.enabled, fee:item.fee, minimum:item.minimum, pricingMode:status.pricing_mode, publishedVersion:status.published_id, pricingRevision:status.pricing_revision},
                         }, key);}}>
@@ -456,6 +461,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 </form>;
             })}
         </div>}
+        </section>}
         {status.published_id && <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
                 onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict || invalidOperatingZone) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {
