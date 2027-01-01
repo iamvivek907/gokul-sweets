@@ -11,11 +11,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 
 /** Uses outbound two-wheeler routes. Both pair directions are measured by the caller. */
@@ -24,6 +29,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     static final int MAX_ACCESS_METRES = 100;
     private static final int MATRIX_BLOCK = 12;
     private static final int MAX_MATRIX_POINTS = 100;
+    private static final long MATRIX_REQUEST_NANOS = Duration.ofMillis(1500).toNanos();
+    private static final long MATRIX_BLOCK_NANOS = Duration.ofSeconds(3).toNanos();
     private static final int ENTRANCE_METRES = 10;
     private static final int RETRY_SEARCH_METRES = 50;
     private final RoadTopologySettings settings;
@@ -129,27 +136,27 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
             var accessCache = new HashMap<AccessPair, RouteAttempt>();
             var locations = points.stream().map(ValhallaTopologyRouting::location).toList();
-            boolean complete = true;
-            // Branch-connected legs are essential for any trip. Give them priority
-            // over optional inter-order legs when the shared request budget is exhausted.
-            for (int phase = 0; phase < 2; phase++) {
-                for (int i = 0; i < n; i += MATRIX_BLOCK) {
-                    for (int j = 0; j < n; j += MATRIX_BLOCK) {
-                        if ((phase == 0) != (i == 0 || j == 0)) continue;
-                        complete &=
-                                matrixBlock(
-                                        points,
-                                        locations,
-                                        result,
-                                        accessCache,
-                                        deadline,
-                                        i,
-                                        Math.min(i + MATRIX_BLOCK, n),
-                                        j,
-                                        Math.min(j + MATRIX_BLOCK, n));
-                    }
-                }
+            // Keep the essential origin-to-destination and reverse legs separate from
+            // inter-order traffic. Alternate directions within each group; a slow group
+            // cannot use the entire batch deadline. Zero-length legs need no provider call.
+            for (int i = 0; i < n; i++) result[i][i] = new Ride(0, 0);
+            var essential = new ArrayDeque<MatrixBlock>();
+            var optional = new ArrayDeque<MatrixBlock>();
+            // Even a wholly coincident matrix must not claim routing is operational
+            // without a response from the verified provider.
+            if (points.stream().allMatch(points.getFirst()::equals))
+                essential.add(new MatrixBlock(0, 1, 0, 1));
+            for (int i = 1; i < n; i += MATRIX_BLOCK) {
+                int last = Math.min(i + MATRIX_BLOCK, n);
+                essential.add(new MatrixBlock(0, 1, i, last));
+                essential.add(new MatrixBlock(i, last, 0, 1));
+                for (int j = 1; j < n; j += MATRIX_BLOCK)
+                    optional.add(new MatrixBlock(i, last, j, Math.min(j + MATRIX_BLOCK, n)));
             }
+            boolean complete =
+                    fillMatrixBlocks(points, locations, result, accessCache, deadline, essential);
+            complete &=
+                    fillMatrixBlocks(points, locations, result, accessCache, deadline, optional);
             if (!complete) {
                 // A failed block must not discard independently verified legs. Unknown legs
                 // remain null and can never be used by the optimizer.
@@ -169,24 +176,102 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     /** Identifies one directional access connection for this matrix request. */
     private record AccessPair(Point from, Point to) {}
 
-    /** Isolate an uncorrelatable rider/pin instead of rejecting all other feasible riders. */
-    private boolean matrixBlock(
+    /** Half-open source and destination ranges; splitting never changes matrix indices. */
+    private record MatrixBlock(int first, int last, int targetFirst, int targetLast) {}
+
+    /** A split is deferred behind other independent blocks in the same priority phase. */
+    private enum MatrixOutcome {
+        COMPLETE,
+        FAILED,
+        SPLIT
+    }
+
+    /** Processes independent blocks before retrying their failed subranges. */
+    private boolean fillMatrixBlocks(
+            List<Point> points,
+            List<Map<String, Object>> locations,
+            Ride[][] result,
+            Map<AccessPair, RouteAttempt> cache,
+            long deadline,
+            ArrayDeque<MatrixBlock> pending) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>)");
+        try {
+            boolean complete = true;
+            while (!pending.isEmpty()) {
+                if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline)
+                    return false;
+                var block = pending.removeFirst();
+                var outcome = matrixBlock(points, locations, result, cache, deadline, block);
+                if (outcome == MatrixOutcome.FAILED) complete = false;
+                else if (outcome == MatrixOutcome.SPLIT) {
+                    int sources = block.last() - block.first();
+                    int targets = block.targetLast() - block.targetFirst();
+                    if (sources > 1 && sources >= targets) {
+                        int middle = block.first() + sources / 2;
+                        pending.addLast(
+                                new MatrixBlock(
+                                        block.first(),
+                                        middle,
+                                        block.targetFirst(),
+                                        block.targetLast()));
+                        pending.addLast(
+                                new MatrixBlock(
+                                        middle,
+                                        block.last(),
+                                        block.targetFirst(),
+                                        block.targetLast()));
+                    } else if (targets > 1) {
+                        int middle = block.targetFirst() + targets / 2;
+                        pending.addLast(
+                                new MatrixBlock(
+                                        block.first(), block.last(), block.targetFirst(), middle));
+                        pending.addLast(
+                                new MatrixBlock(
+                                        block.first(), block.last(), middle, block.targetLast()));
+                    } else {
+                        complete = false;
+                    }
+                }
+            }
+            return complete;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>)");
+        }
+    }
+
+    /** Bounds each matrix request and its access checks; unknown legs are never usable. */
+    private MatrixOutcome matrixBlock(
             List<Point> points,
             List<Map<String, Object>> locations,
             Ride[][] result,
             Map<AccessPair, RouteAttempt> accessCache,
             long deadline,
-            int first,
-            int last,
-            int targetFirst,
-            int targetLast) {
+            MatrixBlock block) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,int,int,int,int)");
+                        "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock)");
         try {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) return false;
+            long blockDeadline = Math.min(deadline, System.nanoTime() + MATRIX_BLOCK_NANOS);
+            long remaining = blockDeadline - System.nanoTime();
+            if (remaining <= 0) return MatrixOutcome.FAILED;
+            int first = block.first(), last = block.last();
+            int targetFirst = block.targetFirst(), targetLast = block.targetLast();
+            // No request is necessary when every pair is already verified or coincident.
+            boolean missing = false;
+            for (int i = first; i < last; i++)
+                for (int j = targetFirst; j < targetLast; j++) {
+                    if (points.get(i).equals(points.get(j))) result[i][j] = new Ride(0, 0);
+                    if (result[i][j] == null) missing = true;
+                }
+            if (!missing && !(first == 0 && last == 1 && targetFirst == 0 && targetLast == 1))
+                return MatrixOutcome.COMPLETE;
             var response =
                     requestResult(
                             "/sources_to_targets",
@@ -203,99 +288,53 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                     true,
                                     "shape_format",
                                     "polyline6"),
-                            Duration.ofNanos(remaining));
+                            Duration.ofNanos(Math.min(remaining, MATRIX_REQUEST_NANOS)));
             if (response.data().isEmpty()) {
-                if (!response.unreachable()) return false;
-                if (last - first > 1 && last - first >= targetLast - targetFirst) {
-                    int middle = first + (last - first) / 2;
-                    boolean firstHalf =
-                            matrixBlock(
-                                    points,
-                                    locations,
-                                    result,
-                                    accessCache,
-                                    deadline,
-                                    first,
-                                    middle,
-                                    targetFirst,
-                                    targetLast);
-                    boolean secondHalf =
-                            matrixBlock(
-                                    points,
-                                    locations,
-                                    result,
-                                    accessCache,
-                                    deadline,
-                                    middle,
-                                    last,
-                                    targetFirst,
-                                    targetLast);
-                    return firstHalf && secondHalf;
-                }
-                if (targetLast - targetFirst > 1) {
-                    int middle = targetFirst + (targetLast - targetFirst) / 2;
-                    boolean firstHalf =
-                            matrixBlock(
-                                    points,
-                                    locations,
-                                    result,
-                                    accessCache,
-                                    deadline,
-                                    first,
-                                    last,
-                                    targetFirst,
-                                    middle);
-                    boolean secondHalf =
-                            matrixBlock(
-                                    points,
-                                    locations,
-                                    result,
-                                    accessCache,
-                                    deadline,
-                                    first,
-                                    last,
-                                    middle,
-                                    targetLast);
-                    return firstHalf && secondHalf;
-                }
-                if (points.get(first).equals(points.get(targetFirst)))
-                    result[first][targetFirst] = new Ride(0, 0);
-                return true;
+                if (response.timedOut()) return MatrixOutcome.SPLIT;
+                if (!response.unreachable() || (first == 0 && targetFirst == 0))
+                    return MatrixOutcome.FAILED;
+                return last - first == 1 && targetLast - targetFirst == 1
+                        ? MatrixOutcome.COMPLETE
+                        : MatrixOutcome.SPLIT;
             }
             JsonNode data = response.data().get();
-            if (!"kilometers".equals(data.path("units").asText())) return false;
+            if (!"kilometers".equals(data.path("units").asText())) return MatrixOutcome.FAILED;
             JsonNode rows = data.path("sources_to_targets");
-            if (!rows.isArray() || rows.size() != last - first) return false;
+            if (!rows.isArray() || rows.size() != last - first) return MatrixOutcome.FAILED;
             for (int i = first; i < last; i++) {
                 var row = rows.get(i - first);
-                if (!row.isArray() || row.size() != targetLast - targetFirst) return false;
+                if (!row.isArray() || row.size() != targetLast - targetFirst)
+                    return MatrixOutcome.FAILED;
                 for (int j = targetFirst; j < targetLast; j++) {
-                    if (System.nanoTime() >= deadline) return false;
+                    if (System.nanoTime() >= blockDeadline) return MatrixOutcome.SPLIT;
                     var cell = row.get(j - targetFirst);
                     if (cell.path("from_index").asInt(-1) != i - first
-                            || cell.path("to_index").asInt(-1) != j - targetFirst) return false;
+                            || cell.path("to_index").asInt(-1) != j - targetFirst)
+                        return MatrixOutcome.FAILED;
                 }
             }
             for (int i = first; i < last; i++) {
                 var row = rows.get(i - first);
                 for (int j = targetFirst; j < targetLast; j++) {
-                    if (System.nanoTime() >= deadline) return false;
+                    if (result[i][j] != null) continue;
+                    if (System.nanoTime() >= blockDeadline) return MatrixOutcome.SPLIT;
                     var cell = row.get(j - targetFirst);
-                    if (points.get(i).equals(points.get(j))) {
-                        result[i][j] = new Ride(0, 0);
-                        continue;
-                    }
                     result[i][j] =
-                            matrixRide(cell, points.get(i), points.get(j), accessCache, deadline)
+                            matrixRide(
+                                            cell,
+                                            points.get(i),
+                                            points.get(j),
+                                            accessCache,
+                                            blockDeadline)
                                     .orElse(null);
                 }
             }
-            return true;
+            return MatrixOutcome.COMPLETE;
         } finally {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,int,int,int,int)");
+                    "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock)");
         }
     }
 
@@ -329,17 +368,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             // Matrix distances are rounded to 0.001 km; keep the same geometric check as routes.
             if (metres + 2 < displacement || (seconds == 0 && (metres > 2 || displacement > 2)))
                 return Optional.empty();
-            var departure =
-                    cache.computeIfAbsent(
-                                    new AccessPair(from, first),
-                                    key -> accessResult(key.from(), key.to(), deadline, true))
-                            .ride();
+            var departure = matrixAccess(from, first, cache, deadline).ride();
             if (departure.isEmpty()) return Optional.empty();
-            var arrival =
-                    cache.computeIfAbsent(
-                                    new AccessPair(last, to),
-                                    key -> accessResult(key.from(), key.to(), deadline, true))
-                            .ride();
+            var arrival = matrixAccess(last, to, cache, deadline).ride();
             if (arrival.isEmpty()) return Optional.empty();
             return Optional.of(
                     new Ride(
@@ -350,6 +381,33 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     started,
                     ValhallaTopologyRouting.class,
                     "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long)");
+        }
+    }
+
+    /** Caches verified or definitively unreachable access, not transient provider failures. */
+    private RouteAttempt matrixAccess(
+            Point from, Point to, Map<AccessPair, RouteAttempt> cache, long deadline) {
+        long started =
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class,
+                        "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long)");
+        try {
+            var key = new AccessPair(from, to);
+            var existing = cache.get(key);
+            if (existing != null) return existing;
+            var attempt =
+                    accessResult(
+                            from,
+                            to,
+                            Math.min(deadline, System.nanoTime() + MATRIX_REQUEST_NANOS),
+                            true);
+            if (attempt.ride().isPresent() || attempt.unreachable()) cache.put(key, attempt);
+            return attempt;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    ValhallaTopologyRouting.class,
+                    "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long)");
         }
     }
 
@@ -595,7 +653,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                         ValhallaTopologyRouting.class, "pedestrianRide(Point,Point,long,int)");
         try {
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) return new RoutingResponse(Optional.empty(), false, false);
+            if (remaining <= 0) return new RoutingResponse(Optional.empty(), false, false, false);
             return requestResult(
                     "/route",
                     Map.of(
@@ -717,7 +775,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
 
     /** Parsed provider response or a classified missing-edge result. */
     private record RoutingResponse(
-            Optional<JsonNode> data, boolean missingEdges, boolean unreachable) {}
+            Optional<JsonNode> data, boolean missingEdges, boolean unreachable, boolean timedOut) {}
 
     /** Sends a bounded provider request and distinguishes missing mapped edges from failure. */
     private RoutingResponse requestResult(
@@ -729,7 +787,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
         try {
             try {
                 if (settings.routingUrl().isBlank())
-                    return new RoutingResponse(Optional.empty(), false, false);
+                    return new RoutingResponse(Optional.empty(), false, false, false);
                 var uri = URI.create(settings.routingUrl().replaceAll("/+$", "") + path);
                 var message =
                         HttpRequest.newBuilder(uri)
@@ -739,9 +797,16 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                         HttpRequest.BodyPublishers.ofByteArray(
                                                 mapper.writeValueAsBytes(payload)))
                                 .build();
-                var response = http.send(message, HttpResponse.BodyHandlers.ofByteArray());
+                // Bound the full exchange, including a response body stalled after headers.
+                var exchange = http.sendAsync(message, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<byte[]> response;
+                try {
+                    response = exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+                } finally {
+                    if (!exchange.isDone()) exchange.cancel(true);
+                }
                 if (response.body().length > 2_000_000)
-                    return new RoutingResponse(Optional.empty(), false, false);
+                    return new RoutingResponse(Optional.empty(), false, false, false);
                 if (response.statusCode() != 200) {
                     if (response.statusCode() == 400) {
                         var failure = mapper.readTree(response.body());
@@ -758,17 +823,26 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                                 && (code == 154
                                                         || code == 170
                                                         || code == 171
-                                                        || code == 442)));
+                                                        || code == 442)),
+                                false);
                     }
-                    return new RoutingResponse(Optional.empty(), false, false);
+                    return new RoutingResponse(Optional.empty(), false, false, false);
                 }
                 return new RoutingResponse(
-                        Optional.of(mapper.readTree(response.body())), false, false);
+                        Optional.of(mapper.readTree(response.body())), false, false, false);
+            } catch (TimeoutException timedOut) {
+                return new RoutingResponse(Optional.empty(), false, false, true);
+            } catch (ExecutionException failed) {
+                return new RoutingResponse(
+                        Optional.empty(),
+                        false,
+                        false,
+                        failed.getCause() instanceof HttpTimeoutException);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return new RoutingResponse(Optional.empty(), false, false);
+                return new RoutingResponse(Optional.empty(), false, false, false);
             } catch (Exception unavailable) {
-                return new RoutingResponse(Optional.empty(), false, false);
+                return new RoutingResponse(Optional.empty(), false, false, false);
             }
         } finally {
             MethodTiming.finish(

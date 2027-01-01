@@ -49,7 +49,8 @@ public class RecurringDeliveryWindows {
             int weekdayMask,
             int riderCapacity,
             boolean active,
-            List<Long> riderIds) {}
+            List<Long> riderIds,
+            long revision) {}
 
     /** Returns whether both delivery capacity and pilot dispatch are enabled. */
     public boolean enabled() {
@@ -180,7 +181,7 @@ INSERT INTO delivery_recurring_windows
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (zone_id, starts_at, ends_at) DO UPDATE SET
     weekday_mask=EXCLUDED.weekday_mask, rider_capacity=EXCLUDED.rider_capacity,
-    active=EXCLUDED.active
+    active=EXCLUDED.active, revision=delivery_recurring_windows.revision+1
 RETURNING id
 """,
                             Long.class,
@@ -224,7 +225,8 @@ RETURNING id
                                             rs.getInt("weekday_mask"),
                                             rs.getInt("rider_capacity"),
                                             rs.getBoolean("active"),
-                                            List.of()),
+                                            List.of(),
+                                            rs.getLong("revision")),
                             id)
                     .stream()
                     .findFirst()
@@ -243,7 +245,8 @@ RETURNING id
                                                         + " delivery_recurring_window_riders WHERE"
                                                         + " template_id=? ORDER BY rider_id",
                                                     Long.class,
-                                                    id)))
+                                                    id),
+                                            t.revision()))
                     .orElse(null);
         } finally {
             MethodTiming.finish(
@@ -288,23 +291,30 @@ RETURNING id
 
     /** Explicit, branch-scoped recovery for future pre-provenance windows only. */
     @Transactional
-    public int recoverLegacy(long branchId, long zoneId, long templateId) {
+    public int recoverLegacy(long branchId, long zoneId, long templateId, long expectedRevision) {
         long started =
-                MethodTiming.start(RecurringDeliveryWindows.class, "recoverLegacy(long,long,long)");
+                MethodTiming.start(
+                        RecurringDeliveryWindows.class, "recoverLegacy(long,long,long,long)");
         try {
             requireEnabled();
             zoneHours(branchId, zoneId, true);
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_recurring_windows WHERE id=? AND"
-                                    + " zone_id=? AND active)",
+                                    + " zone_id=?)",
                             Boolean.class,
                             templateId,
                             zoneId))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var current = read(templateId, true);
+            if (current == null || !current.active() || current.revision() != expectedRevision)
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "The recurring schedule changed. Review the latest schedule before"
+                                + " recovering capacity.");
             return materializeWindows(templateId, true);
         } finally {
             MethodTiming.finish(
-                    started, RecurringDeliveryWindows.class, "recoverLegacy(long,long,long)");
+                    started, RecurringDeliveryWindows.class, "recoverLegacy(long,long,long,long)");
         }
     }
 

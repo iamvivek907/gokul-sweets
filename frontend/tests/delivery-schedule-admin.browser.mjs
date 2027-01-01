@@ -98,13 +98,19 @@ try {
                 saves++;
                 requestStarted();
                 await saveResponse;
-                savedSchedule = {id:99, zoneId:11, ...request.postDataJSON()};
+                savedSchedule = {id:99, zoneId:11, revision:0, ...request.postDataJSON()};
                 return json(savedSchedule);
             }
             return json(savedSchedule ? [savedSchedule] : []);
         }
         if (path === branch + "/delivery-zones/11/recurring-windows/99/recover-legacy" && request.method() === "POST") {
             recoverCalls++;
+            if (recoverCalls === 1) {
+                assert.equal(request.postDataJSON().expectedRevision, 0);
+                savedSchedule = {...savedSchedule, revision:1, weekdayMask:1};
+                return route.fulfill({status:409, headers, json:{message:"Schedule changed"}});
+            }
+            assert.equal(request.postDataJSON().expectedRevision, 1);
             return json(2);
         }
         return json([]);
@@ -218,8 +224,13 @@ try {
     page.removeAllListeners("dialog");
     page.on("dialog",dialog=>void dialog.accept());
     await recover.click();
+    await region.getByRole("alert").filter({hasText:"The schedule changed."}).waitFor();
+    await region.getByText("Mon · 1 orders per window",{exact:true}).waitFor();
+    assert.equal(recoverCalls,1,"conflict must not automatically retry recovery");
+    await region.getByText("Recover older windows",{exact:true}).click();
+    await recover.click();
     await region.getByText("Recovered 2 rider availability entries in older windows.").waitFor();
-    assert.equal(recoverCalls,1);
+    assert.equal(recoverCalls,2);
     console.log("Recurring schedule validation, save protection, assigned branch labels and safe zone removal passed.");
 } finally {
     await browser.close();

@@ -295,8 +295,45 @@ SELECT available FROM delivery_rider_availability WHERE rider_id=? AND window_id
                                 freed,
                                 windows.get(1)))
                 .isFalse();
-        assertThat(recurring.recoverLegacy(branch, target, replacement.id())).isEqualTo(1);
-        assertThat(recurring.recoverLegacy(branch, target, replacement.id())).isZero();
+        var changed =
+                recurring.save(
+                        branch,
+                        target,
+                        new RecurringDeliveryWindows.Configuration(
+                                replacement.startsAt(),
+                                replacement.endsAt(),
+                                replacement.weekdayMask(),
+                                1,
+                                true,
+                                List.of(freed, retained)));
+        assertThat(changed.revision()).isGreaterThan(replacement.revision());
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () ->
+                                recurring.recoverLegacy(
+                                        branch, target, replacement.id(), replacement.revision()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("The recurring schedule changed");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT rider_capacity FROM delivery_capacity_windows WHERE id=?",
+                                Integer.class,
+                                windows.get(4)))
+                .isEqualTo(1);
+        var reviewed =
+                recurring.save(
+                        branch,
+                        target,
+                        new RecurringDeliveryWindows.Configuration(
+                                replacement.startsAt(),
+                                replacement.endsAt(),
+                                replacement.weekdayMask(),
+                                2,
+                                true,
+                                List.of(freed, retained)));
+        assertThat(recurring.recoverLegacy(branch, target, replacement.id(), reviewed.revision()))
+                .isEqualTo(1);
+        assertThat(recurring.recoverLegacy(branch, target, replacement.id(), reviewed.revision()))
+                .isZero();
         assertThat(
                         jdbc.queryForList(
                                 "SELECT rider_capacity FROM delivery_capacity_windows WHERE"
@@ -312,7 +349,7 @@ SELECT available FROM delivery_rider_availability WHERE rider_id=? AND window_id
                                 windows.get(4)))
                 .isFalse();
         org.assertj.core.api.Assertions.assertThatThrownBy(
-                        () -> recurring.recoverLegacy(branch, target, old.id()))
+                        () -> recurring.recoverLegacy(branch, target, old.id(), old.revision()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 

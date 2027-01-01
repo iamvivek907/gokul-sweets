@@ -304,7 +304,9 @@ SELECT EXISTS(SELECT 1 FROM delivery_capacity_windows w WHERE w.zone_id=?
                         "This zone has upcoming reservations or active deliveries. Remove it after"
                                 + " they finish.");
             jdbc.update(
-                    "UPDATE delivery_recurring_windows SET active=false WHERE zone_id=?", zoneId);
+                    "UPDATE delivery_recurring_windows SET active=false, revision=revision+1 WHERE"
+                            + " zone_id=?",
+                    zoneId);
             jdbc.update(
                     """
 UPDATE delivery_capacity_windows SET paused=true WHERE zone_id=?

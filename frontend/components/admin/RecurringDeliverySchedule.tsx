@@ -4,9 +4,9 @@ import {useEffect, useRef, useState, type FormEvent} from "react";
 import {adminFetch} from "@/services/adminApi";
 
 type Template = {id: number; zoneId: number; startsAt: string; endsAt: string;
-    weekdayMask: number; riderCapacity: number; active: boolean; riderIds: number[]};
+    weekdayMask: number; riderCapacity: number; active: boolean; riderIds: number[]; revision: number};
 type Rider = {id: number; displayName: string; active: boolean};
-type Draft = Omit<Template, "id" | "zoneId">;
+type Draft = Omit<Template, "id" | "zoneId" | "revision">;
 const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const field = "mt-1 min-h-11 w-full min-w-0 rounded-lg border border-stone-500 bg-white px-3 text-stone-900";
 const empty: Draft = {startsAt: "10:00", endsAt: "11:00", weekdayMask: 127, riderCapacity: 1, active: true, riderIds: []};
@@ -75,7 +75,17 @@ export default function RecurringDeliverySchedule({branchId, zoneId, authorizati
         pending.current = controller;
         setBusy(true); setError(""); setMessage("");
         try {
-            const response = await adminFetch(`${endpoint}/${item.id}/recover-legacy`, authorization, {method: "POST", signal: controller.signal});
+            const response = await adminFetch(`${endpoint}/${item.id}/recover-legacy`, authorization, {
+                method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({expectedRevision: item.revision})
+            });
+            if (controller.signal.aborted) return;
+            if (response.status === 409 || response.status === 404) {
+                setTemplates([]); setAvailable(undefined);
+                setError("The schedule changed. Review the refreshed schedule before trying recovery again.");
+                setRevision(value => value + 1);
+                return;
+            }
             if (!response.ok) throw new Error();
             const count = await response.json() as number;
             if (controller.signal.aborted) return;

@@ -234,40 +234,34 @@ class ValhallaTopologyRoutingTest {
                     var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
                     assertThat(input.path("costing").asText()).isEqualTo("motor_scooter");
                     assertThat(input.path("verbose").asBoolean()).isTrue();
-                    var forward =
-                            Map.of(
-                                    "from_index",
-                                    0,
-                                    "to_index",
-                                    1,
-                                    "time",
-                                    300,
-                                    "distance",
-                                    1,
-                                    "shape",
-                                    SHAPE);
-                    var backward =
-                            Map.of(
-                                    "from_index",
-                                    1,
-                                    "to_index",
-                                    0,
-                                    "time",
-                                    420,
-                                    "distance",
-                                    1.2,
-                                    "begin_lat",
-                                    26,
-                                    "begin_lon",
-                                    blocked.get() ? 84.03 : 84.01,
-                                    "end_lat",
-                                    26,
-                                    "end_lon",
-                                    84);
-                    var rows =
-                            List.of(
-                                    List.of(Map.of("from_index", 0, "to_index", 0), forward),
-                                    List.of(backward, Map.of("from_index", 1, "to_index", 1)));
+                    var rows = new java.util.ArrayList<List<Map<String, Object>>>();
+                    var sources = input.path("sources");
+                    var targets = input.path("targets");
+                    for (int i = 0; i < sources.size(); i++) {
+                        var row = new java.util.ArrayList<Map<String, Object>>();
+                        for (int j = 0; j < targets.size(); j++) {
+                            boolean forward = sources.get(i).path("lon").asDouble() == 84;
+                            row.add(
+                                    Map.of(
+                                            "from_index",
+                                            i,
+                                            "to_index",
+                                            j,
+                                            "time",
+                                            forward ? 300 : 420,
+                                            "distance",
+                                            forward ? 1 : 1.2,
+                                            "begin_lat",
+                                            26,
+                                            "begin_lon",
+                                            forward ? 84 : blocked.get() ? 84.03 : 84.01,
+                                            "end_lat",
+                                            26,
+                                            "end_lon",
+                                            forward ? 84.01 : 84));
+                        }
+                        rows.add(row);
+                    }
                     byte[] bytes =
                             MAPPER.writeValueAsBytes(
                                     Map.of("units", "kilometers", "sources_to_targets", rows));
@@ -396,16 +390,115 @@ class ValhallaTopologyRoutingTest {
                 assertThat(result.matrix().seconds()[2][0]).isEqualTo(-1);
             }
             var multiBlock =
-                    new java.util.ArrayList<>(java.util.Collections.nCopies(12, points.getFirst()));
+                    new java.util.ArrayList<>(java.util.Collections.nCopies(13, points.getFirst()));
             multiBlock.set(1, points.get(1));
             multiBlock.add(points.getLast());
             errorCode.set(503);
             var result = adapter.compute(multiBlock);
             assertThat(result.canOffer()).isTrue();
             assertThat(result.matrix().seconds()[0][1]).isEqualTo(375);
-            assertThat(result.matrix().seconds()[12][0]).isEqualTo(-1);
+            assertThat(result.matrix().seconds()[13][0]).isEqualTo(-1);
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void stalledMatrixBodyDoesNotConsumeIndependentBranchLegs() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var slowCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var essentialCalls = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        server.setExecutor(workers);
+        server.createContext(
+                "/sources_to_targets",
+                exchange -> {
+                    try {
+                        var input = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+                        var sources = input.path("sources");
+                        var targets = input.path("targets");
+                        boolean slow = false;
+                        for (var a : sources)
+                            for (var b : targets)
+                                if (Math.abs(a.path("lon").asDouble() - b.path("lon").asDouble())
+                                        > 2) slow = true;
+                        if (slow) {
+                            slowCalls.incrementAndGet();
+                            exchange.sendResponseHeaders(200, 100);
+                            // Leave the body unfinished until after the adapter returns.
+                            release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                            return;
+                        }
+                        essentialCalls.add(sources.size() + "x" + targets.size());
+                        var rows = new java.util.ArrayList<List<Map<String, Object>>>();
+                        for (int i = 0; i < sources.size(); i++) {
+                            var row = new java.util.ArrayList<Map<String, Object>>();
+                            for (int j = 0; j < targets.size(); j++) {
+                                var a = sources.get(i);
+                                var b = targets.get(j);
+                                row.add(
+                                        Map.of(
+                                                "from_index",
+                                                i,
+                                                "to_index",
+                                                j,
+                                                "time",
+                                                300,
+                                                "distance",
+                                                2,
+                                                "begin_lat",
+                                                a.path("lat").asDouble(),
+                                                "begin_lon",
+                                                a.path("lon").asDouble(),
+                                                "end_lat",
+                                                b.path("lat").asDouble(),
+                                                "end_lon",
+                                                b.path("lon").asDouble()));
+                            }
+                            rows.add(row);
+                        }
+                        byte[] bytes =
+                                MAPPER.writeValueAsBytes(
+                                        Map.of("units", "kilometers", "sources_to_targets", rows));
+                        exchange.sendResponseHeaders(200, bytes.length);
+                        exchange.getResponseBody().write(bytes);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } catch (java.io.IOException cancelled) {
+                        // The timed-out HTTP exchange may close while the fake provider is stalled.
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        try {
+            var settings = mock(RoadTopologySettings.class);
+            when(settings.ready()).thenReturn(true);
+            when(settings.verified()).thenReturn(true);
+            when(settings.costing()).thenReturn("motor_scooter");
+            when(settings.routingUrl())
+                    .thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
+            var adapter = new DispatchTravelMatrix(new ValhallaTopologyRouting(settings, MAPPER));
+            ReflectionTestUtils.setField(adapter, "routingUrl", "");
+            // The first group fails, while the second contains a dispatchable local point.
+            var points =
+                    new java.util.ArrayList<>(
+                            java.util.Collections.nCopies(
+                                    13, new DispatchTravelMatrix.Point(26, 84)));
+            points.set(1, new DispatchTravelMatrix.Point(26, 90));
+            points.add(new DispatchTravelMatrix.Point(26, 84.01));
+            var result = adapter.compute(points);
+            assertThat(slowCalls.get()).isPositive();
+            assertThat(essentialCalls).contains("1x1");
+            assertThat(result.canOffer()).isTrue();
+            assertThat(result.matrix().seconds()[0][13]).isEqualTo(375);
+            assertThat(result.matrix().seconds()[13][0]).isEqualTo(375);
+            assertThat(result.matrix().seconds()[1][0]).isEqualTo(-1);
+        } finally {
+            release.countDown();
+            server.stop(0);
+            workers.close();
         }
     }
 
