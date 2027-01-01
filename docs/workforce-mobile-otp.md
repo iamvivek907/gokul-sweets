@@ -1,0 +1,33 @@
+# Registered staff and rider sign-in
+
+This release adds separate workforce SMS login to the existing native apps. It is
+disabled by default. The existing approved-device flow remains available and
+customer authentication is unchanged.
+
+## DEV rollout
+
+1. Create a separate MSG91 OTP widget for workforce mobile sign-in supporting
+   the server sendOtp and verifyOtp API. Do not disable CAPTCHA or other abuse
+   controls on the existing public customer widget. Verify the workforce
+   widget's SMS template, send limits, resend cooldown and expiry.
+2. Set `GOKUL_WORKFORCE_OTP_WIDGET_ID` to the real workforce widget identifier
+   (not a sample value). Keep `GOKUL_MSG91_SERVER_AUTHKEY` server-only. Configure
+   environment isolation, `GOKUL_IDENTITY_RATE_LIMIT_KEY`,
+   `GOKUL_IDENTITY_TRUSTED_PROXY_CIDRS` and confirm verified provider abuse
+   controls. Confirm the existing staff and rider device feature flags.
+3. Deploy the migration and new backend, web admin, Android and iOS apps.
+   Enable `GOKUL_WORKFORCE_OTP_ENABLED=true` only in DEV for acceptance.
+4. As an owner, open the staff roster or delivery rider roster, choose the
+   branch, enter the authorized mobile number and save. Staff OTP cannot issue
+   an owner/admin web session. Each workforce account has one registered
+   branch. Changing or removing the registration revokes its earlier OTP lease.
+5. On a device, select mobile sign-in, enter the registered number and enter
+   the SMS code. Test rejection of unregistered numbers, invalid and repeated
+   codes, different roles, device replacement and removed registrations.
+
+Disable the new feature for new login attempts if the provider is degraded,
+and use approved-device login instead. To revoke existing OTP credentials,
+remove the registration in admin. For rider phones, the existing Revoke phone
+action also removes the OTP registration. Do not switch on production until
+actual DEV SMS delivery and native acceptance testing passes.
+
