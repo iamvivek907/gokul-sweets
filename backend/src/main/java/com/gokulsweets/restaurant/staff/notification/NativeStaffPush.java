@@ -46,8 +46,11 @@ public class NativeStaffPush {
     private static final String LIVE =
             """
 s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
-AND w.revoked_at IS NULL AND w.expires_at>clock_timestamp()
-AND u.active AND u.updated_at=w.staff_updated_at AND u.role_id=s.role_id AND b.active
+AND ((w.revoked_at IS NULL AND w.expires_at>clock_timestamp() AND u.updated_at=w.staff_updated_at)
+ OR (s.parent_session_hash IS NULL AND u.updated_at=s.otp_staff_updated_at
+    AND EXISTS (SELECT 1 FROM workforce_otp_members m WHERE m.id=s.otp_registration_id
+        AND m.active AND m.staff_id=s.staff_id AND m.branch_id=s.branch_id)))
+AND u.active AND u.role_id=s.role_id AND b.active
 AND (r.name='OWNER_ADMIN' OR EXISTS (SELECT 1 FROM staff_branch_access x
     WHERE x.staff_user_id=u.id AND x.branch_id=s.branch_id))
 AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
@@ -239,7 +242,7 @@ INSERT INTO staff_native_push_outbox(session_id,event_id,kind)
 SELECT d.session_id,e.id,e.kind FROM staff_order_alerts e
 JOIN staff_device_sessions s ON s.branch_id=e.branch_id
 JOIN staff_native_push_devices d ON d.session_id=s.id
-JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=e.order_id
@@ -274,7 +277,7 @@ WITH due AS (
     SELECT n.id,d.platform,d.token FROM staff_native_push_outbox n
     JOIN staff_native_push_devices d ON d.session_id=n.session_id
     JOIN staff_device_sessions s ON s.id=d.session_id
-    JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+    LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
     JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
     JOIN branches b ON b.id=s.branch_id
     LEFT JOIN staff_order_alerts e ON e.id=n.event_id
@@ -310,7 +313,7 @@ FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.
                                 """
 SELECT EXISTS (SELECT 1 FROM staff_native_push_devices d
 JOIN staff_device_sessions s ON s.id=d.session_id
-JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
+LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id
 WHERE d.session_id=? AND d.token=? AND
