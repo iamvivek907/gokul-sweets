@@ -1299,6 +1299,93 @@ FROM orders o JOIN paid_order_acceptance a ON a.order_id=? WHERE o.order_number=
                                                 "awaiting provider confirmation"));
     }
 
+    /** An actual committed delivery reservation, including the delivery charge. */
+    private void preparePaidDelivery() {
+        jdbc.update(
+                """
+WITH zone AS (
+    INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+    VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
+), window_row AS (
+    INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,reserved_count,paused)
+    SELECT id,current_date,'11:00','12:00',2,1,false FROM zone RETURNING id
+), hold AS (
+    INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,state,expires_at)
+    SELECT ?,id,repeat('0',64),'COMMITTED',clock_timestamp()+interval '10 minutes' FROM window_row
+    RETURNING hold_key,window_id
+)
+UPDATE orders SET fulfillment_type='DELIVERY',pickup_slot_id=NULL,pickup_type=NULL,
+    priority_charge=0,admin_override=false,delivery_fee=25,total_amount=125,
+    delivery_window_id=hold.window_id,delivery_hold_key=hold.hold_key,
+    delivery_address_line='Test address',delivery_locality='Hazratganj',delivery_postal_code='226001'
+FROM hold WHERE orders.id=?
+""",
+                source,
+                "delivery-" + UUID.randomUUID(),
+                order);
+        jdbc.update("UPDATE pickup_slots SET booked_count=0 WHERE id=?", sourceSlot);
+        jdbc.update("UPDATE payments SET amount=125 WHERE id=?", payment);
+        enrollAcceptance();
+    }
+
+    private void assertDeliveryRefundAndReleasedCapacity() {
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT refund_amount FROM payments WHERE id=? AND"
+                                        + " payment_status='REFUND_PENDING'",
+                                BigDecimal.class,
+                                payment))
+                .isEqualByComparingTo("125");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT order_status FROM orders WHERE id=?", String.class, order))
+                .isEqualTo("CANCELLED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT h.state FROM delivery_rider_holds h JOIN orders o ON"
+                                        + " o.delivery_hold_key=h.hold_key WHERE o.id=?",
+                                String.class,
+                                order))
+                .isEqualTo("RELEASED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT w.reserved_count FROM delivery_capacity_windows w JOIN"
+                                        + " orders o ON o.delivery_window_id=w.id WHERE o.id=?",
+                                Integer.class,
+                                order))
+                .isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM order_corrections WHERE order_id=?"
+                                        + " AND kind='CANCEL'",
+                                Integer.class,
+                                order))
+                .isOne();
+    }
+
+    @Test
+    void deliveryDeclineRefundsDeliveryFeeAndReleasesRiderCapacityOnce() {
+        preparePaidDelivery();
+        var request = UUID.randomUUID();
+        var decision = new OrderAcceptance.Command("DECLINE", "Kitchen unavailable");
+        assertThat(acceptance.decide(reference, request, decision).state()).isEqualTo("DECLINED");
+        assertThat(acceptance.decide(reference, request, decision).state()).isEqualTo("DECLINED");
+        assertDeliveryRefundAndReleasedCapacity();
+    }
+
+    @Test
+    void deliveryTimeoutRefundsDeliveryFeeAndReleasesRiderCapacityOnce() {
+        preparePaidDelivery();
+        jdbc.update(
+                "UPDATE paid_order_acceptance SET deadline=clock_timestamp()-interval '1 second',"
+                        + " next_action_at=clock_timestamp()-interval '1 second' WHERE order_id=?",
+                order);
+        acceptance.advance(reference);
+        acceptance.advance(reference);
+        acceptance.advance(reference);
+        assertDeliveryRefundAndReleasedCapacity();
+    }
+
     @Test
     void distinctOrdersSharingADeclineRequestKeyReceiveDistinctRefundReferences() {
         enrollAcceptance();
