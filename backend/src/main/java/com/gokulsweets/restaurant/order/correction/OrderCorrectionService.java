@@ -601,8 +601,8 @@ public class OrderCorrectionService {
                     order.getId(),
                     requestKey,
                     "Order cancelled",
-                    "The branch could not accept your order. A full refund was requested and is"
-                            + " awaiting provider confirmation.");
+                    "The branch could not accept your order. Reason: " + reason
+                            + ". A full refund was requested and is awaiting provider confirmation.");
         } finally {
             MethodTiming.finish(
                     started, OrderCorrectionService.class, "cancelUnaccepted(Order,UUID,String)");
