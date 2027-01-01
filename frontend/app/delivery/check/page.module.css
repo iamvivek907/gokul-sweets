@@ -245,3 +245,35 @@
     .locationSpinner { animation: delivery-location-spin .8s linear infinite; }
 }
 @keyframes delivery-location-spin { to { transform: rotate(360deg); } }
+
+/* Mobile-first location and checkout polish, without changing validation or ordering. */
+.modern .locationOptions .actions {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;
+}
+.modern .locationOptions .actions > button {
+    min-width:0; min-height:48px; padding:10px 12px;
+    text-align:center; line-height:1.35; overflow-wrap:anywhere;
+}
+.modern .savedAddressList > button {min-height:56px; line-height:1.35;}
+.modern .savedAddressList > button:disabled {
+    background:#e9e9e9; color:#4b4b50; opacity:1; box-shadow:none;
+}
+.modern .savedAddressList > button:disabled small {color:#4b4b50;}
+.modern .inlinePickerMap {border-radius:12px; overflow:hidden;}
+.modern .card .locationStatus {background:#eaf5ee; color:#155d32; line-height:1.45;}
+.modern .card .result[role=alert] {background:#fdecec;color:#991b1b;}
+.modern .arrivalCard {
+    background:#f0f8f2; border:1px solid #c4e0ce; padding:14px;
+    color:#155d32; line-height:1.4;
+}
+.modern .arrivalCard > strong {font-size:14px;}
+.modern .arrivalCard > strong + span {font-size:18px;font-weight:750;}
+.modern .arrivalCard > span:last-of-type {font-size:14px;font-weight:500;color:#34483c;}
+.modern .arrivalCard > a {min-height:44px;text-decoration:underline;}
+.modern .bill > div > span {min-width:0;overflow-wrap:anywhere;}
+.modern .paymentDock .action:disabled {background:#e9e9e9;color:#4b4b50;opacity:1;}
+.modern .paymentDock .action:active:enabled {background:#68102a;color:#fff;}
+.modern .paymentDock .action:focus-visible {outline:2px solid #980c31;outline-offset:2px;}
+@media(max-width:360px) {
+    .modern .locationOptions .actions {grid-template-columns:minmax(0,1fr);}
+}
