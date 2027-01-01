@@ -1091,8 +1091,49 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
     /** The device controller has already verified the staff branch and dispatch permission. */
     List<StopView> lockVerifiedDispatch(long branch, UUID trip, PickupManifest manifest) {
         final long started =
+                MethodTiming.start(DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+        try {
+            return lockHandover(branch, trip, manifest, false, null);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+        }
+    }
+
+    /** Validates staff labels without moving custody, then issues the staff-only pickup proof. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public DeliveryTripPickupCodes.PickupCode issueStaffPickup(long branch, UUID trip, PickupManifest manifest) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+        try {
+            if (manifest == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            if (lockHandover(branch, trip, manifest, true, null).isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Trip already dispatched.");
+            return pickupCodes.issueStaff(trip);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+        }
+    }
+
+    /** Revalidates the current rider inside the order/rider/trip lock sequence before consuming proof. */
+    List<StopView> lockRiderPickup(String bearer, UUID trip, String code) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+        try {
+            var rider = devices.workspace(bearer);
+            if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=? AND branch_id=?)",
+                    Boolean.class, trip, rider.riderId(), rider.branchId())))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var manifest = new PickupManifest(code, List.of());
+            return lockHandover(rider.branchId(), trip, manifest, false, bearer);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+        }
+    }
+
+    /** Shared transactional validation for both handover directions. */
+    private List<StopView> lockHandover(long branch, UUID trip, PickupManifest manifest, boolean issuing, String riderBearer) {
+        final long started =
                 MethodTiming.start(
-                        DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+                        DeliveryTrips.class, "lockHandover(long,UUID,PickupManifest,boolean,String)");
         try {
             requireEnabled();
             var ids =
@@ -1122,6 +1163,14 @@ WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
                             String.class,
                             trip,
                             branch);
+            if (riderBearer != null) {
+                var rider = devices.workspace(riderBearer);
+                if (rider.branchId() != branch
+                        || !Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=? AND branch_id=?)",
+                            Boolean.class, trip, rider.riderId())))
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            }
             if (states.isEmpty()
                     || !List.of("ACCEPTED", "IN_PROGRESS", "COMPLETED").contains(states.getFirst()))
                 throw new ResponseStatusException(
@@ -1159,7 +1208,9 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
                     || stops.stream().anyMatch(s -> !"READY_FOR_DELIVERY".equals(s.state())))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "All trip stops must be ready.");
-            if (manifest != null) {
+            if (riderBearer != null) {
+                pickupCodes.consume(trip, manifest.code(), true);
+            } else if (manifest != null) {
                 var expected =
                         stops.stream()
                                 .map(StopView::orderNumber)
@@ -1171,13 +1222,13 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
                             HttpStatus.CONFLICT,
                             "Check the labels on every package for this rider.");
                 }
-                pickupCodes.consume(trip, manifest.code());
+                if (!issuing) pickupCodes.consume(trip, manifest.code());
             }
-            cancelPendingRevision(trip);
+            if (!issuing) cancelPendingRevision(trip);
             return stops;
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+                    started, DeliveryTrips.class, "lockHandover(long,UUID,PickupManifest,boolean,String)");
         }
     }
 
