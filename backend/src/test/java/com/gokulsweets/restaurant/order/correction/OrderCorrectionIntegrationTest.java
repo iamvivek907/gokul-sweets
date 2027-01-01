@@ -1279,14 +1279,14 @@ FROM orders o JOIN paid_order_acceptance a ON a.order_id=? WHERE o.order_number=
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT refund_amount FROM payments WHERE id=? AND"
-                                    + " payment_status='REFUND_PENDING'",
+                                        + " payment_status='REFUND_PENDING'",
                                 BigDecimal.class,
                                 payment))
                 .isEqualByComparingTo("105");
         assertThat(
                         jdbc.queryForList(
                                 "SELECT message FROM customer_notification_events WHERE target_id=?"
-                                    + " AND title='Order cancelled'",
+                                        + " AND title='Order cancelled'",
                                 String.class,
                                 reference))
                 .singleElement()
