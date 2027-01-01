@@ -224,6 +224,17 @@ public class DeliveryTripController {
         }
     }
 
+    /** Requests an eligible, short-lived offer for the online rider, never another rider. */
+    @PostMapping("/api/mobile/v1/rider/trips/find-available")
+    public ResponseEntity<Void> findAvailable(
+            @RequestHeader(value = "Authorization", required = false) String bearer) {
+        if (!trips.findAvailableOffer(bearer))
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "No eligible delivery offer right now. Try again shortly.");
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
     /** Resolves the selected offer under the verified rider identity. */
     @PostMapping("/api/mobile/v1/rider/trips/{tripId}/decision")
     public ResponseEntity<Void> decide(
