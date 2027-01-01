@@ -814,33 +814,54 @@ VALUES (?,?,?,'RETURNED',?)
         var fixture = tripFixture(2);
         UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
         deliveryTrips.decide(fixture.token(), trip, true);
-        var labels = deliveryTrips.board(fixture.branch()).getFirst().stops().stream()
-                .map(DeliveryTrips.StopView::orderNumber).toList();
-        assertThatThrownBy(() -> deliveryTrips.issueStaffPickup(fixture.branch(), trip,
-                new DeliveryTrips.PickupManifest(null, List.of("WRONG"))))
+        var labels =
+                deliveryTrips.board(fixture.branch()).getFirst().stops().stream()
+                        .map(DeliveryTrips.StopView::orderNumber)
+                        .toList();
+        assertThatThrownBy(
+                        () ->
+                                deliveryTrips.issueStaffPickup(
+                                        fixture.branch(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(null, List.of("WRONG"))))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        var proof = deliveryTrips.issueStaffPickup(fixture.branch(), trip,
-                new DeliveryTrips.PickupManifest(null, labels));
+        var proof =
+                deliveryTrips.issueStaffPickup(
+                        fixture.branch(), trip, new DeliveryTrips.PickupManifest(null, labels));
         assertThat(proof.code()).matches("[0-9]{6}");
         assertThat(tripPickupCodes.issue(fixture.token(), trip).code()).isNull();
         var wrong = "000000".equals(proof.code()) ? "111111" : "000000";
-        assertThatThrownBy(() -> tripController.confirmPickup(fixture.token(), trip,
-                new DeliveryTrips.PickupManifest(wrong, null)))
-                .isInstanceOf(com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
-        assertThat(jdbc.queryForList(
-                "SELECT order_status FROM orders WHERE id IN"
-                        + " (SELECT order_id FROM delivery_trip_stops WHERE trip_id=?)",
-                String.class, trip)).containsOnly("READY_FOR_DELIVERY");
+        assertThatThrownBy(
+                        () ->
+                                tripController.confirmPickup(
+                                        fixture.token(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(wrong, null)))
+                .isInstanceOf(
+                        com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_status FROM orders WHERE id IN (SELECT order_id FROM"
+                                        + " delivery_trip_stops WHERE trip_id=?)",
+                                String.class,
+                                trip))
+                .containsOnly("READY_FOR_DELIVERY");
         var manifest = new DeliveryTrips.PickupManifest(proof.code(), null);
         tripController.confirmPickup(fixture.token(), trip, manifest);
         tripController.confirmPickup(fixture.token(), trip, manifest);
-        assertThat(jdbc.queryForList(
-                "SELECT order_status FROM orders WHERE id IN"
-                        + " (SELECT order_id FROM delivery_trip_stops WHERE trip_id=?)",
-                String.class, trip)).containsOnly("OUT_FOR_DELIVERY");
-        assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM delivery_trip_pickup_codes WHERE trip_id=?",
-                Integer.class, trip)).isZero();
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_status FROM orders WHERE id IN (SELECT order_id FROM"
+                                        + " delivery_trip_stops WHERE trip_id=?)",
+                                String.class,
+                                trip))
+                .containsOnly("OUT_FOR_DELIVERY");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trip_pickup_codes WHERE trip_id=?",
+                                Integer.class,
+                                trip))
+                .isZero();
     }
 
     @Test
