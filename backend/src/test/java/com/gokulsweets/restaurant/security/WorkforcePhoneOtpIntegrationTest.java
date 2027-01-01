@@ -9,32 +9,33 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.gokulsweets.restaurant.customer.identity.Msg91WidgetProofVerifier;
+import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
 import com.gokulsweets.restaurant.customer.identity.IdentityExchangeRateLimiter;
+import com.gokulsweets.restaurant.customer.identity.Msg91WidgetProofVerifier;
 import com.gokulsweets.restaurant.delivery.RiderDevices;
 import com.gokulsweets.restaurant.staff.Role;
 import com.gokulsweets.restaurant.staff.StaffUser;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
-import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
-@SpringBootTest(properties = {
-    "gokul.staff-device-sessions.enabled=true",
-    "gokul.features.secure-staff-sessions=true",
-    "gokul.rider-devices.enabled=true"
-})
+@SpringBootTest(
+        properties = {
+            "gokul.staff-device-sessions.enabled=true",
+            "gokul.features.secure-staff-sessions=true",
+            "gokul.rider-devices.enabled=true"
+        })
 @Transactional
 class WorkforcePhoneOtpIntegrationTest {
     @Autowired JdbcTemplate jdbc;
@@ -48,32 +49,53 @@ class WorkforcePhoneOtpIntegrationTest {
 
     @BeforeEach
     void setup() {
-        var settings = new MockEnvironment()
-                .withProperty("gokul.workforce-otp.enabled", "true")
-                .withProperty("gokul.workforce-otp.widget-id", "test-widget")
-                .withProperty("gokul.msg91.server-authkey", "test-key")
-                .withProperty("gokul.features.customer-otp-identity", "true")
-                .withProperty("gokul.environment-isolation.enabled", "true")
-                .withProperty("gokul.environment-isolation.environment", "DEV")
-                .withProperty("gokul.identity.provider-abuse-controls-verified", "true")
-                .withProperty("gokul.identity.rate-limit-key", "workforce-identity-test-key-at-least-32-characters")
-                .withProperty("gokul.rider-devices.enabled", "true");
-        otp = new WorkforcePhoneOtp(jdbc, transactions, settings, authorization, staffDevices,
-                new IdentityExchangeRateLimiter(jdbc, settings), verifier, provider);
+        var settings =
+                new MockEnvironment()
+                        .withProperty("gokul.workforce-otp.enabled", "true")
+                        .withProperty("gokul.workforce-otp.widget-id", "test-widget")
+                        .withProperty("gokul.msg91.server-authkey", "test-key")
+                        .withProperty("gokul.features.customer-otp-identity", "true")
+                        .withProperty("gokul.environment-isolation.enabled", "true")
+                        .withProperty("gokul.environment-isolation.environment", "DEV")
+                        .withProperty("gokul.identity.provider-abuse-controls-verified", "true")
+                        .withProperty(
+                                "gokul.identity.rate-limit-key",
+                                "workforce-identity-test-key-at-least-32-characters")
+                        .withProperty("gokul.rider-devices.enabled", "true");
+        otp =
+                new WorkforcePhoneOtp(
+                        jdbc,
+                        transactions,
+                        settings,
+                        authorization,
+                        staffDevices,
+                        new IdentityExchangeRateLimiter(jdbc, settings),
+                        verifier,
+                        provider);
     }
 
     @Test
     void untrustedPlaintextRequestsDoNotSendOrVerifySms() {
-        var controller = new WorkforcePhoneOtpController(otp,
-                new IdentityClientConnection(new MockEnvironment()));
+        var controller =
+                new WorkforcePhoneOtpController(
+                        otp, new IdentityClientConnection(new MockEnvironment()));
         var request = new MockHttpServletRequest();
         request.setRemoteAddr("192.0.2.83");
         request.addHeader("X-Forwarded-Proto", "https");
-        assertThatThrownBy(() -> controller.start("rider",
-                new WorkforcePhoneOtpController.Start("9876543203"), request))
+        assertThatThrownBy(
+                        () ->
+                                controller.start(
+                                        "rider",
+                                        new WorkforcePhoneOtpController.Start("9876543203"),
+                                        request))
                 .isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> controller.verify("rider",
-                new WorkforcePhoneOtpController.Verify(UUID.randomUUID(), "123456"), request))
+        assertThatThrownBy(
+                        () ->
+                                controller.verify(
+                                        "rider",
+                                        new WorkforcePhoneOtpController.Verify(
+                                                UUID.randomUUID(), "123456"),
+                                        request))
                 .isInstanceOf(ResponseStatusException.class);
         verify(provider, never()).request(eq("sendOtp"), anyMap());
         verify(provider, never()).request(eq("verifyOtp"), anyMap());
@@ -82,7 +104,12 @@ class WorkforcePhoneOtpIntegrationTest {
     @Test
     void riderRequiresRegistrationAndVerifiedPhoneAndRevokesOldCredential() {
         long branch = branch();
-        long rider = jdbc.queryForObject("INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'OTP rider') RETURNING id", Long.class, branch);
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'OTP"
+                            + " rider') RETURNING id",
+                        Long.class,
+                        branch);
         owner();
         var unknown = otp.start("rider", "9876543201", "192.0.2.81");
         verify(provider, never()).request(eq("sendOtp"), anyMap());
@@ -100,18 +127,23 @@ class WorkforcePhoneOtpIntegrationTest {
         when(verifier.verifiedPhone("proof-rider")).thenReturn("+919876543201");
         String bearer = "Bearer " + otp.verify("rider", challenge.challenge(), "123456").token();
         assertThat(riderDevices.workspace(bearer).riderId()).isEqualTo(rider);
-        assertThatThrownBy(() -> staffDevices.verify(bearer)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> staffDevices.verify(bearer))
+                .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
         otp.register("rider", branch, rider, "");
-        assertThatThrownBy(() -> riderDevices.workspace(bearer)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> riderDevices.workspace(bearer))
+                .isInstanceOf(ResponseStatusException.class);
     }
 
     @Test
     void ownerRegisteredStaffGetsOnlyNativeBranchSessionAndPermissionChangesRevokeIt() {
         long branch = branch();
         long staff = user("MANAGER");
-        jdbc.update("INSERT INTO staff_branch_access(staff_user_id,branch_id) VALUES (?,?)", staff, branch);
+        jdbc.update(
+                "INSERT INTO staff_branch_access(staff_user_id,branch_id) VALUES (?,?)",
+                staff,
+                branch);
         owner();
         otp.register("staff", branch, staff, "9876543202");
         when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-staff");
@@ -121,25 +153,37 @@ class WorkforcePhoneOtpIntegrationTest {
         String token = otp.verify("staff", challenge.challenge(), "123456").token();
         assertThat(staffDevices.verify("Bearer " + token).branchId()).isEqualTo(branch);
         assertThat(staffDevices.renew("Bearer " + token).staffId()).isEqualTo(staff);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM staff_sessions WHERE token_hash=?", Long.class,
-                StaffSessionService.hash(token))).isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM staff_sessions WHERE token_hash=?",
+                                Long.class,
+                                StaffSessionService.hash(token)))
+                .isZero();
         assertThatThrownBy(() -> riderDevices.workspace("Bearer " + token))
                 .isInstanceOf(ResponseStatusException.class);
-        jdbc.update("UPDATE staff_users SET updated_at=updated_at+interval '1 second' WHERE id=?", staff);
+        jdbc.update(
+                "UPDATE staff_users SET updated_at=updated_at+interval '1 second' WHERE id=?",
+                staff);
         assertThatThrownBy(() -> staffDevices.verify("Bearer " + token))
                 .isInstanceOf(ResponseStatusException.class);
     }
 
     private long branch() {
-        return jdbc.queryForObject("INSERT INTO branches(code,name) VALUES (?,'OTP branch') RETURNING id", Long.class,
+        return jdbc.queryForObject(
+                "INSERT INTO branches(code,name) VALUES (?,'OTP branch') RETURNING id",
+                Long.class,
                 "OTP-" + UUID.randomUUID().toString().substring(0, 8));
     }
 
     private long user(String role) {
-        return jdbc.queryForObject("""
+        return jdbc.queryForObject(
+                """
 INSERT INTO staff_users(username,password_hash,full_name,role_id)
 VALUES (?,'test-only','OTP user',(SELECT id FROM roles WHERE name=?)) RETURNING id
-""", Long.class, "otp-" + UUID.randomUUID(), role);
+""",
+                Long.class,
+                "otp-" + UUID.randomUUID(),
+                role);
     }
 
     private void owner() {
