@@ -1,12 +1,15 @@
 package com.gokulsweets.restaurant.security;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
+import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
 
 import jakarta.servlet.http.HttpServletRequest;
 
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,6 +20,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class WorkforcePhoneOtpController {
     private final WorkforcePhoneOtp otp;
+    private final IdentityClientConnection connections;
 
     /** Phone supplied only to request an SMS; provider verifies the identity. */
     public record Start(String phone) {}
@@ -34,7 +38,7 @@ public class WorkforcePhoneOtpController {
         final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "start(String,Start,HttpServletRequest)");
         try {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                    .body(otp.start(role, input.phone(), request.getRemoteAddr()));
+                    .body(otp.start(role, input.phone(), secureSource(request)));
         } finally {
             MethodTiming.finish(started, WorkforcePhoneOtpController.class, "start(String,Start,HttpServletRequest)");
         }
@@ -43,13 +47,29 @@ public class WorkforcePhoneOtpController {
     /** Issues a scoped native session after successful provider verification. */
     @PostMapping("/api/mobile/v1/{role:staff|rider}/otp/verify")
     public ResponseEntity<ApprovedDeviceLogin.Session> verify(
-            @PathVariable String role, @RequestBody Verify input) {
-        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "verify(String,Verify)");
+            @PathVariable String role, @RequestBody Verify input, HttpServletRequest request) {
+        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "verify(String,Verify,HttpServletRequest)");
         try {
+            secureSource(request);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                     .body(otp.verify(role, input.challenge(), input.otp()));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "verify(String,Verify)");
+            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "verify(String,Verify,HttpServletRequest)");
+        }
+    }
+
+    /** Requires TLS and uses only server-observed or explicitly trusted forwarding information. */
+    private String secureSource(HttpServletRequest request) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
+        try {
+            var connection = connections.resolve(request);
+            if (!connection.secure()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            return connection.sourceAddress();
+        } catch (IllegalStateException invalid) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "secureSource(HttpServletRequest)");
         }
     }
 
