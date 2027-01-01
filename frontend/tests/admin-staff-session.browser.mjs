@@ -19,6 +19,8 @@ let resetAttempts = 0;
 let staffReads = 0;
 let created = false;
 let reset = false;
+let registeredMobile = "";
+let malformedRegistration = true;
 
 await context.route("**/api/**", async route => {
     const request = route.request();
@@ -27,7 +29,7 @@ await context.route("**/api/**", async route => {
     const headers = {
         "Access-Control-Allow-Origin": base,
         "Access-Control-Allow-Credentials": "true",
-        "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, OPTIONS",
         "Access-Control-Allow-Headers": "content-type, x-staff-csrf",
         "Access-Control-Expose-Headers": "X-Staff-CSRF",
         "X-Staff-CSRF": csrf,
@@ -44,6 +46,15 @@ await context.route("**/api/**", async route => {
     if (path === "/api/admin/staff" && method === "GET") {
         staffReads++;
         return respond(200, created ? [owner, {...manager, active: !managerChanged}] : [owner]);
+    }
+    if (path === "/api/admin/branches/1/workforce-otp/staff/8") {
+        if (method === "GET") return respond(200, malformedRegistration ? [] : {phone: registeredMobile});
+        if (method === "PUT") {
+            assert.equal(request.headers()["x-staff-csrf"], csrf);
+            const value = request.postDataJSON().phone;
+            registeredMobile = value ? "+91" + value : "";
+            return respond(200, {phone: registeredMobile});
+        }
     }
     const isCreate = path === "/api/admin/staff" && method === "POST";
     const isReset = path === "/api/admin/staff/7/password" && method === "PATCH";
@@ -124,6 +135,20 @@ try {
     await page.getByRole("button", {name: "Discard draft and load latest details", exact: true}).click();
     assert.equal(await staffInput("Phone").inputValue(), "");
     assert.equal(await page.getByRole("button", {name: "Save Changes", exact: true}).isEnabled(), true);
+
+    // The old/malformed response must leave the staff page usable and offer retry.
+    await page.getByText("Could not load mobile sign-in registration.").waitFor();
+    malformedRegistration = false;
+    const mobileSection = page.getByRole("heading", {name: "Mobile number sign-in"}).locator("..").locator("..");
+    await mobileSection.getByRole("button", {name: "Retry", exact: true}).click();
+    await mobileSection.getByLabel("Registered mobile").fill("9876543204");
+    await mobileSection.getByRole("button", {name: "Save mobile number"}).click();
+    await mobileSection.getByText("Mobile sign-in registered.").waitFor();
+    assert.equal(registeredMobile, "+919876543204");
+    page.once("dialog", dialog => dialog.accept());
+    await mobileSection.getByRole("button", {name: "Remove sign-in"}).click();
+    await mobileSection.getByText("Mobile sign-in removed.").waitFor();
+    assert.equal(registeredMobile, "");
 
     await page.getByRole("button", {name: /Test Owner/}).click();
     await page.getByRole("button", {name: "Reset Password", exact: true}).click();
