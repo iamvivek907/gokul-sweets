@@ -297,7 +297,7 @@ RETURNING id
             if (!Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             "SELECT EXISTS(SELECT 1 FROM delivery_recurring_windows WHERE id=? AND"
-                                + " zone_id=? AND active)",
+                                    + " zone_id=? AND active)",
                             Boolean.class,
                             templateId,
                             zoneId))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);

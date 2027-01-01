@@ -256,7 +256,7 @@ SELECT id FROM delivery_capacity_windows WHERE zone_id=? ORDER BY service_date
         // Simulates a window created before ownership provenance existed.
         jdbc.update(
                 "UPDATE delivery_capacity_windows SET recurring_managed=false,"
-                    + " recurring_legacy=true WHERE id=?",
+                        + " recurring_legacy=true WHERE id=?",
                 windows.get(4));
 
         zoneService.archive(branch, oldZone);
@@ -300,14 +300,14 @@ SELECT available FROM delivery_rider_availability WHERE rider_id=? AND window_id
         assertThat(
                         jdbc.queryForList(
                                 "SELECT rider_capacity FROM delivery_capacity_windows WHERE"
-                                    + " zone_id=? ORDER BY service_date",
+                                        + " zone_id=? ORDER BY service_date",
                                 Integer.class,
                                 target))
                 .containsExactly(2, 1, 1, 1, 2, 2, 2);
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT recurring_managed FROM delivery_capacity_windows WHERE"
-                                    + " id=?",
+                                        + " id=?",
                                 Boolean.class,
                                 windows.get(4)))
                 .isFalse();

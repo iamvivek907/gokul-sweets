@@ -817,7 +817,7 @@ VALUES (?,?,?,'RETURNED',?)
         var ineligible = tripFixture(1);
         jdbc.update(
                 "UPDATE delivery_rider_availability SET available=false WHERE rider_id=? AND"
-                    + " window_id=?",
+                        + " window_id=?",
                 ineligible.rider(),
                 ineligible.window());
         org.mockito.Mockito.clearInvocations(routing);
