@@ -84,6 +84,7 @@ struct RiderWorkspaceView: View {
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
     @State private var username = ""
+    @State private var phoneSignIn = false
     @State private var password = ""
     @State private var workspace: Workspace?
     @State private var busy = false
@@ -124,6 +125,20 @@ struct RiderWorkspaceView: View {
                                     icon: "shippingbox.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Rider") {
+                            Button("Sign in with mobile number") { phoneSignIn = true }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .disabled(busy)
+                                .sheet(isPresented: $phoneSignIn) {
+                                    PhoneOtpSignIn(role: "rider") { session in
+                                        guard phase == .active, !busy, DeviceAccess.read().isEmpty else { return }
+                                DeviceAccess.save(session)
+                                token = session
+                                password = ""
+                                Task { await refresh() }
+                                    }
+                                }
+                            Text("Or use approved device credentials").font(.footnote).foregroundStyle(.secondary)
                             TextField("Username", text: $username)
                                 .textContentType(.username)
                                 .textInputAutocapitalization(.never)
