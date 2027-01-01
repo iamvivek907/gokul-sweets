@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect, useRef, useState, type FormEvent} from "react";
+import WorkforcePhoneRegistration from "@/components/admin/WorkforcePhoneRegistration";
+import {useAdminAuth} from "@/contexts/AdminAuthContext";
 import {adminFetch} from "@/services/adminApi";
 import {listDeliveryZones, type DeliveryZone} from "@/services/adminDeliveryZonesApi";
 import {listDeliveryWindows, type DeliveryWindow} from "@/services/adminDeliveryCapacityApi";
@@ -19,6 +21,7 @@ const presence: Record<string, string> = {
 export default function RiderDeviceRoster({path, branchId, authorization, canManage, onZoneSetup}: {
     path: string; branchId: number; authorization: string; canManage: boolean; onZoneSetup: () => void;
 }) {
+    const {profile} = useAdminAuth();
     const [riders, setRiders] = useState<Rider[]>([]);
     const [step, setStep] = useState(1);
     const [selectedId, setSelectedId] = useState<number>();
@@ -184,6 +187,9 @@ export default function RiderDeviceRoster({path, branchId, authorization, canMan
             </div>}
             {step > 1 && selected && <div className="min-w-0 space-y-4 rounded-xl border border-stone-200 p-4">
                 <div><h3 className="break-words text-lg font-bold">{selected.name}</h3><p className="text-sm text-stone-700">Rider #{selected.riderId}</p></div>
+                {selected.active && profile?.roleName === "OWNER_ADMIN" && <WorkforcePhoneRegistration
+                    key={selected.riderId} role="rider" account={selected.riderId}
+                    branches={[{id: branchId, name: "Current branch"}]} authorization={authorization}/>}
                 {step === 2 && <div>
                     <h4 className="font-semibold">Phone access · {presence[selected.presence] ?? selected.presence}</h4>
                     <p className="mt-1 text-sm text-stone-700">The rider signs in once and allows precise location. A fresh approval is only needed for a new or revoked phone.</p>
