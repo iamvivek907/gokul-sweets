@@ -20,8 +20,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.UUID;
 import java.util.List;
+import java.util.UUID;
 
 @SpringBootTest
 @Transactional
@@ -70,8 +70,10 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
         flags.setDeliveryDispatchPilot(true);
         flags.setDeliveryEconomics(true);
         var devices = mock(RiderDevices.class);
-        when(devices.workspace("fixture")).thenReturn(new RiderDevices.Workspace(
-                rider, branch, "Drill rider", "ACTIVE", List.of(), "FRESH"));
+        when(devices.workspace("fixture"))
+                .thenReturn(
+                        new RiderDevices.Workspace(
+                                rider, branch, "Drill rider", "ACTIVE", List.of(), "FRESH"));
         var service =
                 new DeliveryTrips(
                         jdbc,
@@ -104,8 +106,10 @@ VALUES (?,?,?,'ACCEPTED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+i
         verify(auth).requirePermission(PermissionName.BRANCH_MANAGE);
         // An already assigned rider cannot generate another offer.
         assertThat(service.findAvailableOffer("fixture")).isFalse();
-        when(devices.workspace("fixture")).thenReturn(new RiderDevices.Workspace(
-                rider, branch, "Drill rider", "ACTIVE", List.of(), "STALE"));
+        when(devices.workspace("fixture"))
+                .thenReturn(
+                        new RiderDevices.Workspace(
+                                rider, branch, "Drill rider", "ACTIVE", List.of(), "STALE"));
         assertThatThrownBy(() -> service.findAvailableOffer("fixture"))
                 .hasMessageContaining("fresh location");
 
