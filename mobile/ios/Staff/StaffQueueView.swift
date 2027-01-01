@@ -8,6 +8,7 @@ struct StaffQueueView: View {
     let push: StaffPush
     @State private var credential = DeviceAccess.read()
     @State private var username = ""
+    @State private var phoneSignIn = false
     @State private var password = ""
     @State private var attempts: [String: Attempt] = [:]
     @State private var declineOrder: String?
@@ -61,6 +62,21 @@ struct StaffQueueView: View {
                                     icon: "takeoutbag.and.cup.and.straw.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Staff") {
+                            Button("Sign in with mobile number") { phoneSignIn = true }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .disabled(request != nil)
+                                .sheet(isPresented: $phoneSignIn) {
+                                    PhoneOtpSignIn(role: "staff") { session in
+                                        guard scenePhase == .active, request == nil, DeviceAccess.read().isEmpty else { return }
+                                DeviceAccess.save(session)
+                                credential = session
+                                password = ""
+                                Task { await push.sync() }
+                                loadQueue()
+                                    }
+                                }
+                            Text("Or use approved device credentials").font(.footnote).foregroundStyle(.secondary)
                             TextField("Username", text: $username)
                                 .textContentType(.username)
                                 .textInputAutocapitalization(.never)
