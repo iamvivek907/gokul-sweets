@@ -1043,6 +1043,12 @@ public final class MainActivity extends Activity {
                                         WorkspaceStyle.INK,
                                         false),
                                 4);
+                    if ("ACCEPTED".equals(state)) {
+                        String phone =
+                                stop.optString("customerPhone", "").replaceAll("[^+0-9]", "");
+                        if (phone.matches("\\+?[0-9]{8,15}"))
+                            action(stopPanel, "Call customer", () -> dialCustomer(phone));
+                    }
                     if (actionable && nextStop) {
                         nextStop = false;
                         String address = stop.optString("address", "");
