@@ -176,6 +176,16 @@ struct RiderWorkspaceView: View {
                             Text(availability).font(.headline).foregroundStyle(accent)
                             Text(position.health(workspace.locationStatus, onDuty: activeShift)).foregroundStyle(.secondary)
                         }
+                        Section("Available deliveries") {
+                            Button("Find available deliveries") {
+                                Task { await tripAction("rider/trips/find-available") }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .disabled(busy || !offersOnline || !tripSnapshotAvailable || tripUpdatePending)
+                            Text("Check for eligible work when there is no incoming offer.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         Section("Estimated today") {
                             Text(earnings.map { RiderEarnings.rupees($0.estimates.today) } ?? "Unavailable")
                                 .font(.title.bold()).foregroundStyle(accent)
@@ -529,6 +539,8 @@ struct RiderWorkspaceView: View {
         } catch let failure as DeviceAPI.Failure {
             if [408, 429].contains(failure.status) || failure.status >= 500 {
                 feedback = uncertain
+            } else if path.hasSuffix("/find-available") && failure.status == 409 {
+                feedback = "No eligible delivery offer right now. Try again shortly."
             } else if path.hasSuffix("/complete") && [400, 409].contains(failure.status) {
                 feedback = "Delivery rejected. Check the customer code and current stop."
             } else {
