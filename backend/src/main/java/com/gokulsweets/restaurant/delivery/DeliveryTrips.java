@@ -125,9 +125,6 @@ public class DeliveryTrips {
     /** Remaining active destination. */
     private record RunningStop(long id, DispatchTravelMatrix.Point point, long earliest) {}
 
-    // Per-stripe monotonic cooldown bounds explicit routing requests without retaining rider IDs.
-    private final long[] nextPullNanos = new long[dispatchLocks.length];
-
     /** Internal immutable planning state. */
     private record Candidate(
             long id,
@@ -148,6 +145,9 @@ public class DeliveryTrips {
             java.util.stream.IntStream.range(0, 64)
                     .mapToObj(ignored -> new java.util.concurrent.locks.ReentrantLock())
                     .toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+
+    // Per-stripe monotonic cooldown bounds explicit routing requests without retaining rider IDs.
+    private final long[] nextPullNanos = new long[dispatchLocks.length];
 
     /** Internal immutable planning state. */
     private record RiderRow(long id, Double lat, Double lon, Long returnAt, double earnings) {}
