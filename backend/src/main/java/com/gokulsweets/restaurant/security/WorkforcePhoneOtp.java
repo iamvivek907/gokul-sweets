@@ -1,0 +1,335 @@
+package com.gokulsweets.restaurant.security;
+
+import com.gokulsweets.restaurant.customer.consent.ConsentEnvironment;
+import com.gokulsweets.restaurant.customer.identity.IdentityExchangeRateLimiter;
+import com.gokulsweets.restaurant.customer.identity.Msg91WidgetProofVerifier;
+import com.gokulsweets.restaurant.observability.MethodTiming;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+
+/** Registered workforce SMS authentication with scoped, non-browser mobile leases. */
+@Service
+@RequiredArgsConstructor
+public class WorkforcePhoneOtp {
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
+    private final Environment settings;
+    private final StaffAuthorizationService authorization;
+    private final StaffDeviceSessions staffSessions;
+    private final IdentityExchangeRateLimiter limits;
+    private final Msg91WidgetProofVerifier verifier;
+    private final WorkforceOtpProvider provider;
+    private final SecureRandom random = new SecureRandom();
+
+    /** Private registration identity; the phone is server-authoritative. */
+    private record Member(UUID id, String role, long account, long branch, String phone) {}
+
+    /** Opaque short-lived challenge, not the provider request identifier. */
+    public record Challenge(UUID challenge) {}
+
+    /** Registration displayed to an authenticated owner only. */
+    public record Registration(String phone) {}
+
+    /** Checks release configuration and the separately scoped mobile role. */
+    private ConsentEnvironment environment(String role) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "environment(String)");
+        try {
+            if (!settings.getProperty("gokul.workforce-otp.enabled", Boolean.class, false)
+                    || !settings.getProperty("gokul.features.customer-otp-identity", Boolean.class, false)
+                    || !settings.getProperty("gokul.environment-isolation.enabled", Boolean.class, false)
+                    || !settings.getProperty("gokul.identity.provider-abuse-controls-verified", Boolean.class, false)
+                    || settings.getProperty("gokul.workforce-otp.widget-id", "").isBlank()
+                    || settings.getProperty("gokul.msg91.server-authkey", "").isBlank()
+                    || !("staff".equals(role) && staffSessions.available()
+                            || "rider".equals(role) && settings.getProperty("gokul.rider-devices.enabled", Boolean.class, false)))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            return switch (settings.getProperty("gokul.environment-isolation.environment", "")) {
+                case "DEV" -> ConsentEnvironment.DEV;
+                case "PROD" -> ConsentEnvironment.PROD;
+                default -> throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+            };
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "environment(String)");
+        }
+    }
+
+    /** Accepts only Indian mobile numbers in canonical form. */
+    private String phone(String input) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "phone(String)");
+        try {
+            if (input == null || input.length() > 24)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            String value = input.replaceAll("[ ()-]", "");
+            if (value.matches("[6-9][0-9]{9}")) value = "+91" + value;
+            if (!value.matches("\\+91[6-9][0-9]{9}"))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            return value;
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "phone(String)");
+        }
+    }
+
+    /** Keeps all registration changes with the owner and scoped branch. */
+    private void authorize(String role, long branch) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "authorize(String,long)");
+        try {
+            if (!("staff".equals(role) || "rider".equals(role))
+                    || !"OWNER_ADMIN".equals(authorization.getCurrentStaff().getRole().getName()))
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            authorization.requireBranchAccess(branch);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "authorize(String,long)");
+        }
+    }
+
+    /** Reads the registered phone for the exact account and branch. */
+    public Registration registration(String role, long branch, long account) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "registration(String,long,long)");
+        try {
+            authorize(role, branch);
+            var values = jdbc.queryForList(
+                    """
+SELECT phone FROM workforce_otp_members WHERE role=? AND branch_id=? AND active
+ AND coalesce(staff_id,rider_id)=?
+""",
+                    String.class, role, branch, account);
+            return new Registration(values.isEmpty() ? "" : values.getFirst());
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "registration(String,long,long)");
+        }
+    }
+
+    /** Registers, changes or removes a phone and invalidates its old mobile credentials atomically. */
+    public Registration register(String role, long branch, long account, String input) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "register(String,long,long,String)");
+        try {
+            authorize(role, branch);
+            String number = input == null || input.isBlank() ? "" : phone(input);
+            return transactions.execute(status -> {
+                lockAccount(role, account);
+                boolean eligible = Boolean.TRUE.equals(jdbc.queryForObject(
+                        "staff".equals(role) ? """
+SELECT EXISTS (SELECT 1 FROM staff_users u JOIN roles r ON r.id=u.role_id
+ JOIN staff_branch_access a ON a.staff_user_id=u.id
+ JOIN branches b ON b.id=a.branch_id
+ WHERE u.id=? AND b.id=? AND b.active AND u.active AND r.name<>'OWNER_ADMIN'
+ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+ WHERE rp.role_id=u.role_id AND p.name='ORDER_VIEW'))
+""" : """
+SELECT EXISTS (SELECT 1 FROM delivery_pilot_riders r JOIN branches b ON b.id=r.branch_id
+ WHERE r.id=? AND b.id=? AND r.active AND b.active)
+""",
+                        Boolean.class, account, branch));
+                if (!eligible && !number.isEmpty())
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Account is not eligible");
+                var old = jdbc.queryForList(
+                        """
+SELECT id FROM workforce_otp_members WHERE role=? AND coalesce(staff_id,rider_id)=? AND active
+ AND (? OR branch_id=?)
+""",
+                        UUID.class, role, account, !number.isEmpty(), branch);
+                if (!old.isEmpty()) {
+                    UUID prior = old.getFirst();
+                    jdbc.update("UPDATE workforce_otp_members SET active=false WHERE id=?", prior);
+                    if ("staff".equals(role))
+                        jdbc.update("UPDATE staff_device_sessions SET revoked_at=clock_timestamp() WHERE otp_registration_id=? AND revoked_at IS NULL", prior);
+                    else
+                        jdbc.update("UPDATE rider_devices SET revoked=true,shift='OFF_DUTY',latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL WHERE otp_registration_id=?", prior);
+                }
+                if (!number.isEmpty()) {
+                    int inserted = jdbc.update(
+                            """
+INSERT INTO workforce_otp_members(id,role,staff_id,rider_id,branch_id,phone,registered_by)
+VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+""",
+                            UUID.randomUUID(), role, "staff".equals(role) ? account : null,
+                            "rider".equals(role) ? account : null, branch, number,
+                            authorization.getCurrentStaff().getId());
+                    if (inserted != 1)
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Phone already registered");
+                }
+                return new Registration(number);
+            });
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "register(String,long,long,String)");
+        }
+    }
+
+    /** Locks the roster row before changing login membership or the mobile session. */
+    private void lockAccount(String role, long account) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "lockAccount(String,long)");
+        try {
+            var ids = jdbc.queryForList("staff".equals(role)
+                    ? "SELECT id FROM staff_users WHERE id=? FOR UPDATE"
+                    : "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE", Long.class, account);
+            if (ids.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "lockAccount(String,long)");
+        }
+    }
+
+    /** Finds only a currently registered and eligible workforce account. */
+    private Member member(String role, String number) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "member(String,String)");
+        try {
+            return jdbc.query(
+                    """
+SELECT m.id,m.role,coalesce(m.staff_id,m.rider_id),m.branch_id,m.phone
+FROM workforce_otp_members m JOIN branches b ON b.id=m.branch_id
+LEFT JOIN staff_users u ON u.id=m.staff_id LEFT JOIN roles r ON r.id=u.role_id
+LEFT JOIN delivery_pilot_riders d ON d.id=m.rider_id
+WHERE m.active AND m.role=? AND m.phone=? AND b.active
+ AND ((m.role='rider' AND d.active AND d.branch_id=m.branch_id)
+ OR (m.role='staff' AND u.active AND r.name<>'OWNER_ADMIN'
+     AND EXISTS (SELECT 1 FROM staff_branch_access a WHERE a.staff_user_id=u.id AND a.branch_id=m.branch_id)
+     AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+        WHERE rp.role_id=u.role_id AND p.name='ORDER_VIEW')))
+""",
+                    (rs, row) -> new Member(rs.getObject(1, UUID.class), rs.getString(2),
+                            rs.getLong(3), rs.getLong(4), rs.getString(5)), role, number)
+                    .stream().findFirst().orElse(null);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "member(String,String)");
+        }
+    }
+
+    /** Sends an OTP only to a registered phone, with a generic response for unknown accounts. */
+    public Challenge start(String role, String input, String source) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "start(String,String,String)");
+        try {
+            var env = environment(role);
+            String number = phone(input);
+            try {
+                limits.checkWorkforce(env, source, number, Instant.now());
+            } catch (IdentityExchangeRateLimiter.Limited e) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+            }
+            UUID id = UUID.randomUUID();
+            Member member = member(role, number);
+            if (member == null) return new Challenge(id);
+            String request = provider.request("sendOtp", Map.of("identifier", number.substring(1)));
+            jdbc.update("""
+INSERT INTO workforce_otp_challenges(id,member_id,provider_request,environment,expires_at)
+VALUES (?,?,?,?,clock_timestamp()+interval '5 minutes')
+""", id, member.id(), request, env.name());
+            return new Challenge(id);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "start(String,String,String)");
+        }
+    }
+
+    /** Consumes a bounded attempt before provider I/O, then verifies and issues once. */
+    public ApprovedDeviceLogin.Session verify(String role, UUID challenge, String otp) {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "verify(String,UUID,String)");
+        try {
+            var env = environment(role);
+            if (challenge == null || otp == null || !otp.matches("[0-9]{4,8}"))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            var attempts = jdbc.query(
+                    """
+UPDATE workforce_otp_challenges c SET attempts=attempts+1
+FROM workforce_otp_members m WHERE c.id=? AND c.member_id=m.id AND m.role=? AND m.active
+ AND c.environment=? AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5
+RETURNING c.provider_request,m.phone,m.id
+""",
+                    (rs, row) -> new String[]{rs.getString(1),rs.getString(2),rs.getString(3)},
+                    challenge, role, env.name());
+            if (attempts.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            var attempt = attempts.getFirst();
+            String proof = provider.request("verifyOtp", Map.of("reqId", attempt[0], "otp", otp));
+            String verified;
+            try {
+                verified = verifier.verifiedPhone(proof);
+            } catch (IllegalStateException e) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
+            if (!attempt[1].equals(verified)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return transactions.execute(status -> issue(role, challenge, UUID.fromString(attempt[2]), env, verified, proof));
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "verify(String,UUID,String)");
+        }
+    }
+
+    /** Rechecks registration under roster lock, claims the proof globally and issues one scoped lease. */
+    private ApprovedDeviceLogin.Session issue(
+            String role, UUID challenge, UUID registration, ConsentEnvironment env, String number, String proof) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "issue(String,UUID,UUID,ConsentEnvironment,String,String)");
+        try {
+            Member member = member(role, number);
+            if (member == null || !member.id().equals(registration))
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            lockAccount(role, member.account());
+            member = member(role, number);
+            if (member == null || !member.id().equals(registration))
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            int consumed = jdbc.update("""
+UPDATE workforce_otp_challenges SET consumed=true
+WHERE id=? AND member_id=? AND environment=? AND NOT consumed AND expires_at>clock_timestamp()
+""", challenge, registration, env.name());
+            int claimed = jdbc.update("""
+INSERT INTO verified_identity_proof_claims(proof_digest,environment)
+VALUES (decode(?,'hex'),?) ON CONFLICT DO NOTHING
+""", StaffSessionService.hash(proof), env.name());
+            if (consumed != 1 || claimed != 1)
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            byte[] bytes = new byte[32];
+            random.nextBytes(bytes);
+            String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+            String hash = StaffSessionService.hash(token);
+            if ("staff".equals(role)) {
+                jdbc.update("""
+UPDATE staff_device_sessions SET revoked_at=clock_timestamp()
+WHERE otp_registration_id=? AND revoked_at IS NULL
+""", registration);
+                int created = jdbc.update("""
+INSERT INTO staff_device_sessions(id,token_hash,staff_id,branch_id,role_id,expires_at,otp_registration_id,otp_staff_updated_at)
+SELECT ?,?,u.id,?,u.role_id,clock_timestamp()+interval '12 hours',?,u.updated_at
+FROM staff_users u WHERE u.id=? AND u.active
+""", UUID.randomUUID(), hash, member.branch(), registration, member.account());
+                if (created != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            } else {
+                jdbc.update("""
+INSERT INTO rider_devices(rider_id,token_hash,expires_at,otp_registration_id)
+VALUES (?,?,clock_timestamp()+interval '14 days',?)
+ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash=NULL,
+ expires_at=excluded.expires_at,otp_registration_id=excluded.otp_registration_id,
+ revoked=false,shift='OFF_DUTY',last_seen=clock_timestamp(),shift_started_at=clock_timestamp(),
+ latitude=NULL,longitude=NULL,location_at=NULL,location_accuracy=NULL
+""", member.account(), hash, registration);
+                jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", member.account());
+            }
+            return new ApprovedDeviceLogin.Session(token);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "issue(String,UUID,UUID,ConsentEnvironment,String,String)");
+        }
+    }
+
+    /** Deletes short-lived challenge records, never the global proof replay ledger. */
+    @Scheduled(fixedDelay = 3600000)
+    public void prune() {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "prune()");
+        try {
+            jdbc.update("DELETE FROM workforce_otp_challenges WHERE expires_at<clock_timestamp()-interval '1 day'");
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "prune()");
+        }
+    }
+}
