@@ -217,6 +217,7 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/staff/session/renew",
                                                     "/api/mobile/v1/staff/push/test",
                                                     "/api/mobile/v1/staff/trips/{tripId}/dispatch",
+                                                    "/api/mobile/v1/staff/trips/{tripId}/pickup-code",
                                                     "/api/mobile/v1/rider/shift",
                                                     "/api/mobile/v1/rider/payouts",
                                                     "/api/mobile/v1/rider/payouts/destination",
@@ -224,6 +225,7 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/rider/trips/find-available",
                                                     "/api/mobile/v1/rider/trips/{tripId}/decision",
                                                     "/api/mobile/v1/rider/trips/{tripId}/pickup-code",
+                                                    "/api/mobile/v1/rider/trips/{tripId}/confirm-pickup",
                                                     "/api/mobile/v1/rider/trips/{tripId}/stops/{orderId}/complete",
                                                     "/api/mobile/v1/staff/order-acceptance/{number}/decision")
                                             .permitAll()
