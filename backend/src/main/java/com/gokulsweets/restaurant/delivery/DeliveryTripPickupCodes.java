@@ -67,7 +67,7 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? AND t.state='ACCEPTED'
 INSERT INTO delivery_trip_pickup_codes(trip_id,device_hash,code,expires_at)
 VALUES (?,?,?,clock_timestamp()+interval '5 minutes')
 ON CONFLICT(trip_id) DO UPDATE SET device_hash=excluded.device_hash,code=excluded.code,
-    expires_at=excluded.expires_at,failed_attempts=0
+    expires_at=excluded.expires_at,failed_attempts=0,staff_issued=false
 WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
    OR delivery_trip_pickup_codes.device_hash<>excluded.device_hash
 """,
@@ -75,13 +75,52 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
                     deviceHash,
                     String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000)));
             return jdbc.queryForObject(
-                    "SELECT CASE WHEN failed_attempts<5 THEN code END,expires_at"
+                    "SELECT CASE WHEN failed_attempts<5 AND NOT staff_issued THEN code END,expires_at"
                             + " FROM delivery_trip_pickup_codes WHERE trip_id=?",
                     (rs, row) ->
                             new PickupCode(rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
                     trip);
         } finally {
             MethodTiming.finish(started, DeliveryTripPickupCodes.class, "issue(String,UUID)");
+        }
+    }
+
+    /** Issues a branch-only code after the caller locks and checks the exact package manifest. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PickupCode issueStaff(UUID trip) {
+        final long started = MethodTiming.start(DeliveryTripPickupCodes.class, "issueStaff(UUID)");
+        try {
+            jdbc.update(
+                    """
+INSERT INTO delivery_trip_pickup_codes(trip_id,device_hash,code,expires_at,staff_issued)
+SELECT t.id,d.token_hash,?,clock_timestamp()+interval '5 minutes',true
+FROM delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
+JOIN delivery_pilot_riders r ON r.id=t.rider_id
+WHERE t.id=? AND t.state='ACCEPTED' AND NOT t.pending_revision AND r.active
+  AND NOT d.revoked AND d.shift IN ('ACTIVE','PAUSED') AND d.expires_at>clock_timestamp()
+ON CONFLICT(trip_id) DO UPDATE SET device_hash=excluded.device_hash,code=excluded.code,
+  expires_at=excluded.expires_at,failed_attempts=0,staff_issued=true
+WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
+   OR delivery_trip_pickup_codes.device_hash<>excluded.device_hash
+""",
+                    String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000)),
+                    trip);
+            return jdbc.query(
+                            """
+SELECT CASE WHEN p.failed_attempts<5 AND p.staff_issued THEN p.code END,p.expires_at
+FROM delivery_trip_pickup_codes p JOIN delivery_trips t ON t.id=p.trip_id
+JOIN rider_devices d ON d.rider_id=t.rider_id JOIN delivery_pilot_riders r ON r.id=t.rider_id
+WHERE p.trip_id=? AND t.state='ACCEPTED' AND NOT t.pending_revision AND r.active
+  AND NOT d.revoked AND d.shift IN ('ACTIVE','PAUSED') AND d.expires_at>clock_timestamp()
+  AND d.token_hash=p.device_hash AND p.expires_at>clock_timestamp()
+""",
+                            (rs, row) -> new PickupCode(rs.getString(1), rs.getObject(2, OffsetDateTime.class)),
+                            trip)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Pickup code unavailable."));
+        } finally {
+            MethodTiming.finish(started, DeliveryTripPickupCodes.class, "issueStaff(UUID)");
         }
     }
 
@@ -96,9 +135,23 @@ WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
         final long started =
                 MethodTiming.start(DeliveryTripPickupCodes.class, "consume(UUID,String)");
         try {
+            consume(trip, code, false);
+        } finally {
+            MethodTiming.finish(started, DeliveryTripPickupCodes.class, "consume(UUID,String)");
+        }
+    }
+
+    /** Consumes only a code issued for the requested direction of handover. */
+    @Transactional(
+            propagation = Propagation.MANDATORY,
+            noRollbackFor = PickupCodeRejectedException.class)
+    public void consume(UUID trip, String code, boolean staffIssued) {
+        final long started =
+                MethodTiming.start(DeliveryTripPickupCodes.class, "consume(UUID,String,boolean)");
+        try {
             if (code == null || !code.matches("[0-9]{6}")) {
                 throw new PickupCodeRejectedException(
-                        "Enter the rider's six-digit branch pickup code.");
+                        "Enter the six-digit branch pickup code.");
             }
             int consumed =
                     jdbc.update(
@@ -107,36 +160,39 @@ DELETE FROM delivery_trip_pickup_codes p
 USING delivery_trips t JOIN rider_devices d ON d.rider_id=t.rider_id
 WHERE p.trip_id=? AND t.id=p.trip_id AND d.token_hash=p.device_hash
   AND NOT d.revoked AND d.shift IN ('ACTIVE','PAUSED') AND d.expires_at>clock_timestamp()
-  AND p.expires_at>clock_timestamp() AND p.failed_attempts<5 AND p.code=?
+  AND p.expires_at>clock_timestamp() AND p.failed_attempts<5 AND p.code=? AND p.staff_issued=?
 """,
                             trip,
-                            code);
+                            code,
+                            staffIssued);
             if (consumed == 1) return;
             var failed =
                     jdbc.queryForList(
                             """
 UPDATE delivery_trip_pickup_codes SET failed_attempts=failed_attempts+1
-WHERE trip_id=? AND expires_at>clock_timestamp() AND failed_attempts<5
+WHERE trip_id=? AND expires_at>clock_timestamp() AND failed_attempts<5 AND staff_issued=?
 RETURNING failed_attempts
 """,
                             Integer.class,
-                            trip);
+                            trip,
+                            staffIssued);
             if (failed.contains(5)
                     || Boolean.TRUE.equals(
                             jdbc.queryForObject(
                                     "SELECT EXISTS(SELECT 1 FROM delivery_trip_pickup_codes WHERE"
                                             + " trip_id=? AND expires_at>clock_timestamp() AND"
-                                            + " failed_attempts>=5)",
+                                            + " failed_attempts>=5 AND staff_issued=?)",
                                     Boolean.class,
-                                    trip))) {
+                                    trip,
+                                    staffIssued))) {
                 throw new PickupCodeRejectedException(
-                        "Too many tries. Ask the rider to check when a new pickup code is"
+                        "Too many tries. Check when a new pickup code is"
                                 + " available.");
             }
             throw new PickupCodeRejectedException(
-                    "Pickup code incorrect or expired. Ask the rider to show their current code.");
+                    "Pickup code incorrect or expired. Ask for the current pickup code.");
         } finally {
-            MethodTiming.finish(started, DeliveryTripPickupCodes.class, "consume(UUID,String)");
+            MethodTiming.finish(started, DeliveryTripPickupCodes.class, "consume(UUID,String,boolean)");
         }
     }
 }
