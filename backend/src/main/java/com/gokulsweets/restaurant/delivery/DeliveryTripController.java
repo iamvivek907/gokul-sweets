@@ -191,6 +191,44 @@ public class DeliveryTripController {
         }
     }
 
+    /** Staff checks all package labels and obtains the code to tell the assigned rider. */
+    @PostMapping("/api/mobile/v1/staff/trips/{tripId}/pickup-code")
+    @Transactional
+    public ResponseEntity<DeliveryTripPickupCodes.PickupCode> staffPickupCode(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable UUID tripId,
+            @RequestBody DeliveryTrips.PickupManifest manifest) {
+        final long started = MethodTiming.start(DeliveryTripController.class, "staffPickupCode(String,UUID,DeliveryTrips.PickupManifest)");
+        try {
+            var actor = staffDevices.verify(bearer,
+                    com.gokulsweets.restaurant.staff.PermissionName.ORDER_DISPATCH_DELIVERY);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(trips.issueStaffPickup(actor.branchId(), tripId, manifest));
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "staffPickupCode(String,UUID,DeliveryTrips.PickupManifest)");
+        }
+    }
+
+    /** Staff-issued proof entered by the assigned rider; commits custody and order transitions together. */
+    @PostMapping("/api/mobile/v1/rider/trips/{tripId}/confirm-pickup")
+    @Transactional(noRollbackFor = com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class)
+    public ResponseEntity<Void> confirmPickup(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable UUID tripId,
+            @RequestBody DeliveryTrips.PickupManifest manifest) {
+        final long started = MethodTiming.start(DeliveryTripController.class, "confirmPickup(String,UUID,DeliveryTrips.PickupManifest)");
+        try {
+            var rider = devices.workspace(bearer);
+            var stops = trips.lockRiderPickup(bearer, tripId, manifest == null ? null : manifest.code());
+            for (var stop : stops) {
+                workflow.transitionDeviceGroupedDispatch(stop.orderId(), rider.branchId(), tripId);
+            }
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } finally {
+            MethodTiming.finish(started, DeliveryTripController.class, "confirmPickup(String,UUID,DeliveryTrips.PickupManifest)");
+        }
+    }
+
     /** Shows the assigned rider the expiring code to present to branch staff in person. */
     @PostMapping("/api/mobile/v1/rider/trips/{tripId}/pickup-code")
     public ResponseEntity<DeliveryTripPickupCodes.PickupCode> pickupCode(
