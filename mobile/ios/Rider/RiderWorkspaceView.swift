@@ -245,6 +245,12 @@ struct RiderWorkspaceView: View {
                                             if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
                                                 Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
                                             }
+                                            if trip.state == "ACCEPTED",
+                                               let phone = stop.customerPhone?.filter({ $0 == "+" || $0.isASCII && $0.isNumber }),
+                                               phone.range(of: #"^\+?[0-9]{8,15}$"#, options: .regularExpression) != nil,
+                                               let call = URL(string: "tel:" + phone) {
+                                                Link("Call customer", destination: call)
+                                            }
                                             if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
                                                 if let url = directionsURL(stop) {
                                                     Link("Navigate to customer", destination: url)
