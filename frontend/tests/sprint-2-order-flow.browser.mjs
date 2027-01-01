@@ -60,6 +60,7 @@ try {
     let transitLimited = false;
     let locationChecks = 0;
     let locationThrottleResponses = 0;
+    let locationServiceUnavailable = false;
     let quoteThrottleResponses = 0;
     let quoteConnectionFailures = 0;
     let heldLocationCheck;
@@ -247,6 +248,7 @@ try {
             locationChecks++;
             const locationRequest=request.postDataJSON();
             lastLocationRequest=locationRequest;
+            if (locationServiceUnavailable) return route.fulfill({status:503,headers,json:{}});
             if (locationThrottleResponses > 0) {
                 locationThrottleResponses--;
                 return route.fulfill({status:429,headers:{...headers,"Retry-After":"1","Access-Control-Expose-Headers":"X-Staff-CSRF, Retry-After"},json:{}});
@@ -1177,9 +1179,29 @@ try {
     await page.getByText("Delivery is temporarily paused. Please try again later or choose pickup.",{exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"Schedule for later",exact:true}).count(),0);
     locationPaused=false;
+    locationServiceUnavailable=true;
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await page.getByText("Delivery is temporarily unavailable. Your location is still selected. Please try again shortly.").waitFor();
+    await page.getByRole("link",{name:"Switch to pickup · keep cart"}).waitFor();
+    assert.equal(await confirmDeliveryLocation.count(),0);
+    locationServiceUnavailable=false;
+    // A late successful retry must not restore delivery after the explicit pickup action.
+    let releasePickupRace;
+    heldLocationCheck=new Promise(resolve=>{releasePickupRace=resolve;});
+    const retryRequest = page.waitForRequest(req=>new URL(req.url()).pathname==="/api/storefront/delivery/location-check");
+    await page.getByRole("button", {name: "Use this location"}).click();
+    await retryRequest;
+    await page.getByRole("link",{name:"Switch to pickup · keep cart"}).click();
+    releasePickupRace();
+    heldLocationCheck=undefined;
+    await page.waitForURL("**/menu");
+    await page.getByRole("region",{name:"Ordering method"}).getByRole("link",{name:"Delivery",exact:true}).waitFor();
+    await page.goto(`${base}/delivery/check?location=1`);
+    await page.getByRole("button", {name: /Home House 10 Main Road/}).click();
+    const beforeLocationRecovery=locationChecks;
     await page.getByRole("button", {name: "Use this location"}).click();
     await page.waitForURL("**/menu");
-    assert.equal(locationChecks,5);
+    assert.equal(locationChecks,beforeLocationRecovery+1);
     const fulfilment = page.getByRole("region", {name: "Ordering method"});
     await fulfilment.getByText("Delivery", {exact: true}).waitFor();
     await fulfilment.getByText("Main Road", {exact: true}).waitFor();

@@ -84,4 +84,8 @@ export interface AdminBranchUpdateRequest {
     openingTime: string | null;
 
     closingTime: string | null;
+
+    expectedUpdatedAt: string | null;
+
+    locationConfirmed: boolean;
 }

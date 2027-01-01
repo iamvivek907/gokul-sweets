@@ -71,6 +71,9 @@ public class RoadTopologyController {
         try {
             staff.requireBranchAccess(branch);
             var value = generation.status(branch);
+            value.putAll(
+                    lookup.recentRouteHealth(
+                            branch, value.get("published_id"), value.get("coverage_status")));
             value.put(
                     "tiers",
                     jdbc.queryForList(

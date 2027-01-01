@@ -9,12 +9,18 @@ import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.PermissionName;
 import com.gokulsweets.restaurant.staff.StaffUser;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.util.Comparator;
@@ -29,6 +35,8 @@ public class AdminBranchService {
     private final BranchRepository branchRepository;
 
     private final StaffAuthorizationService staffAuthorizationService;
+
+    @PersistenceContext private EntityManager entityManager;
 
     /*
      * =========================================================
@@ -188,6 +196,31 @@ public class AdminBranchService {
             staffAuthorizationService.requireBranchAccess(branch.getId());
             validateCoordinates(request.latitude(), request.longitude());
             validateOpeningHours(request.openingTime(), request.closingTime());
+            // Refresh under the exclusive branch lock: checkout/holds take a shared lock
+            // before committing new delivery work. Do not change an in-flight trip origin.
+            entityManager.refresh(branch, LockModeType.PESSIMISTIC_WRITE);
+            if (request.expectedUpdatedAt() != null
+                    && !request.expectedUpdatedAt().equals(branch.getUpdatedAt()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Branch settings changed. Reload before saving.");
+            var coordinateOrder = Comparator.nullsFirst(Comparator.<BigDecimal>naturalOrder());
+            boolean locationChanged =
+                    coordinateOrder.compare(branch.getLatitude(), request.latitude()) != 0
+                            || coordinateOrder.compare(branch.getLongitude(), request.longitude())
+                                    != 0;
+            // Legacy clients may still edit ordinary fields, but never overwrite the pin
+            // without a current revision and explicit confirmation.
+            if (locationChanged
+                    && (request.expectedUpdatedAt() == null
+                            || !Boolean.TRUE.equals(request.locationConfirmed())))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Reload the branch and confirm its location on the map before saving.");
+            if (locationChanged && branchRepository.hasUnfinishedDeliveryWork(branchId))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Finish active delivery orders and trips before changing the branch"
+                                + " location.");
             applyEditableFields(
                     branch,
                     request.name(),
@@ -202,6 +235,7 @@ public class AdminBranchService {
                     request.openingTime(),
                     request.closingTime());
             Branch saved = branchRepository.saveAndFlush(branch);
+            entityManager.refresh(saved);
             log.info(
                     "Branch updated: branchId={}, code={}, updatedByStaffUserId={}",
                     saved.getId(),

@@ -2,6 +2,7 @@ package com.gokulsweets.restaurant.delivery;
 
 import com.gokulsweets.restaurant.delivery.topology.TopologyRouting;
 import com.gokulsweets.restaurant.delivery.topology.ValhallaTopologyRouting;
+import com.gokulsweets.restaurant.delivery.topology.ZoneLookupService;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -25,9 +26,11 @@ public class DispatchTravelMatrix {
     private boolean allowEstimates;
 
     private final ValhallaTopologyRouting valhalla;
+    private final ZoneLookupService topology;
 
-    public DispatchTravelMatrix(ValhallaTopologyRouting valhalla) {
+    public DispatchTravelMatrix(ValhallaTopologyRouting valhalla, ZoneLookupService topology) {
         this.valhalla = valhalla;
+        this.topology = topology;
     }
 
     private final ObjectMapper json = new ObjectMapper();
@@ -44,11 +47,13 @@ public class DispatchTravelMatrix {
     public record Result(TripOptimizer.Matrix matrix, boolean roadBased, boolean canOffer) {}
 
     /** Attempts configured road routing, falling back to explicitly labelled estimates. */
-    public Result compute(List<Point> points) {
-        final long started = MethodTiming.start(DispatchTravelMatrix.class, "compute(List<Point>)");
+    public Result compute(List<Point> points, long branchId) {
+        final long started =
+                MethodTiming.start(DispatchTravelMatrix.class, "compute(List<Point>,long)");
         try {
             int n = points.size();
-            if (!routingUrl.isBlank()) {
+            boolean roadPilot = topology.pilot(branchId);
+            if (!roadPilot && !routingUrl.isBlank()) {
                 try {
                     String coordinates =
                             points.stream()
@@ -132,9 +137,10 @@ public class DispatchTravelMatrix {
                     seconds[i][j] =
                             i == j ? 0 : (long) Math.ceil(metres[i][j] / (15000d / 3600)) + 60;
                 }
-            return new Result(new TripOptimizer.Matrix(seconds, metres), false, allowEstimates);
+            return new Result(
+                    new TripOptimizer.Matrix(seconds, metres), false, !roadPilot && allowEstimates);
         } finally {
-            MethodTiming.finish(started, DispatchTravelMatrix.class, "compute(List<Point>)");
+            MethodTiming.finish(started, DispatchTravelMatrix.class, "compute(List<Point>,long)");
         }
     }
 

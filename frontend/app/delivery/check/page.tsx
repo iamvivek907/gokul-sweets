@@ -918,7 +918,7 @@ function DeliveryFlow() {
                         destinationBranch = result.branch?.id ?? destinationBranch;
                         if (result.branch && result.branch.id !== branch?.id) saveBranch(result.branch);
                     } catch {
-                        if (current()) setMessage("We couldn't check delivery at this location. Please try again.");
+                        if (current()) setMessage("Delivery is temporarily unavailable. Your location is still selected. Please try again shortly.");
                         return;
                     } finally {finishAreaRequest(controller);}
                 }
@@ -1789,14 +1789,14 @@ function DeliveryFlow() {
                                 setDeliveryLocationDraft({owner, locality:locality.trim(),postalCode,addressLine:addressLine.trim(),point:devicePoint,arrivalPreference});
                                 router.push("/delivery/check?schedule=1");
                             }}>{getDeliveryLocationDraft()?.arrivalPreference ? "Choose another delivery time" : "Schedule for later"}</button>}
-                            {!locationAvailability.availableNow && <Link href="/menu" className={styles.back} onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup</Link>}
+                            {!locationAvailability.availableNow && <Link href="/menu" className={styles.back} onClick={()=>{invalidateArea();setDeliveryLocationDraft(undefined);}}>Switch to pickup</Link>}
                         </div>}
-                        {(message || deliveryRecovery) && <div className={deliveryRecovery || locationAvailability && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired ? styles.unavailable : styles.result}>
+                        {(message || deliveryRecovery) && <div className={deliveryRecovery || (chooseLocationFirst && message === "Delivery is temporarily unavailable. Your location is still selected. Please try again shortly.") || locationAvailability && !locationAvailability.availableNow && !locationAvailability.menuCheckRequired ? styles.unavailable : styles.result}>
                             <p role="status">{dateOutOfRange && deliveryRecovery ? "Your scheduled delivery time is no longer available." : message}</p>
-                            {scheduleOnly && modernDelivery && message && <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>}
+                            {(scheduleOnly && modernDelivery && message || chooseLocationFirst && !locationAvailability && message === "Delivery is temporarily unavailable. Your location is still selected. Please try again shortly.") && <Link className={styles.back} href="/menu" onClick={()=>{invalidateArea();setDeliveryLocationDraft(undefined);}}>Switch to pickup · keep cart</Link>}
                             {pricingRejection && !deliveryRecovery && <div className={styles.recoveryLinks}>
                                 <Link className={styles.back} href="/menu">Add more items</Link>
-                                <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>
+                                <Link className={styles.back} href="/menu" onClick={()=>{invalidateArea();setDeliveryLocationDraft(undefined);}}>Switch to pickup · keep cart</Link>
                             </div>}
                             {deliveryRecovery && <div className={styles.recoveryLinks}>
                                 {preference && <button type="submit" form="delivery-availability-form" value="asap" formNoValidate className={styles.action} disabled={!identityChecked || pending || checkoutPending || recheckingAccount || pinNeedsConfirmation}>Deliver as soon as possible</button>}
@@ -1805,7 +1805,7 @@ function DeliveryFlow() {
                                     <Link href="/menu" className={styles.back}>Keep scheduled delivery</Link></>}
                                 {features.deliveryCapacity && cart.items.length>0 && <Link className={styles.outline} href="/delivery/check?schedule=1">Try another time</Link>}
                                 <Link className={styles.back} href="/delivery/check?location=1">Change delivery address</Link>
-                                <Link className={styles.back} href="/menu" onClick={()=>setDeliveryLocationDraft(undefined)}>Switch to pickup · keep cart</Link>
+                                <Link className={styles.back} href="/menu" onClick={()=>{invalidateArea();setDeliveryLocationDraft(undefined);}}>Switch to pickup · keep cart</Link>
                             </div>}
                         </div>}
                         {alternative && quote && alternative.request.branchId === cart.branchId &&

@@ -812,7 +812,9 @@ VALUES (?,?,?,'RETURNED',?)
         org.mockito.Mockito.clearInvocations(routing);
         assertThat(deliveryTrips.preview(empty.branch()).plan().trips()).isEmpty();
         org.mockito.Mockito.verify(routing, org.mockito.Mockito.never())
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
 
         var ineligible = tripFixture(1);
         jdbc.update(
@@ -826,7 +828,9 @@ VALUES (?,?,?,'RETURNED',?)
         assertThat(preview.plan().trips()).isEmpty();
         assertThat(preview.attention()).containsAll(ineligible.ids());
         org.mockito.Mockito.verify(routing, org.mockito.Mockito.never())
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
     }
 
     private record TripFixture(
@@ -1145,7 +1149,9 @@ VALUES (?,?,'Fixture','9999999999',100,'READY_FOR_DELIVERY',?,'DELIVERY',?,?,'Te
                             return result;
                         })
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         assertThat(deliveryTrips.offerBranch(fixture.branch())).isEmpty();
         assertThat(
                         jdbc.queryForObject(
@@ -1927,7 +1933,9 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                             return matrix;
                         })
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         deliveryTrips.refreshRunning(fixture.branch());
         assertThat(
                         jdbc.queryForObject(
@@ -1953,7 +1961,9 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 .isEqualTo(oldEta);
         org.mockito.Mockito.doCallRealMethod()
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         deliveryTrips.refreshRunning(fixture.branch());
         assertThat(
                         jdbc.queryForObject(
@@ -2010,7 +2020,9 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                             return matrix;
                         })
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         deliveryTrips.refreshRunning(fixture.branch());
         assertThat(
                         jdbc.queryForObject(
@@ -2043,7 +2055,9 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                             return matrix;
                         })
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         deliveryTrips.refreshRunning(fixture.branch());
         assertThat(
                         jdbc.queryForObject(
@@ -2061,7 +2075,9 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 .isEqualTo(oldEta);
         org.mockito.Mockito.doCallRealMethod()
                 .when(routing)
-                .compute(org.mockito.ArgumentMatchers.anyList());
+                .compute(
+                        org.mockito.ArgumentMatchers.anyList(),
+                        org.mockito.ArgumentMatchers.anyLong());
         deliveryTrips.refreshRunning(fixture.branch());
         assertThat(
                         jdbc.queryForObject(

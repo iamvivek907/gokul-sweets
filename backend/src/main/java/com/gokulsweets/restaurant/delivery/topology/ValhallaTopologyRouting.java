@@ -458,7 +458,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var route = parsed.get();
             var start = accessResult(from, route.first(), deadline, retryAccess);
             // A failure at the branch is an operational problem, not a customer pin problem.
-            if (start.ride().isEmpty()) return new RouteAttempt(Optional.empty(), false);
+            if (start.ride().isEmpty())
+                return new RouteAttempt(Optional.empty(), false, start.unreachable());
             var end = accessResult(route.last(), to, deadline, retryAccess);
             if (end.ride().isEmpty()) return end;
             return new RouteAttempt(

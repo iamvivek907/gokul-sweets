@@ -1,6 +1,7 @@
 "use client";
 import {T} from "@/lib/language";
 
+import BranchLocationPicker from "@/components/admin/BranchLocationPicker";
 import BranchOperationalToggle from "@/components/admin/BranchOperationalToggle";
 import PickupFeeSettings from "@/components/admin/PickupFeeSettings";
 import OnlinePaymentFeeSettings from "@/components/admin/OnlinePaymentFeeSettings";
@@ -65,6 +66,8 @@ interface BranchFormState {
     closingTime: string;
 
     active: boolean;
+    expectedUpdatedAt: string | null;
+    locationConfirmed: boolean;
 }
 
 
@@ -93,7 +96,9 @@ const EMPTY_FORM: BranchFormState = {
 
     closingTime: "",
 
-    active: true
+    active: true,
+    expectedUpdatedAt: null,
+    locationConfirmed: false
 };
 
 
@@ -160,7 +165,9 @@ function toFormState(
                 : "",
 
         active:
-            branch.active
+            branch.active,
+        expectedUpdatedAt: branch.updatedAt ?? null,
+        locationConfirmed: false
     };
 }
 
@@ -342,6 +349,10 @@ export default function AdminBranchesPage() {
             null
         );
 
+
+    const [locationEditorKey, setLocationEditorKey] = useState<string | null>(null);
+    const branchLocationKey = `${createMode ? "new" : selectedBranchId}:${form.latitude}:${form.longitude}`;
+    const editingLocation = locationEditorKey === branchLocationKey;
 
     const canManage =
         hasPermission(
@@ -587,6 +598,7 @@ export default function AdminBranchesPage() {
             authorization === null
             ||
             saving
+            || editingLocation
         ) {
 
             return;
@@ -681,6 +693,7 @@ export default function AdminBranchesPage() {
                     );
 
 
+                setLocationEditorKey(null);
                 setCreateMode(
                     false
                 );
@@ -710,6 +723,9 @@ export default function AdminBranchesPage() {
 
                 const request:
                     AdminBranchUpdateRequest = {
+
+                    expectedUpdatedAt: form.expectedUpdatedAt,
+                    locationConfirmed: form.locationConfirmed,
 
                     name:
                         form.name.trim(),
@@ -1006,6 +1022,7 @@ export default function AdminBranchesPage() {
                                 onClick={
                                     () => {
 
+                                        setLocationEditorKey(null);
                                         setCreateMode(
                                             true
                                         );
@@ -1261,6 +1278,7 @@ export default function AdminBranchesPage() {
                                                             onClick={
                                                                 () => {
 
+                                                                    setLocationEditorKey(null);
                                                                     setCreateMode(
                                                                         false
                                                                     );
@@ -1886,73 +1904,17 @@ export default function AdminBranchesPage() {
                                             </Field>
 
 
-                                            <Field
-                                                label="Latitude"
-                                            >
-
-                                                <input
-                                                    inputMode="decimal"
-                                                    value={
-                                                        form.latitude
-                                                    }
-                                                    disabled={
-                                                        saving
-                                                    }
-                                                    onChange={
-                                                        event =>
-                                                            updateField(
-                                                                "latitude",
-                                                                event.target.value
-                                                            )
-                                                    }
-                                                    className="
-                                                        min-h-11
-                                                        w-full
-                                                        rounded-xl
-                                                        border
-                                                        border-[#eadfd6]
-                                                        px-4
-                                                        text-sm
-                                                        text-[#241715]
-                                                    "
+                                            <div className="md:col-span-2">
+                                                <BranchLocationPicker
+                                                    key={branchLocationKey}
+                                                    open={editingLocation}
+                                                    onOpenChange={open => setLocationEditorKey(open ? branchLocationKey : null)}
+                                                    value={form.latitude && form.longitude && Number.isFinite(Number(form.latitude)) && Number.isFinite(Number(form.longitude))
+                                                        ? {latitude:Number(form.latitude),longitude:Number(form.longitude)} : null}
+                                                    disabled={saving}
+                                                    onConfirm={point => setForm(previous => ({...previous, latitude:String(point.latitude), longitude:String(point.longitude), locationConfirmed:true}))}
                                                 />
-
-                                            </Field>
-
-
-                                            <Field
-                                                label="Longitude"
-                                            >
-
-                                                <input
-                                                    inputMode="decimal"
-                                                    value={
-                                                        form.longitude
-                                                    }
-                                                    disabled={
-                                                        saving
-                                                    }
-                                                    onChange={
-                                                        event =>
-                                                            updateField(
-                                                                "longitude",
-                                                                event.target.value
-                                                            )
-                                                    }
-                                                    className="
-                                                        min-h-11
-                                                        w-full
-                                                        rounded-xl
-                                                        border
-                                                        border-[#eadfd6]
-                                                        px-4
-                                                        text-sm
-                                                        text-[#241715]
-                                                    "
-                                                />
-
-                                            </Field>
-
+                                            </div>
 
                                             {
                                                 createMode
@@ -2094,6 +2056,7 @@ export default function AdminBranchesPage() {
                                                 type="button"
                                                 disabled={
                                                     saving
+                                                    || editingLocation
                                                     ||
                                                     !form.name.trim()
                                                     ||
@@ -2151,6 +2114,7 @@ export default function AdminBranchesPage() {
                                                                     ?? null;
 
 
+                                                                setLocationEditorKey(null);
                                                                 setCreateMode(
                                                                     false
                                                                 );

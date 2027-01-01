@@ -54,4 +54,23 @@ public interface BranchRepository extends JpaRepository<Branch, Long> {
                             + " WHERE branch_id=:id AND paused_at IS NOT NULL)",
             nativeQuery = true)
     boolean isOrderAcceptancePaused(@org.springframework.data.repository.query.Param("id") Long id);
+
+    /**
+     * Checks for orders and trip manifests which still rely on the existing branch location. Call
+     * while holding the branch row's exclusive lock.
+     */
+    @org.springframework.data.jpa.repository.Query(
+            value =
+                    """
+SELECT EXISTS (
+ SELECT 1 FROM orders WHERE branch_id=:id AND fulfillment_type='DELIVERY'
+ AND order_status IN ('PENDING_PAYMENT','CONFIRMED','PREPARING','READY_FOR_PICKUP',
+                      'READY_FOR_DELIVERY','OUT_FOR_DELIVERY')
+) OR EXISTS (
+ SELECT 1 FROM delivery_trips WHERE branch_id=:id AND state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
+)
+""",
+            nativeQuery = true)
+    boolean hasUnfinishedDeliveryWork(
+            @org.springframework.data.repository.query.Param("id") Long id);
 }

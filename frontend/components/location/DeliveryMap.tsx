@@ -10,7 +10,7 @@ export type DeliveryPoint = {latitude: number; longitude: number};
 const INDIA: DeliveryPoint = {latitude: 23, longitude: 80};
 const tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange}: {
+export default function DeliveryMap({center, points, boundary = false, previous, features, onMovePoint, readOnly = false, onPick, onVerificationChange, minimumZoom = 14, mapLabel, instruction, recenterRevision = 0, onUserInteraction}: {
     center?: DeliveryPoint;
     points: DeliveryPoint[];
     boundary?: boolean;
@@ -20,9 +20,15 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     onMovePoint?: (index: number, point: DeliveryPoint) => void;
     onPick: (point: DeliveryPoint) => void;
     onVerificationChange?: (visiblePin: DeliveryPoint | null) => void;
+    minimumZoom?: number;
+    mapLabel?: string;
+    instruction?: string;
+    recenterRevision?: number;
+    onUserInteraction?: () => void;
 }) {
     const element = useRef<HTMLDivElement>(null);
     const picker = useRef(onPick);
+    const userInteraction = useRef(onUserInteraction);
     const startingCenter = useRef(center);
     const [initializationAttempt, setInitializationAttempt] = useState(0);
     const [map, setMap] = useState<{map: LeafletMap; overlay: LayerGroup; leaflet: typeof import("leaflet")}>();
@@ -36,6 +42,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     const refreshVerification = useRef<(() => void) | null>(null);
     const pointLatitude = points[0]?.latitude, pointLongitude = points[0]?.longitude;
     useEffect(() => {picker.current = onPick;}, [onPick]);
+    useEffect(() => {userInteraction.current = onUserInteraction;}, [onUserInteraction]);
     useEffect(() => {verify.current = onVerificationChange;}, [onVerificationChange]);
     useEffect(() => {
         visiblePoint.current = pointLatitude == null || pointLongitude == null
@@ -46,11 +53,16 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     useEffect(() => {
         let stopped = false;
         let current: LeafletMap | undefined;
+        // Actual user input, not Leaflet's programmatic zoom/move events, cancels stale GPS.
+        const container = element.current;
+        const interacted = () => userInteraction.current?.();
+        const interactionEvents = ["pointerdown", "keydown", "wheel"];
+        interactionEvents.forEach(event => container?.addEventListener(event, interacted, {capture:true, passive:true}));
         void import("leaflet").then(leaflet => {
             if (stopped || !element.current) return;
             const start = startingCenter.current ?? INDIA;
             const instance = current = leaflet.map(element.current, {scrollWheelZoom: false})
-                .setView([start.latitude, start.longitude], startingCenter.current ? 14 : 5);
+                .setView([start.latitude, start.longitude], startingCenter.current ? minimumZoom : 5);
             const states = new Map<string, "loading" | "loaded" | "failed">();
             const key = (coords: {x: number; y: number; z: number}) => coords.z + ":" + coords.x + ":" + coords.y;
             const updateCanPick = () => {
@@ -65,7 +77,7 @@ export default function DeliveryMap({center, points, boundary = false, previous,
                         if (status === "failed") failed = true;
                     }
                 }
-                pickReady.current = ready && zoom >= 14;
+                pickReady.current = ready && zoom >= minimumZoom;
                 setCanPick(pickReady.current); setImageryReady(ready); setUnavailable(failed);
                 const point = visiblePoint.current;
                 verify.current?.(pickReady.current && point
@@ -92,16 +104,17 @@ export default function DeliveryMap({center, points, boundary = false, previous,
             setMap({map: current, overlay: leaflet.layerGroup().addTo(current), leaflet});
         }).catch(() => {if (!stopped) {stopped=true; pickReady.current=false; retryTiles.current=null; refreshVerification.current=null; current?.remove(); current=undefined; setMap(undefined); setCanPick(false); setImageryReady(false); setUnavailable(true);verify.current?.(null);}});
         return () => {stopped = true; pickReady.current = false; retryTiles.current = null;
+            interactionEvents.forEach(event => container?.removeEventListener(event, interacted, true));
             refreshVerification.current = null; verify.current?.(null); current?.remove();};
-    }, [readOnly, initializationAttempt]);
+    }, [readOnly, initializationAttempt, minimumZoom]);
 
     const centreLatitude = center?.latitude;
     const centreLongitude = center?.longitude;
     useEffect(() => {
         if (!map || centreLatitude == null || centreLongitude == null) return;
         // Saved addresses and a fresh GPS fix can arrive after the map has mounted.
-        map.map.setView([centreLatitude, centreLongitude], Math.max(14, map.map.getZoom()), {animate: false});
-    }, [map, centreLatitude, centreLongitude]);
+        map.map.setView([centreLatitude, centreLongitude], Math.max(minimumZoom, map.map.getZoom()), {animate: false});
+    }, [map, centreLatitude, centreLongitude, minimumZoom, recenterRevision]);
 
     useEffect(() => {
         if (!map) return;
@@ -168,11 +181,11 @@ export default function DeliveryMap({center, points, boundary = false, previous,
     return <div className="my-3 space-y-2">
         <div className="relative">
             <div ref={element} className="isolate h-72 w-full overflow-hidden rounded-xl border bg-stone-100"
-                aria-label={boundary ? "Delivery boundary map" : "Delivery location map"} />
+                aria-label={mapLabel ?? (boundary ? "Delivery boundary map" : "Delivery location map")} />
             {!boundary && !readOnly && imageryReady && !unavailable && points.length === 0 &&
                 <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-7 w-7 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#8b1238] bg-white/70 shadow-md ring-2 ring-white"/>}
         </div>
-        {!boundary && !readOnly && imageryReady && !unavailable && <p className="text-sm text-[#43434a]">Tap your doorstep on the map, or move the map to position the centre marker.</p>}
+        {!boundary && !readOnly && imageryReady && !unavailable && <p className="text-sm text-[#43434a]">{instruction ?? "Tap your doorstep on the map, or move the map to position the centre marker."}</p>}
         {!readOnly && !unavailable && !imageryReady && <p role="status">Loading street map…</p>}
         {!readOnly && !unavailable && imageryReady && !canPick && <p>Zoom in to select a street or building.</p>}
         {unavailable && <><p role="status">Map imagery is unavailable. Try again or use your location when available.</p>
