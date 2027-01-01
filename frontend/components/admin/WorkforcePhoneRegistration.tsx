@@ -37,7 +37,8 @@ function PhoneEditor({endpoint, authorization}: {endpoint: string; authorization
             try {
                 const response = await adminFetch(endpoint, authorization, {signal: controller.signal});
                 if (!response.ok) throw new Error();
-                const result = await response.json() as {phone: string};
+                const result = await response.json() as {phone?: unknown} | null;
+                if (!result || typeof result.phone !== "string") throw new Error("Invalid registration response");
                 if (!controller.signal.aborted) {
                     setPhone(result.phone); setSaved(result.phone); setReady(true); setMessage("");
                 }
@@ -55,7 +56,8 @@ function PhoneEditor({endpoint, authorization}: {endpoint: string; authorization
             const response = await adminFetch(endpoint, authorization, {method: "PUT", headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({phone: remove ? "" : phone.trim()}), signal: controller.signal});
             if (!response.ok) {if (!controller.signal.aborted) setMessage(response.status === 409 ? "Phone already registered or account not eligible." : "Could not confirm registration. Reload before retrying."); return;}
-            const result = await response.json() as {phone: string};
+            const result = await response.json() as {phone?: unknown} | null;
+            if (!result || typeof result.phone !== "string") throw new Error("Invalid registration response");
             if (!controller.signal.aborted) {setPhone(result.phone); setSaved(result.phone); setMessage(remove ? "Mobile sign-in removed." : "Mobile sign-in registered.");}
         } catch {if (!controller.signal.aborted) setMessage("Could not confirm registration. Reload before retrying.");}
         finally {if (!controller.signal.aborted) setBusy(false);}
