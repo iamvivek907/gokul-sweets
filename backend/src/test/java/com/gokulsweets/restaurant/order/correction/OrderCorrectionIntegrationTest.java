@@ -1276,14 +1276,27 @@ FROM orders o JOIN paid_order_acceptance a ON a.order_id=? WHERE o.order_number=
         var command = new OrderAcceptance.Command("DECLINE", "Kitchen equipment unavailable");
         assertThat(acceptance.decide(reference, key, command).state()).isEqualTo("DECLINED");
         assertThat(acceptance.decide(reference, key, command).state()).isEqualTo("DECLINED");
-        assertThat(jdbc.queryForObject(
-                "SELECT refund_amount FROM payments WHERE id=? AND payment_status='REFUND_PENDING'",
-                BigDecimal.class, payment)).isEqualByComparingTo("105");
-        assertThat(jdbc.queryForList(
-                "SELECT message FROM customer_notification_events WHERE target_id=? AND title='Order cancelled'",
-                String.class, reference)).singleElement()
-                .satisfies(message -> assertThat(message)
-                        .contains("Kitchen equipment unavailable", "full refund", "awaiting provider confirmation"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT refund_amount FROM payments WHERE id=? AND"
+                                    + " payment_status='REFUND_PENDING'",
+                                BigDecimal.class,
+                                payment))
+                .isEqualByComparingTo("105");
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT message FROM customer_notification_events WHERE target_id=?"
+                                    + " AND title='Order cancelled'",
+                                String.class,
+                                reference))
+                .singleElement()
+                .satisfies(
+                        message ->
+                                assertThat(message)
+                                        .contains(
+                                                "Kitchen equipment unavailable",
+                                                "full refund",
+                                                "awaiting provider confirmation"));
     }
 
     @Test
