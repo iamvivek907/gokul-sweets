@@ -79,6 +79,8 @@ struct RiderWorkspaceView: View {
         }
     }
     @State private var branchPickupCode: BranchPickupCode?
+    @State private var pickupTrip: String?
+    @State private var staffCode = ""
     private let accent = Color(red: 0.08, green: 0.34, blue: 0.29)
 
     @Environment(\.scenePhase) private var phase
@@ -222,8 +224,9 @@ struct RiderWorkspaceView: View {
                                     if let payout=trip.payout {Text(String(format:"Estimated payout ₹%.0f",payout)).font(.headline)}
                                 }
                                 if trip.state == "ACCEPTED" {
-                                    Button("Show branch pickup code") {
-                                        Task { await showPickupCode(trip) }
+                                    Button("Enter branch pickup code") {
+                                        staffCode = ""
+                                        pickupTrip = trip.id
                                     }
                                     .buttonStyle(.borderedProminent).disabled(busy)
                                 }
@@ -347,6 +350,19 @@ struct RiderWorkspaceView: View {
             }
             .padding(26)
         }
+        .alert("Confirm branch pickup", isPresented: Binding(get: { pickupTrip != nil }, set: {
+            if !$0 { pickupTrip = nil; staffCode = "" }
+        })) {
+            SecureField("6-digit code from shop staff", text: $staffCode).keyboardType(.numberPad)
+            Button("Confirm") {
+                if let trip = pickupTrip, staffCode.range(of: "^[0-9]{6}$", options: .regularExpression) != nil {
+                    let code = staffCode
+                    Task { await tripAction("rider/trips/\(trip)/confirm-pickup", body: ["code": code]) }
+                } else { status = "Enter the six-digit branch pickup code." }
+                pickupTrip = nil; staffCode = ""
+            }
+            Button("Cancel", role: .cancel) { pickupTrip = nil; staffCode = "" }
+        } message: { Text("Enter the staff code after checking the packages.") }
         .alert("Enter delivery code",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
             SecureField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
             Button("Confirm") {
@@ -365,6 +381,7 @@ struct RiderWorkspaceView: View {
             guard phase == .active else {
                 revision += 1; workspace = nil; trips = []; tripSnapshotAvailable = false
                 branchPickupCode = nil
+        pickupTrip = nil; staffCode = ""
                 return
             }
             while !Task.isCancelled {
@@ -562,6 +579,8 @@ struct RiderWorkspaceView: View {
                 feedback = uncertain
             } else if path.hasSuffix("/find-available") && failure.status == 409 {
                 feedback = "No eligible delivery offer right now. Try again shortly."
+            } else if path.hasSuffix("/confirm-pickup") && [400, 409].contains(failure.status) {
+                feedback = "Pickup not confirmed. Check the code from shop staff."
             } else if path.hasSuffix("/complete") && [400, 409].contains(failure.status) {
                 feedback = "Delivery rejected. Check the customer code and current stop."
             } else {
@@ -586,6 +605,7 @@ struct RiderWorkspaceView: View {
         tripSnapshotAvailable = false
         tripRecovery = ""
         branchPickupCode = nil
+        pickupTrip = nil; staffCode = ""
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast
