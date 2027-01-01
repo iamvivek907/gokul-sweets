@@ -44,8 +44,9 @@ public class DispatchTravelMatrix {
     public record Result(TripOptimizer.Matrix matrix, boolean roadBased, boolean canOffer) {}
 
     /** Attempts configured road routing, falling back to explicitly labelled estimates. */
-    public Result compute(List<Point> points) {
-        final long started = MethodTiming.start(DispatchTravelMatrix.class, "compute(List<Point>)");
+    public Result compute(List<Point> points, int branchIndex) {
+        final long started =
+                MethodTiming.start(DispatchTravelMatrix.class, "compute(List<Point>,int)");
         try {
             int n = points.size();
             if (!routingUrl.isBlank()) {
@@ -108,7 +109,8 @@ public class DispatchTravelMatrix {
                                                 p ->
                                                         new TopologyRouting.Point(
                                                                 p.latitude(), p.longitude()))
-                                        .toList());
+                                        .toList(),
+                                branchIndex);
                 if (routed.isPresent()) {
                     long[][] seconds = new long[n][n], metres = new long[n][n];
                     for (int i = 0; i < n; i++)
@@ -134,7 +136,7 @@ public class DispatchTravelMatrix {
                 }
             return new Result(new TripOptimizer.Matrix(seconds, metres), false, allowEstimates);
         } finally {
-            MethodTiming.finish(started, DispatchTravelMatrix.class, "compute(List<Point>)");
+            MethodTiming.finish(started, DispatchTravelMatrix.class, "compute(List<Point>,int)");
         }
     }
 

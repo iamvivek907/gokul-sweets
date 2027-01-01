@@ -214,7 +214,9 @@ RETURNING id
         try {
             return jdbc
                     .query(
-                            "SELECT * FROM delivery_recurring_windows WHERE id=?"
+                            "SELECT"
+                                + " id,zone_id,starts_at,ends_at,weekday_mask,rider_capacity,active,revision"
+                                + " FROM delivery_recurring_windows WHERE id=?"
                                     + (lock ? " FOR UPDATE" : ""),
                             (rs, row) ->
                                     new Template(

@@ -2,6 +2,7 @@ package com.gokulsweets.restaurant.delivery.topology;
 
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.JsonNode;
@@ -21,6 +22,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 
 /** Uses outbound two-wheeler routes. Both pair directions are measured by the caller. */
@@ -33,6 +35,14 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     private static final long MATRIX_BLOCK_NANOS = Duration.ofSeconds(3).toNanos();
     private static final int ENTRANCE_METRES = 10;
     private static final int RETRY_SEARCH_METRES = 50;
+    // A known restaurant using an operator-verified routing profile may be pinned inside the
+    // building.
+    // Never apply this tolerance to a customer pin or a moving rider.
+    private static final int MERCHANT_ENTRANCE_METRES = 50;
+    private static final int MERCHANT_ACCESS_BUFFER_SECONDS = 60;
+    private static final org.slf4j.Logger LOG =
+            LoggerFactory.getLogger(ValhallaTopologyRouting.class);
+    private final AtomicLong nextMerchantWarning = new AtomicLong();
     private final RoadTopologySettings settings;
     private final ObjectMapper mapper;
     private final HttpClient http =
@@ -115,12 +125,15 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** A bounded, directional dispatch matrix with the same access checks as checkout. */
-    public Optional<Ride[][]> dispatchMatrix(List<Point> points) {
+    public Optional<Ride[][]> dispatchMatrix(List<Point> points, int branchIndex) {
         long started =
-                MethodTiming.start(ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>)");
+                MethodTiming.start(
+                        ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>,int)");
         try {
             if (!settings.ready()
                     || !settings.verified()
+                    || branchIndex < 0
+                    || branchIndex >= points.size()
                     || points.isEmpty()
                     || points.size() > MAX_MATRIX_POINTS
                     || points.stream()
@@ -154,9 +167,23 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                     optional.add(new MatrixBlock(i, last, j, Math.min(j + MATRIX_BLOCK, n)));
             }
             boolean complete =
-                    fillMatrixBlocks(points, locations, result, accessCache, deadline, essential);
+                    fillMatrixBlocks(
+                            points,
+                            locations,
+                            result,
+                            accessCache,
+                            deadline,
+                            essential,
+                            branchIndex);
             complete &=
-                    fillMatrixBlocks(points, locations, result, accessCache, deadline, optional);
+                    fillMatrixBlocks(
+                            points,
+                            locations,
+                            result,
+                            accessCache,
+                            deadline,
+                            optional,
+                            branchIndex);
             if (!complete) {
                 // A failed block must not discard independently verified legs. Unknown legs
                 // remain null and can never be used by the optimizer.
@@ -169,12 +196,12 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             return Optional.of(result);
         } finally {
             MethodTiming.finish(
-                    started, ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>)");
+                    started, ValhallaTopologyRouting.class, "dispatchMatrix(List<Point>,int)");
         }
     }
 
     /** Identifies one directional access connection for this matrix request. */
-    private record AccessPair(Point from, Point to) {}
+    private record AccessPair(Point from, Point to, boolean merchantFrom, boolean merchantTo) {}
 
     /** Half-open source and destination ranges; splitting never changes matrix indices. */
     private record MatrixBlock(int first, int last, int targetFirst, int targetLast) {}
@@ -193,18 +220,20 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             Ride[][] result,
             Map<AccessPair, RouteAttempt> cache,
             long deadline,
-            ArrayDeque<MatrixBlock> pending) {
+            ArrayDeque<MatrixBlock> pending,
+            int branchIndex) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>)");
+                        "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>,int)");
         try {
             boolean complete = true;
             while (!pending.isEmpty()) {
                 if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline)
                     return false;
                 var block = pending.removeFirst();
-                var outcome = matrixBlock(points, locations, result, cache, deadline, block);
+                var outcome =
+                        matrixBlock(points, locations, result, cache, deadline, block, branchIndex);
                 if (outcome == MatrixOutcome.FAILED) complete = false;
                 else if (outcome == MatrixOutcome.SPLIT) {
                     int sources = block.last() - block.first();
@@ -241,7 +270,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>)");
+                    "fillMatrixBlocks(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,ArrayDeque<MatrixBlock>,int)");
         }
     }
 
@@ -252,11 +281,12 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             Ride[][] result,
             Map<AccessPair, RouteAttempt> accessCache,
             long deadline,
-            MatrixBlock block) {
+            MatrixBlock block,
+            int branchIndex) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock)");
+                        "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock,int)");
         try {
             long blockDeadline = Math.min(deadline, System.nanoTime() + MATRIX_BLOCK_NANOS);
             long remaining = blockDeadline - System.nanoTime();
@@ -325,7 +355,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                                             points.get(i),
                                             points.get(j),
                                             accessCache,
-                                            blockDeadline)
+                                            blockDeadline,
+                                            i == branchIndex,
+                                            j == branchIndex)
                                     .orElse(null);
                 }
             }
@@ -334,7 +366,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock)");
+                    "matrixBlock(List<Point>,List<Map<String,Object>>,Ride[][],Map<AccessPair,RouteAttempt>,long,MatrixBlock,int)");
         }
     }
 
@@ -344,11 +376,13 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             Point from,
             Point to,
             Map<AccessPair, RouteAttempt> cache,
-            long deadline) {
+            long deadline,
+            boolean merchantFrom,
+            boolean merchantTo) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long)");
+                        "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long,boolean,boolean)");
         try {
             if (!cell.path("time").isNumber() || !cell.path("distance").isNumber())
                 return Optional.empty();
@@ -368,9 +402,9 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             // Matrix distances are rounded to 0.001 km; keep the same geometric check as routes.
             if (metres + 2 < displacement || (seconds == 0 && (metres > 2 || displacement > 2)))
                 return Optional.empty();
-            var departure = matrixAccess(from, first, cache, deadline).ride();
+            var departure = matrixAccess(from, first, cache, deadline, merchantFrom, false).ride();
             if (departure.isEmpty()) return Optional.empty();
-            var arrival = matrixAccess(last, to, cache, deadline).ride();
+            var arrival = matrixAccess(last, to, cache, deadline, false, merchantTo).ride();
             if (arrival.isEmpty()) return Optional.empty();
             return Optional.of(
                     new Ride(
@@ -380,19 +414,24 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long)");
+                    "matrixRide(JsonNode,Point,Point,Map<AccessPair,RouteAttempt>,long,boolean,boolean)");
         }
     }
 
     /** Caches verified or definitively unreachable access, not transient provider failures. */
     private RouteAttempt matrixAccess(
-            Point from, Point to, Map<AccessPair, RouteAttempt> cache, long deadline) {
+            Point from,
+            Point to,
+            Map<AccessPair, RouteAttempt> cache,
+            long deadline,
+            boolean merchantFrom,
+            boolean merchantTo) {
         long started =
                 MethodTiming.start(
                         ValhallaTopologyRouting.class,
-                        "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long)");
+                        "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long,boolean,boolean)");
         try {
-            var key = new AccessPair(from, to);
+            var key = new AccessPair(from, to, merchantFrom, merchantTo);
             var existing = cache.get(key);
             if (existing != null) return existing;
             var attempt =
@@ -400,14 +439,16 @@ public class ValhallaTopologyRouting implements TopologyRouting {
                             from,
                             to,
                             Math.min(deadline, System.nanoTime() + MATRIX_REQUEST_NANOS),
-                            true);
+                            true,
+                            merchantFrom,
+                            merchantTo);
             if (attempt.ride().isPresent() || attempt.unreachable()) cache.put(key, attempt);
             return attempt;
         } finally {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long)");
+                    "matrixAccess(Point,Point,Map<AccessPair,RouteAttempt>,long,boolean,boolean)");
         }
     }
 
@@ -456,10 +497,30 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var parsed = parseRoute(data.data().get().path("trip"));
             if (parsed.isEmpty()) return new RouteAttempt(Optional.empty(), false);
             var route = parsed.get();
-            var start = accessResult(from, route.first(), deadline, retryAccess);
+            var start =
+                    accessResult(
+                            from,
+                            route.first(),
+                            deadline,
+                            retryAccess,
+                            retryAccess && settings.verified(),
+                            false);
             // A failure at the branch is an operational problem, not a customer pin problem.
-            if (start.ride().isEmpty()) return new RouteAttempt(Optional.empty(), false);
-            var end = accessResult(route.last(), to, deadline, retryAccess);
+            if (start.ride().isEmpty()) {
+                // Avoid logging customer coordinates or emitting one warning per retry.
+                long now = System.currentTimeMillis();
+                long next = nextMerchantWarning.get();
+                if (retryAccess
+                        && now >= next
+                        && nextMerchantWarning.compareAndSet(next, now + 60_000))
+                    LOG.warn(
+                            "Delivery merchant access check failed: {}",
+                            start.unreachable()
+                                    ? "mapped entrance outside access limits"
+                                    : "routing response unavailable");
+                return new RouteAttempt(Optional.empty(), false);
+            }
+            var end = accessResult(route.last(), to, deadline, retryAccess, false, false);
             if (end.ride().isEmpty()) return end;
             return new RouteAttempt(
                     Optional.of(
@@ -607,10 +668,17 @@ public class ValhallaTopologyRouting implements TopologyRouting {
     }
 
     /** Applies the same bounded access validation to classified routing outcomes. */
-    private RouteAttempt accessResult(Point from, Point to, long deadline, boolean retryAccess) {
+    private RouteAttempt accessResult(
+            Point from,
+            Point to,
+            long deadline,
+            boolean retryAccess,
+            boolean merchantFrom,
+            boolean merchantTo) {
         long started =
                 MethodTiming.start(
-                        ValhallaTopologyRouting.class, "accessResult(Point,Point,long,boolean)");
+                        ValhallaTopologyRouting.class,
+                        "accessResult(Point,Point,long,boolean,boolean,boolean)");
         try {
             double gap = distance(from, to);
             if (!Double.isFinite(gap)) return new RouteAttempt(Optional.empty(), false);
@@ -620,7 +688,8 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var attempt = pedestrianRide(from, to, deadline, ENTRANCE_METRES);
             if (retryAccess && attempt.missingEdges()) {
                 // A wider candidate search may find a mapped entrance. It must still return
-                // geometry within the original entrance tolerance at both endpoints.
+                // geometry within bounded endpoint tolerances; only the verified merchant may have
+                // a larger residual.
                 attempt = pedestrianRide(from, to, deadline, RETRY_SEARCH_METRES);
             }
             if (attempt.data().isEmpty())
@@ -630,11 +699,16 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             var route = parsed.get();
             double start = distance(from, route.first());
             double end = distance(to, route.last());
-            if (start > ENTRANCE_METRES || end > ENTRANCE_METRES)
+            if (start > (merchantFrom ? MERCHANT_ENTRANCE_METRES : ENTRANCE_METRES)
+                    || end > (merchantTo ? MERCHANT_ENTRANCE_METRES : ENTRANCE_METRES))
                 return new RouteAttempt(Optional.empty(), true);
             var measured =
                     new Ride(
-                            route.ride().seconds() + Math.ceil(start + end),
+                            route.ride().seconds()
+                                    + Math.ceil(start + end)
+                                    + (start > ENTRANCE_METRES || end > ENTRANCE_METRES
+                                            ? MERCHANT_ACCESS_BUFFER_SECONDS
+                                            : 0),
                             route.ride().metres() + start + end);
             var verified = accessLeg(from, to, (a, b) -> Optional.of(measured));
             return new RouteAttempt(verified, verified.isEmpty());
@@ -642,7 +716,7 @@ public class ValhallaTopologyRouting implements TopologyRouting {
             MethodTiming.finish(
                     started,
                     ValhallaTopologyRouting.class,
-                    "accessResult(Point,Point,long,boolean)");
+                    "accessResult(Point,Point,long,boolean,boolean,boolean)");
         }
     }
 

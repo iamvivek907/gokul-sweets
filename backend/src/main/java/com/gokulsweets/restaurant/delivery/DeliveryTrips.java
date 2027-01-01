@@ -594,7 +594,7 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
                         fetched == 60 && !riders.isEmpty(),
                         Map.copyOf(positions));
             }
-            var matrix = routing.compute(points);
+            var matrix = routing.compute(points, 0);
             var mandatory =
                     replacement == null
                             ? Set.<Long>of()
@@ -1223,7 +1223,7 @@ WHERE r.id=? AND r.branch_id=? AND r.active AND b.active AND NOT d.revoked AND d
             if (position == null) return null;
             if (position.returning() || position.origin().equals(position.position()))
                 return new PickupForecast(position, 0, 0);
-            var matrix = routing.compute(List.of(position.origin(), position.position()));
+            var matrix = routing.compute(List.of(position.origin(), position.position()), 0);
             if (!matrix.canOffer()) return null;
             return new PickupForecast(
                     position, matrix.matrix().seconds()[1][0], matrix.matrix().metres()[1][0]);
@@ -1982,7 +1982,7 @@ VALUES (?,?,?,?,?,?)
                 points.add(trip.position());
                 for (var stop : stops) points.add(stop.point());
                 points.add(trip.origin());
-                var matrix = routing.compute(points);
+                var matrix = routing.compute(points, points.size() - 1);
                 if (!matrix.canOffer()) continue;
                 long eta = Instant.now().getEpochSecond();
                 boolean usable = true;
