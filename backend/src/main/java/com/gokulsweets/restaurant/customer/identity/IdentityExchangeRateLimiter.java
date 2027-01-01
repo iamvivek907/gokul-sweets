@@ -167,8 +167,10 @@ public class IdentityExchangeRateLimiter {
                         IdentityExchangeRateLimiter.class,
                         "checkWorkforce(ConsentEnvironment,String,String,Instant)");
         try {
-            if (source == null || !source.matches("[0-9a-fA-F:.]{3,45}")
-                    || phone == null || !phone.matches("\\+91[6-9][0-9]{9}"))
+            if (source == null
+                    || !source.matches("[0-9a-fA-F:.]{3,45}")
+                    || phone == null
+                    || !phone.matches("\\+91[6-9][0-9]{9}"))
                 throw new IllegalArgumentException("Invalid authentication request");
             check(environment, "WORKFORCE_SOURCE", source, now, Duration.ofMinutes(15), 10);
             check(environment, "WORKFORCE_PHONE", phone, now, Duration.ofMinutes(15), 3);
