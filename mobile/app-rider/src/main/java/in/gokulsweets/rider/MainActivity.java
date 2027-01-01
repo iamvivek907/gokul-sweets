@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
                 }
             };
     private LinearLayout tripCards;
+    private Button findAvailable;
 
     private boolean busy;
     private boolean foreground;
@@ -268,6 +269,11 @@ public final class MainActivity extends Activity {
         tripCards = new LinearLayout(this);
         tripCards.setOrientation(LinearLayout.VERTICAL);
         today.addView(tripCards);
+        findAvailable = action(today, "Find available deliveries", () -> {
+            if (busy || !onShift || !gpsReady || pendingShiftStop != null) return;
+            findAvailable.setEnabled(false);
+            tripAction(vault.read(), "rider/trips/find-available", null);
+        });
         action(today, "Refresh trips", () -> refresh(null));
 
         earnings = new LinearLayout(this);
@@ -421,6 +427,9 @@ public final class MainActivity extends Activity {
         else if (onShift) text = "Waiting for GPS";
         else text = "Offline";
         availabilityLabel.setText(text);
+        if (findAvailable != null)
+            findAvailable.setEnabled(!busy && availabilityKnown && onShift && gpsReady && !pausing
+                    && !getPreferences(MODE_PRIVATE).getBoolean(TRIP_UPDATE_PENDING, false));
         availabilityHint.setText(
                 "Online".equals(text)
                         ? "Receiving new offers"
@@ -454,6 +463,7 @@ public final class MainActivity extends Activity {
                 label.equals("Sign in")
                         || label.equals("Start shift")
                         || label.equals("Accept offer")
+                        || label.equals("Find available deliveries")
                         || label.equals("Navigate to customer")
                         || label.equals("Show branch pickup code")
                         || label.equals("Confirm delivered"));
@@ -1194,8 +1204,10 @@ public final class MainActivity extends Activity {
                                                     && (e.status == 400 || e.status == 409))
                                             ? "Delivery not confirmed. Check the code and delivery"
                                                     + " window, or contact your supervisor."
-                                            : "Decision rejected. Check the refreshed trip before"
-                                                    + " trying again.";
+                                            : path.endsWith("/find-available") && e.status == 409
+                                                    ? "No eligible delivery offer right now. Try again shortly."
+                                                    : "Decision rejected. Check the refreshed trip before"
+                                                            + " trying again.";
                         }
                     } catch (Exception ignored) {
                         unconfirmed = true;
