@@ -982,8 +982,16 @@ pricing_revision=branch_zone_policy.pricing_revision+1,operating_zone_id=exclude
     /** The exact enabled state, fee and minimum an owner reviewed for one tier. */
     public record ReviewedTier(int tier, boolean enabled, BigDecimal fee, BigDecimal minimum) {}
 
-    /** Selects strict pricing or confirms all three saved published tier settings. */
-    public record PricingPolicy(String mode, List<ReviewedTier> tiers, Long expectedRevision) {}
+    /** Owner reviews the saved prices and may replace them atomically when approving fixed fees. */
+    public record PricingPolicy(
+            String mode,
+            List<ReviewedTier> tiers,
+            Long expectedRevision,
+            List<ReviewedTier> replacementTiers) {
+        public PricingPolicy(String mode, List<ReviewedTier> tiers, Long expectedRevision) {
+            this(mode, tiers, expectedRevision, null);
+        }
+    }
 
     /** Owner approval is bound to the actual saved tier prices, under the same lock as checkout. */
     @Transactional
@@ -1006,6 +1014,9 @@ pricing_revision=branch_zone_policy.pricing_revision+1,operating_zone_id=exclude
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "Pricing settings changed. Refresh and review again.");
             if ("STRICT_COST".equals(input.mode())) {
+                if (input.replacementTiers() != null)
+                    throw new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST, "Restore strict pricing without editing fees.");
                 if (!"READY"
                                 .equals(
                                         economics.configurationStatus(
@@ -1076,6 +1087,41 @@ LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slo
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT,
                             "Tier prices changed. Review the saved prices again.");
+                if (input.replacementTiers() != null) {
+                    var replacements = input.replacementTiers();
+                    if (replacements.size() != tiers.size())
+                        throw new ResponseStatusException(
+                                HttpStatus.BAD_REQUEST, "Enter prices for every tier.");
+                    for (var saved : tiers) {
+                        var matching =
+                                replacements.stream()
+                                        .filter(r -> r != null && r.tier() == saved.tier())
+                                        .toList();
+                        if (matching.size() != 1
+                                || matching.getFirst().enabled() != saved.enabled()
+                                || !validTierPrice(matching.getFirst().fee())
+                                || !validTierPrice(matching.getFirst().minimum()))
+                            throw new ResponseStatusException(
+                                    HttpStatus.BAD_REQUEST, "Enter valid fees and minimums.");
+                    }
+                    for (var tier : replacements)
+                        jdbc.update(
+                                """
+INSERT INTO branch_zone_tiers(branch_id,tier,enabled,fee,min_order) VALUES (?,?,?,?,?)
+ON CONFLICT(branch_id,tier) DO UPDATE SET fee=excluded.fee,min_order=excluded.min_order
+""",
+                                branch,
+                                tier.tier(),
+                                tier.enabled(),
+                                tier.fee(),
+                                tier.minimum());
+                    jdbc.update(
+                            """
+UPDATE branch_zone_jobs SET state='QUEUED',claim=NULL,lease_until=NULL,due_at=now()+interval '5 seconds'
+WHERE branch_id=? AND state='RUNNING'
+""",
+                            branch);
+                }
             }
             jdbc.update(
                     """
@@ -1088,6 +1134,19 @@ ON CONFLICT(branch_id) DO UPDATE SET pricing_mode=excluded.pricing_mode,pricing_
         } finally {
             MethodTiming.finish(
                     started, ZoneGenerationService.class, "pricing(long,PricingPolicy,String)");
+        }
+    }
+
+    /** Checks currency input without imposing the strict-cost fee cap on approved fixed prices. */
+    private static boolean validTierPrice(BigDecimal amount) {
+        long started = MethodTiming.start(ZoneGenerationService.class, "validTierPrice(BigDecimal)");
+        try {
+            return amount != null
+                    && amount.signum() >= 0
+                    && amount.scale() <= 2
+                    && amount.compareTo(new BigDecimal("100000")) <= 0;
+        } finally {
+            MethodTiming.finish(started, ZoneGenerationService.class, "validTierPrice(BigDecimal)");
         }
     }
 

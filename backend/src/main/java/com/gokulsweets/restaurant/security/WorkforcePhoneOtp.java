@@ -131,7 +131,9 @@ SELECT phone FROM workforce_otp_members WHERE role=? AND branch_id=? AND active
                 MethodTiming.start(WorkforcePhoneOtp.class, "register(String,long,long,String)");
         try {
             authorize(role, branch);
-            String number = input == null || input.isBlank() ? "" : phone(input);
+            if (input == null)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provide a phone number.");
+            String number = input.isBlank() ? "" : phone(input);
             return transactions.execute(
                     status -> {
                         lockAccount(role, account);

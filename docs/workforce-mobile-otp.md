@@ -61,6 +61,8 @@ expired proof and show its remaining validity.
 - Delivery fees: Delivery setup → Coverage & schedule → Set delivery fees.
   Set each published tier's fee and minimum order. Review and approve the
   published-tier pricing policy as owner to charge the entered fixed fees.
+  During approval, the owner can enter the final fixed amounts; the policy and
+  amounts are saved together, without an intermediate checkout price.
   Strict cost mode instead calculates a fee subject to its cost policy and
   uses the entered tier fee as a floor. Existing paid orders are unchanged.
 - Delivery menu: Delivery setup → Coverage & schedule → Set delivery menu

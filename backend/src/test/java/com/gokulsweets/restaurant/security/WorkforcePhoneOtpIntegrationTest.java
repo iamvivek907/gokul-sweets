@@ -163,6 +163,8 @@ class WorkforcePhoneOtpIntegrationTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> otp.register("rider", branch, rider, null))
+                .isInstanceOf(ResponseStatusException.class);
         otp.register("rider", branch, rider, "+919876543201");
         assertThat(riderDevices.workspace(bearer).riderId()).isEqualTo(rider);
         otp.register("rider", branch, rider, "");

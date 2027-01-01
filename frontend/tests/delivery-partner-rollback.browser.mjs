@@ -66,7 +66,8 @@ try {
                 pricingMode="STRICT_COST"; pricingWrites++; pricingRevision++;
                 return route.fulfill({headers,status:204});
             }
-            assert.deepEqual(body, {mode:"PUBLISHED_TIER",expectedRevision:pricingRevision,tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
+            assert.deepEqual(body, {mode:"PUBLISHED_TIER",expectedRevision:pricingRevision,tiers:[{tier:1,enabled:true,fee:37.5,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}],replacementTiers:[{tier:1,enabled:true,fee:50,minimum:100},{tier:2,enabled:true,fee:15,minimum:50},{tier:3,enabled:false,fee:0,minimum:0}]});
+            tierFee=50;
             pricingMode="PUBLISHED_TIER"; pricingWrites++; pricingRevision++;
             return route.fulfill({headers,status:204});
         }
@@ -334,6 +335,7 @@ try {
     assert.equal(pricingWrites,0,"opening the review never approves pricing");
     await policy.getByText("Core · up to 10 min · Fee ₹37.5 · Minimum ₹100",{exact:true}).waitFor();
     await policy.getByText("Outer · up to 30 min · Fee ₹0 · Minimum ₹0 · Disabled",{exact:true}).waitFor();
+    await policy.getByLabel("Fixed delivery fee for Core · up to 10 min",{exact:true}).fill("50");
     await policy.getByRole("button",{name:"Approve tier pricing"}).click();
     await policy.getByText("Published tier fees and minimums are used at checkout.",{exact:true}).waitFor();
     assert.equal(pricingWrites,1);
@@ -349,7 +351,7 @@ try {
     await approvedTier.getByRole("button",{name:"Save tier",exact:true}).click();
     await coverage.getByText("Tier settings saved.",{exact:true}).waitFor();
     assert.equal(tierEnabled,false);
-    assert.equal(tierFee,37.5);
+    assert.equal(tierFee,50);
     assert.equal(tierMinimum,100);
     owner=true;
     mapUnavailable=true;
