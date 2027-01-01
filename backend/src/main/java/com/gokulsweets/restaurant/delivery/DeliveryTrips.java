@@ -1238,7 +1238,11 @@ ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
                                             """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint,
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
-CASE WHEN next_stop.allowed THEN o.customer_phone END,
+CASE WHEN next_stop.allowed OR (t.rider_id=? AND t.state='ACCEPTED' AND s.active
+    AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
+    AND EXISTS (SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id
+        AND a.trip_id=t.id AND a.rider_id=t.rider_id AND a.state='ASSIGNED'))
+    THEN o.customer_phone END,
 CASE WHEN next_stop.allowed THEN p.latitude END,
 CASE WHEN next_stop.allowed THEN p.longitude END, o.delivery_preferred_arrival
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
@@ -1263,6 +1267,7 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getObject(8, Double.class),
                                                             stop.getObject(9, Double.class),
                                                             stop.getObject(10, LocalTime.class)),
+                                            rider,
                                             rider,
                                             rider,
                                             rs.getObject(1, UUID.class),
