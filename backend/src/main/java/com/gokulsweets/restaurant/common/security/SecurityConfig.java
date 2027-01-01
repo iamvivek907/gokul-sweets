@@ -217,6 +217,7 @@ public class SecurityConfig {
                                                     "/api/mobile/v1/rider/payouts",
                                                     "/api/mobile/v1/rider/payouts/destination",
                                                     "/api/mobile/v1/rider/location",
+                                                    "/api/mobile/v1/rider/trips/find-available",
                                                     "/api/mobile/v1/rider/trips/{tripId}/decision",
                                                     "/api/mobile/v1/rider/trips/{tripId}/pickup-code",
                                                     "/api/mobile/v1/rider/trips/{tripId}/stops/{orderId}/complete",
