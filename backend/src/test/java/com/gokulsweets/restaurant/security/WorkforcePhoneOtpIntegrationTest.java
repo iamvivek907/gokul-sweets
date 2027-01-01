@@ -107,7 +107,7 @@ class WorkforcePhoneOtpIntegrationTest {
         long rider =
                 jdbc.queryForObject(
                         "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,'OTP"
-                            + " rider') RETURNING id",
+                                + " rider') RETURNING id",
                         Long.class,
                         branch);
         owner();
