@@ -344,6 +344,10 @@ export default function AdminBranchesPage() {
         );
 
 
+    const [locationEditorKey, setLocationEditorKey] = useState<string | null>(null);
+    const branchLocationKey = `${createMode ? "new" : selectedBranchId}:${form.latitude}:${form.longitude}`;
+    const editingLocation = locationEditorKey === branchLocationKey;
+
     const canManage =
         hasPermission(
             "BRANCH_MANAGE"
@@ -588,6 +592,7 @@ export default function AdminBranchesPage() {
             authorization === null
             ||
             saving
+            || editingLocation
         ) {
 
             return;
@@ -682,6 +687,7 @@ export default function AdminBranchesPage() {
                     );
 
 
+                setLocationEditorKey(null);
                 setCreateMode(
                     false
                 );
@@ -1007,6 +1013,7 @@ export default function AdminBranchesPage() {
                                 onClick={
                                     () => {
 
+                                        setLocationEditorKey(null);
                                         setCreateMode(
                                             true
                                         );
@@ -1262,6 +1269,7 @@ export default function AdminBranchesPage() {
                                                             onClick={
                                                                 () => {
 
+                                                                    setLocationEditorKey(null);
                                                                     setCreateMode(
                                                                         false
                                                                     );
@@ -1889,7 +1897,9 @@ export default function AdminBranchesPage() {
 
                                             <div className="md:col-span-2">
                                                 <BranchLocationPicker
-                                                    key={`${createMode ? "new" : selectedBranchId}:${form.latitude}:${form.longitude}`}
+                                                    key={branchLocationKey}
+                                                    open={editingLocation}
+                                                    onOpenChange={open => setLocationEditorKey(open ? branchLocationKey : null)}
                                                     value={form.latitude && form.longitude && Number.isFinite(Number(form.latitude)) && Number.isFinite(Number(form.longitude))
                                                         ? {latitude:Number(form.latitude),longitude:Number(form.longitude)} : null}
                                                     disabled={saving}
@@ -2037,6 +2047,7 @@ export default function AdminBranchesPage() {
                                                 type="button"
                                                 disabled={
                                                     saving
+                                                    || editingLocation
                                                     ||
                                                     !form.name.trim()
                                                     ||
@@ -2094,6 +2105,7 @@ export default function AdminBranchesPage() {
                                                                     ?? null;
 
 
+                                                                setLocationEditorKey(null);
                                                                 setCreateMode(
                                                                     false
                                                                 );

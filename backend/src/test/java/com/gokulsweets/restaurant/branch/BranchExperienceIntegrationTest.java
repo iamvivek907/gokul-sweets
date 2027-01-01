@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.gokulsweets.restaurant.branch.dto.admin.AdminBranchUpdateRequest;
 import com.gokulsweets.restaurant.config.EnhancementProperties;
 import com.gokulsweets.restaurant.security.StaffAuthorizationService;
 import com.gokulsweets.restaurant.staff.StaffUser;
@@ -20,6 +21,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 @SpringBootTest
@@ -28,9 +30,89 @@ class BranchExperienceIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired BranchExperienceService experience;
     @Autowired BranchService branches;
+    @Autowired AdminBranchService adminBranches;
     @Autowired EnhancementProperties flags;
     @MockitoBean StaffAuthorizationService authorization;
     @MockitoBean R2StorageService storage;
+
+    @Test
+    void locationChangeCannotInvalidateUnfinishedDeliveryButOrdinaryEditIsAllowed() {
+        String key = UUID.randomUUID().toString();
+        Long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches(code,name,latitude,longitude) VALUES (?,"
+                                + "'Branch',26.8500007,80.9400003) RETURNING id",
+                        Long.class,
+                        key);
+        var staff = new StaffUser();
+        staff.setId(7L);
+        when(authorization.getCurrentStaff()).thenReturn(staff);
+        // Use real delivery reservation rows rather than mocking the branch guard.
+        long order =
+                jdbc.queryForObject(
+                        """
+WITH zone AS (
+ INSERT INTO delivery_zones(branch_id,locality_key,postal_code,opens_at,closes_at,active,rider_paused)
+ VALUES (?,'hazratganj','226001','10:00','20:00',true,false) RETURNING id
+), w AS (
+ INSERT INTO delivery_capacity_windows(zone_id,service_date,starts_at,ends_at,rider_capacity,reserved_count,paused)
+ SELECT id,CURRENT_DATE+1,'11:00','12:00',1,1,false FROM zone RETURNING id
+), h AS (
+ INSERT INTO delivery_rider_holds(hold_key,window_id,request_fingerprint,expires_at)
+ SELECT ?,id,repeat('0',64),now()+interval '10 minutes' FROM w RETURNING hold_key,window_id
+)
+INSERT INTO orders(order_number,branch_id,customer_name,customer_phone,total_amount,order_status,
+ reservation_expires_at,fulfillment_type,delivery_window_id,delivery_hold_key,
+ delivery_address_line,delivery_locality,delivery_postal_code)
+ SELECT ?,?,'Test customer','9999999999',100,'READY_FOR_DELIVERY',localtimestamp,
+ 'DELIVERY',window_id,hold_key,'Test address','Hazratganj','226001' FROM h RETURNING id
+""",
+                        Long.class,
+                        branch,
+                        key,
+                        key,
+                        branch);
+        var unchanged =
+                new AdminBranchUpdateRequest(
+                        "Renamed branch",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        new BigDecimal("26.85000070"),
+                        new BigDecimal("80.9400003"),
+                        null,
+                        null);
+        assertThat(adminBranches.updateBranch(branch, unchanged).name())
+                .isEqualTo("Renamed branch");
+        var moved =
+                new AdminBranchUpdateRequest(
+                        "Renamed branch",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        new BigDecimal("26.851"),
+                        new BigDecimal("80.941"),
+                        null,
+                        null);
+        assertThatThrownBy(() -> adminBranches.updateBranch(branch, moved))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Finish active delivery orders");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT latitude FROM branches WHERE id=?",
+                                BigDecimal.class,
+                                branch))
+                .isEqualByComparingTo("26.8500007");
+        jdbc.update("UPDATE orders SET order_status='DELIVERED' WHERE id=?", order);
+        assertThat(adminBranches.updateBranch(branch, moved).latitude())
+                .isEqualByComparingTo("26.851");
+    }
 
     @Test
     void draftIsPrivateUntilPublishAndStaleEditsCannotReplaceIt() {

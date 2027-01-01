@@ -317,7 +317,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             </div>}
             <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-4 text-stone-900" aria-label="Delivery readiness">
                 <h3 className="font-bold">Delivery readiness</h3>
-                {fresh && status.mode === "PILOT" && status.published_id && <div role="status" className={`rounded-lg border p-3 text-sm ${status.live_route_status === "BRANCH_ACCESS_OK" ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
+                {fresh && status.mode === "PILOT" && status.coverage_status === "ACTIVE" && status.published_id && <div role="status" className={`rounded-lg border p-3 text-sm ${status.live_route_status === "BRANCH_ACCESS_OK" ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
                     <p className="font-semibold">{status.live_route_status === "MERCHANT_ACCESS_FAILED" ? "Shop entrance needs attention" : status.live_route_status === "ROUTING_UNAVAILABLE" ? "Latest route check could not be completed" : status.live_route_status === "BRANCH_ACCESS_OK" ? "Latest branch access check passed" : "No recent live route check"}</p>
                     {status.live_route_status === "MERCHANT_ACCESS_FAILED" && <p>Confirm the actual rider entrance in <Link className="font-semibold underline" href="/admin/branches">Branches</Link>, then review the regenerated coverage.</p>}
                     {status.live_route_status === "ROUTING_UNAVAILABLE" && <p>Retry the delivery location check. If this persists, check the routing service and branch entrance.</p>}

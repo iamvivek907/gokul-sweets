@@ -77,12 +77,14 @@ public class ZoneLookupService {
 
     /** Returns fresh branch-specific diagnostics only for the currently published geometry. */
     public synchronized Map<String, Object> recentRouteHealth(
-            long branch, Object publishedVersion) {
+            long branch, Object publishedVersion, Object coverageStatus) {
         long started =
-                MethodTiming.start(ZoneLookupService.class, "recentRouteHealth(long,Object)");
+                MethodTiming.start(
+                        ZoneLookupService.class, "recentRouteHealth(long,Object,Object)");
         try {
             var observation = routeHealth.get(branch);
-            if (observation == null
+            if (!"ACTIVE".equals(coverageStatus)
+                    || observation == null
                     || !String.valueOf(observation.version())
                             .equals(String.valueOf(publishedVersion))
                     || System.currentTimeMillis() - observation.checkedAt() > 900_000)
@@ -93,7 +95,8 @@ public class ZoneLookupService {
                     "live_route_checked_at_ms",
                     observation.checkedAt());
         } finally {
-            MethodTiming.finish(started, ZoneLookupService.class, "recentRouteHealth(long,Object)");
+            MethodTiming.finish(
+                    started, ZoneLookupService.class, "recentRouteHealth(long,Object,Object)");
         }
     }
 

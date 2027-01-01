@@ -36,17 +36,19 @@ class ValhallaTopologyRoutingTest {
                         Optional.of(new TopologyRouting.Ride(90, 100)), false);
         lookup.recordRouteHealth(1, version, now, failure);
         lookup.recordRouteHealth(2, version, now, success);
-        assertThat(lookup.recentRouteHealth(1, version))
+        assertThat(lookup.recentRouteHealth(1, version, "ACTIVE"))
                 .containsEntry("live_route_status", "MERCHANT_ACCESS_FAILED");
-        assertThat(lookup.recentRouteHealth(2, version))
+        assertThat(lookup.recentRouteHealth(2, version, "ACTIVE"))
                 .containsEntry("live_route_status", "BRANCH_ACCESS_OK");
         lookup.recordRouteHealth(1, version, now - 1, success);
-        assertThat(lookup.recentRouteHealth(1, version))
+        assertThat(lookup.recentRouteHealth(1, version, "ACTIVE"))
                 .containsEntry("live_route_status", "MERCHANT_ACCESS_FAILED");
-        assertThat(lookup.recentRouteHealth(1, java.util.UUID.randomUUID()))
+        assertThat(lookup.recentRouteHealth(1, java.util.UUID.randomUUID(), "ACTIVE"))
+                .containsEntry("live_route_status", "NOT_CHECKED");
+        assertThat(lookup.recentRouteHealth(1, version, "UNVERIFIED"))
                 .containsEntry("live_route_status", "NOT_CHECKED");
         lookup.recordRouteHealth(1, version, now + 1, success);
-        assertThat(lookup.recentRouteHealth(1, version))
+        assertThat(lookup.recentRouteHealth(1, version, "ACTIVE"))
                 .containsEntry("live_route_status", "BRANCH_ACCESS_OK");
     }
 

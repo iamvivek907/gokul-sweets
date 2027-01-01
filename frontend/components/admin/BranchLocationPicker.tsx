@@ -6,12 +6,13 @@ import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap
 const samePin = (a: DeliveryPoint | null, b: DeliveryPoint | null) =>
     !!a && !!b && a.latitude === b.latitude && a.longitude === b.longitude;
 
-export default function BranchLocationPicker({value, disabled, onConfirm}: {
+export default function BranchLocationPicker({value, disabled, open, onOpenChange, onConfirm}: {
     value: DeliveryPoint | null;
     disabled: boolean;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
     onConfirm: (point: DeliveryPoint) => void;
 }) {
-    const [open, setOpen] = useState(false);
     const [pin, setPin] = useState<DeliveryPoint | null>(value);
     const [center, setCenter] = useState<DeliveryPoint | undefined>(value ?? undefined);
     const [visible, setVisible] = useState<DeliveryPoint | null>(null);
@@ -20,7 +21,7 @@ export default function BranchLocationPicker({value, disabled, onConfirm}: {
     useEffect(() => () => {generation.current++;}, []);
     function close() {
         generation.current++;
-        setOpen(false);
+        onOpenChange(false);
         setVisible(null);
         setGps("");
     }
@@ -47,17 +48,17 @@ export default function BranchLocationPicker({value, disabled, onConfirm}: {
         </div>
         <p className="text-sm text-stone-700">Select the actual shop entrance where riders collect orders. This pin is used for directions and road coverage. Saving a changed location requires a new coverage review.</p>
         {!open ? <button type="button" disabled={disabled} className="min-h-11 rounded-lg border border-[#8b1238] px-4 font-semibold text-[#8b1238]" onClick={() => {
-            setPin(value); setCenter(value ?? undefined); setVisible(null); setOpen(true);
+            generation.current++; setGps(""); setPin(value); setCenter(value ?? undefined); setVisible(null); onOpenChange(true);
         }}>{value ? "Review or change location on map" : "Choose branch location on map"}</button> : <>
             <button type="button" disabled={disabled} className="min-h-11 rounded-lg border border-stone-400 px-4 font-semibold" onClick={locate}>Find my current location</button>
             {gps && <p role="status" className="text-sm">{gps}</p>}
             <DeliveryMap center={center} points={pin ? [pin] : []} minimumZoom={17} mapLabel="Branch entrance map"
                 instruction="Zoom in to street level and tap the actual rider pickup entrance."
-                onPick={point => {generation.current++; setGps(""); setVisible(null); setPin(point);}} onVerificationChange={setVisible}/>
+                onPick={point => {generation.current++; setGps(""); if (!samePin(pin, point)) {setVisible(null); setPin(point);}}} onVerificationChange={setVisible}/>
             <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={disabled || !samePin(pin, visible)} className="min-h-11 rounded-lg bg-[#8b1238] px-4 font-semibold text-white disabled:bg-stone-200 disabled:text-stone-600" onClick={() => {
                     if (disabled || !pin || !samePin(pin, visible)) return;
-                    onConfirm({latitude:Number(pin.latitude.toFixed(6)), longitude:Number(pin.longitude.toFixed(6))}); close();
+                    onConfirm(value && samePin(pin, value) ? value : {latitude:Number(pin.latitude.toFixed(7)), longitude:Number(pin.longitude.toFixed(7))}); close();
                 }}>Confirm branch entrance</button>
                 <button type="button" className="min-h-11 rounded-lg border border-stone-400 px-4 font-semibold" onClick={close}>Cancel</button>
             </div>
