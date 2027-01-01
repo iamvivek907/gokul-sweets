@@ -11,6 +11,8 @@ struct PhoneOtpSignIn: View {
     @State private var code = ""
     @State private var challenge: String?
     @State private var request: Task<Void, Never>?
+    @State private var resendAfter = Date.distantPast
+    @State private var expiresAt = Date.distantPast
     @State private var feedback = "Use the mobile number registered by your supervisor."
 
     var body: some View {
@@ -27,16 +29,26 @@ struct PhoneOtpSignIn: View {
                             .textContentType(.oneTimeCode)
                             .disabled(request != nil)
                     }
-                    Button(challenge == nil ? "Send SMS code" : "Verify and sign in") { submit() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(request != nil)
-                    if challenge != nil {
-                        Button("Use another number or request a new code") {
-                            challenge = nil
-                            code = ""
-                            feedback = "Request a new SMS code."
-                        }.disabled(request != nil)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let expired = challenge != nil && context.date >= expiresAt
+                        let wait = max(0, Int(ceil(resendAfter.timeIntervalSince(context.date))))
+                        Button(challenge == nil ? "Send SMS code" : "Verify and sign in") { submit() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .disabled(request != nil || expired || (challenge == nil && wait > 0))
+                        if challenge != nil {
+                            if expired { Text("Code expired. Request a new SMS code.") }
+                            Button(wait > 0 ? "Resend in \(wait)s" : "Resend SMS code") {
+                                challenge = nil
+                                code = ""
+                                submit()
+                            }.disabled(request != nil || wait > 0)
+                            Button("Change mobile number") {
+                                challenge = nil
+                                code = ""
+                                feedback = "Request a new SMS code."
+                            }.disabled(request != nil)
+                        }
                     }
                     Text(feedback).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -66,6 +78,7 @@ struct PhoneOtpSignIn: View {
     private func submit() {
         guard request == nil else { return }
         let prior = challenge
+        guard prior == nil ? Date() >= resendAfter : Date() < expiresAt else { return }
         let value = (prior == nil ? phone : code).trimmingCharacters(in: .whitespacesAndNewlines)
         let pattern = prior == nil ? "^(?:\\+91)?[6-9][0-9]{9}$" : "^[0-9]{4,8}$"
         guard value.range(of: pattern, options: .regularExpression) != nil else {
@@ -85,6 +98,8 @@ struct PhoneOtpSignIn: View {
                     let result = try JSONDecoder().decode(Result.self, from: data)
                     guard UUID(uuidString: result.challenge) != nil else { throw URLError(.cannotParseResponse) }
                     challenge = result.challenge
+                    resendAfter = Date().addingTimeInterval(30)
+                    expiresAt = Date().addingTimeInterval(300)
                     feedback = "If the number is registered, an SMS code will arrive. It expires in 5 minutes."
                 } else {
                     struct Result: Decodable { let token: String }

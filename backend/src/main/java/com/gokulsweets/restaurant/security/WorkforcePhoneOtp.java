@@ -157,6 +157,18 @@ SELECT EXISTS (SELECT 1 FROM delivery_pilot_riders r JOIN branches b ON b.id=r.b
                         if (!eligible && !number.isEmpty())
                             throw new ResponseStatusException(
                                     HttpStatus.CONFLICT, "Account is not eligible");
+                        if (!number.isEmpty()
+                                && Boolean.TRUE.equals(
+                                        jdbc.queryForObject(
+                                                """
+SELECT EXISTS (SELECT 1 FROM workforce_otp_members
+WHERE role=? AND coalesce(staff_id,rider_id)=? AND active AND branch_id=? AND phone=?)
+""",
+                                                Boolean.class,
+                                                role,
+                                                account,
+                                                branch,
+                                                number))) return new Registration(number);
                         var old =
                                 jdbc.queryForList(
                                         """

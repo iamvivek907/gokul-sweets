@@ -38,6 +38,7 @@ public final class PhoneOtpDialog {
         code.setSingleLine(true);
         WorkspaceStyle.field(code, accent);
         code.setVisibility(android.view.View.GONE);
+        if (android.os.Build.VERSION.SDK_INT >= 26) code.setAutofillHints("smsOTPCode");
         WorkspaceStyle.add(layout, code, 8);
         TextView status = WorkspaceStyle.text(activity, "Use the number registered by your supervisor.", 14, WorkspaceStyle.MUTED, false);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -46,19 +47,76 @@ public final class PhoneOtpDialog {
         submit.setText("Send SMS code");
         WorkspaceStyle.button(submit, accent, true);
         WorkspaceStyle.add(layout, submit, 12);
+        Button resend = new Button(activity);
+        resend.setText("Resend SMS code");
+        WorkspaceStyle.button(resend, accent, false);
+        resend.setVisibility(android.view.View.GONE);
+        WorkspaceStyle.add(layout, resend, 8);
+        Button change = new Button(activity);
+        change.setText("Change mobile number");
+        WorkspaceStyle.button(change, accent, false);
+        change.setVisibility(android.view.View.GONE);
+        WorkspaceStyle.add(layout, change, 8);
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Sign in with mobile number")
                 .setView(layout).setNegativeButton("Cancel", null).create();
         String[] challenge = {""};
-        dialog.setOnDismissListener(ignored -> dismissed.run());
+        long[] resendAt = {0};
+        long[] expiresAt = {0};
+        boolean[] pending = {false};
+        var timer = new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                long wait = Math.max(0, (resendAt[0] - now + 999) / 1000);
+                boolean verifying = !challenge[0].isEmpty();
+                resend.setEnabled(!pending[0] && wait == 0);
+                resend.setText(wait > 0 ? "Resend in " + wait + "s" : "Resend SMS code");
+                submit.setEnabled(!pending[0] && (verifying ? now < expiresAt[0] : wait == 0));
+                if (verifying && now >= expiresAt[0] && !pending[0])
+                    status.setText("Code expired. Request a new SMS code.");
+                timer.postDelayed(this, 1000);
+            }
+        };
+        Runnable reset = () -> {
+            challenge[0] = "";
+            code.setText("");
+            code.setVisibility(android.view.View.GONE);
+            resend.setVisibility(android.view.View.GONE);
+            change.setVisibility(android.view.View.GONE);
+            phone.setEnabled(true);
+            submit.setText("Send SMS code");
+            submit.setEnabled(android.os.SystemClock.elapsedRealtime() >= resendAt[0]);
+        };
+        dialog.setOnDismissListener(ignored -> {
+            timer.removeCallbacks(tick);
+            dismissed.run();
+        });
+        change.setOnClickListener(view -> {
+            if (pending[0]) return;
+            reset.run();
+            phone.requestFocus();
+            status.setText("Enter your registered number to request a new code.");
+        });
+        resend.setOnClickListener(view -> {
+            if (pending[0] || android.os.SystemClock.elapsedRealtime() < resendAt[0]) return;
+            reset.run();
+            submit.performClick();
+        });
         submit.setOnClickListener(view -> {
-            if (!current.getAsBoolean()) return;
+            if (!current.getAsBoolean() || pending[0]) return;
             boolean verifying = !challenge[0].isEmpty();
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (verifying ? now >= expiresAt[0] : now < resendAt[0]) return;
             String value = (verifying ? code : phone).getText().toString().trim();
             if (verifying ? !value.matches("[0-9]{4,8}") : !value.matches("(?:\\+91)?[6-9][0-9]{9}")) {
                 (verifying ? code : phone).setError(verifying ? "Enter the SMS code" : "Enter a valid Indian mobile number");
                 return;
             }
+            pending[0] = true;
             submit.setEnabled(false);
+            resend.setEnabled(false);
+            change.setEnabled(false);
             phone.setEnabled(false);
             code.setEnabled(false);
             status.setText(verifying ? "Verifying…" : "Requesting SMS…");
@@ -90,7 +148,9 @@ public final class PhoneOtpDialog {
                         dialog.dismiss();
                         return;
                     }
+                    pending[0] = false;
                     submit.setEnabled(true);
+                    change.setEnabled(true);
                     phone.setEnabled(!verifying && result.isEmpty());
                     code.setEnabled(true);
                     if (result.isEmpty()) {
@@ -104,6 +164,12 @@ public final class PhoneOtpDialog {
                         dialog.dismiss();
                     } else {
                         challenge[0] = result;
+                        long received = android.os.SystemClock.elapsedRealtime();
+                        resendAt[0] = received + 30_000;
+                        expiresAt[0] = received + 300_000;
+                        resend.setVisibility(android.view.View.VISIBLE);
+                        resend.setEnabled(false);
+                        change.setVisibility(android.view.View.VISIBLE);
                         phone.setEnabled(false);
                         code.setVisibility(android.view.View.VISIBLE);
                         code.requestFocus();
@@ -114,5 +180,6 @@ public final class PhoneOtpDialog {
             });
         });
         dialog.show();
+        timer.post(tick);
     }
 }

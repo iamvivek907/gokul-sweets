@@ -1002,39 +1002,114 @@ public final class MainActivity extends Activity {
                 this, "Check each package, then generate the pickup code.", 18, WorkspaceStyle.INK, true);
         WorkspaceStyle.add(sheet.content(), proof, 18);
         var current = sheet.dialog();
+        var legacyCode = new EditText(this);
+        legacyCode.setHint("Six-digit code from rider (older app)");
+        legacyCode.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        legacyCode.setSaveEnabled(false);
+        legacyCode.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
+        WorkspaceStyle.field(legacyCode, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(sheet.content(), legacyCode, 12);
+        Button legacy = action(sheet.content(), "Confirm using rider's code", () -> {});
         Button confirm = footerAction(sheet.footer(), "Generate pickup code", true, () -> {});
-        Runnable update = () -> confirm.setEnabled(
-                !handingOver && checklist.stream().allMatch(android.widget.CompoundButton::isChecked));
+        long[] proofGeneration = {0};
+        Runnable update = () -> {
+            boolean ready = !handingOver && checklist.stream().allMatch(android.widget.CompoundButton::isChecked);
+            confirm.setEnabled(ready);
+            legacy.setEnabled(ready);
+            legacyCode.setEnabled(!handingOver);
+        };
         for (var check : checklist) check.setOnCheckedChangeListener((view, checked) -> {
+            proofGeneration[0]++;
             proof.setText("Check each package, then generate the pickup code.");
             update.run();
         });
         update.run();
-        confirm.setOnClickListener(view -> {
-            if (handingOver || !token.equals(vault.read())
+        legacy.setOnClickListener(view -> {
+            if (handingOver || !foreground || !token.equals(vault.read())
                     || !checklist.stream().allMatch(android.widget.CompoundButton::isChecked)) return;
+            String entered = legacyCode.getText().toString();
+            if (!entered.matches("[0-9]{6}")) {
+                legacyCode.setError("Enter the rider's six-digit code.");
+                return;
+            }
+            proofGeneration[0]++;
+            proof.setText("Confirming handover…");
+            legacyCode.setText("");
             handingOver = true;
-            confirm.setEnabled(false);
             for (var check : checklist) check.setEnabled(false);
+            update.run();
+            worker.execute(() -> {
+                boolean completed = false;
+                try {
+                    PrivateApi.request("staff/trips/" + trip + "/dispatch", "POST", token,
+                            new JSONObject().put("code", entered).put("orderNumbers", new JSONArray(labels)), null);
+                    completed = true;
+                } catch (Exception ignored) {}
+                boolean success = completed;
+                runOnUiThread(() -> {
+                    handingOver = false;
+                    if (isDestroyed() || !foreground || !token.equals(vault.read()) || !current.isShowing()) return;
+                    if (success) {
+                        current.dismiss();
+                        status.setText("Pickup confirmed.");
+                        cancelRequest();
+                        loadQueue();
+                    } else {
+                        proof.setText("Pickup not confirmed. Refresh and check the rider code before handing over.");
+                        for (var check : checklist) check.setEnabled(true);
+                        update.run();
+                    }
+                });
+            });
+        });
+        confirm.setOnClickListener(view -> {
+            if (handingOver || !foreground || !token.equals(vault.read())
+                    || !checklist.stream().allMatch(android.widget.CompoundButton::isChecked)) return;
+            long generation = ++proofGeneration[0];
+            proof.setText("Generating pickup code…");
+            handingOver = true;
+            for (var check : checklist) check.setEnabled(false);
+            update.run();
             worker.execute(() -> {
                 String message;
+                String issuedCode = "";
+                long expires = 0;
                 try {
                     var result = PrivateApi.request("staff/trips/" + trip + "/pickup-code",
                             "POST", token, new JSONObject().put("orderNumbers", new JSONArray(labels)), null);
-                    String code = result.optString("code", "");
-                    message = code.matches("[0-9]{6}")
-                            ? code + "\nGive this code to the assigned rider in person. Valid for up to 5 minutes."
-                            : "Code unavailable. Wait for the previous code to expire and try again.";
+                    issuedCode = result.optString("code", "");
+                    expires = java.time.OffsetDateTime.parse(result.getString("expiresAt")).toInstant().toEpochMilli();
+                    message = "Code unavailable. If the rider is showing a code, enter it above; otherwise wait for expiry.";
                 } catch (Exception error) {
                     message = "Could not generate a pickup code. Refresh the trip before retrying.";
                 }
                 String result = message;
+                String code = issuedCode;
+                long deadline = expires;
                 runOnUiThread(() -> {
                     handingOver = false;
                     if (isDestroyed() || !foreground || !token.equals(vault.read()) || !current.isShowing()) return;
-                    proof.setText(result);
                     for (var check : checklist) check.setEnabled(true);
                     update.run();
+                    if (!code.matches("[0-9]{6}") || deadline <= System.currentTimeMillis()) {
+                        proof.setText(result);
+                        return;
+                    }
+                    Runnable countdown = new Runnable() {
+                        @Override public void run() {
+                            if (!current.isShowing() || !foreground || !token.equals(vault.read())
+                                    || proofGeneration[0] != generation) return;
+                            long seconds = (deadline - System.currentTimeMillis() + 999) / 1000;
+                            if (seconds <= 0) {
+                                proof.setText("Pickup code expired. Generate a new code.");
+                                return;
+                            }
+                            proof.setText(code + "\nGive this code to the assigned rider in person. Expires in "
+                                    + (seconds / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", seconds % 60));
+                            proof.postDelayed(this, 1000);
+                        }
+                    };
+                    countdown.run();
                 });
             });
         });

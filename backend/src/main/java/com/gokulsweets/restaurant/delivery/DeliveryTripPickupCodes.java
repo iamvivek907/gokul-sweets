@@ -62,14 +62,27 @@ WHERE t.id=? AND t.rider_id=? AND t.branch_id=? AND t.state='ACCEPTED'
                         HttpStatus.CONFLICT,
                         "Pickup code unavailable. Check your shift and current trip.");
             }
+            // An older rider can request the legacy direction once. Rotate proof without
+            // extending its validity or resetting the attempts; staff must verify the new code.
             jdbc.update(
                     """
 INSERT INTO delivery_trip_pickup_codes(trip_id,device_hash,code,expires_at)
 VALUES (?,?,?,clock_timestamp()+interval '5 minutes')
-ON CONFLICT(trip_id) DO UPDATE SET device_hash=excluded.device_hash,code=excluded.code,
-    expires_at=excluded.expires_at,failed_attempts=0,staff_issued=false
+ON CONFLICT(trip_id) DO UPDATE SET device_hash=excluded.device_hash,
+    code=CASE WHEN delivery_trip_pickup_codes.code=excluded.code
+        THEN lpad(((excluded.code::integer+1)%1000000)::text,6,'0') ELSE excluded.code END,
+    expires_at=CASE WHEN delivery_trip_pickup_codes.staff_issued
+        AND delivery_trip_pickup_codes.device_hash=excluded.device_hash
+        AND delivery_trip_pickup_codes.expires_at>clock_timestamp()
+        THEN delivery_trip_pickup_codes.expires_at ELSE excluded.expires_at END,
+    failed_attempts=CASE WHEN delivery_trip_pickup_codes.staff_issued
+        AND delivery_trip_pickup_codes.device_hash=excluded.device_hash
+        AND delivery_trip_pickup_codes.expires_at>clock_timestamp()
+        THEN delivery_trip_pickup_codes.failed_attempts ELSE 0 END,
+    staff_issued=false
 WHERE delivery_trip_pickup_codes.expires_at<=clock_timestamp()
    OR delivery_trip_pickup_codes.device_hash<>excluded.device_hash
+   OR delivery_trip_pickup_codes.staff_issued
 """,
                     trip,
                     deviceHash,

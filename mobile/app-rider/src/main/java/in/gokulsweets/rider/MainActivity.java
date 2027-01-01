@@ -987,6 +987,7 @@ public final class MainActivity extends Activity {
             }
             if ("ACCEPTED".equals(state)) {
                 action(card, "Enter branch pickup code", () -> enterBranchPickupCode(token, id));
+                action(card, "Staff using older app? Show your code", () -> showPickupCode(token, id));
             }
             if ("IN_PROGRESS".equals(state)) {
                 var forecast = new TextView(this);
@@ -1173,6 +1174,7 @@ public final class MainActivity extends Activity {
                     String code = "";
                     String expiry = "";
                     boolean locked = false;
+                    long deadline = 0;
                     try {
                         var result =
                                 PrivateApi.request(
@@ -1183,9 +1185,9 @@ public final class MainActivity extends Activity {
                                         null);
                         locked = result.isNull("code");
                         if (!locked) code = result.getString("code");
-                        expiry =
-                                java.time.OffsetDateTime.parse(result.getString("expiresAt"))
-                                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                        var expiration = java.time.OffsetDateTime.parse(result.getString("expiresAt"));
+                        deadline = expiration.toInstant().toEpochMilli();
+                        expiry = expiration.atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
                                         .format(
                                                 java.time.format.DateTimeFormatter.ofPattern(
                                                         "h:mm a", java.util.Locale.ENGLISH));
@@ -1195,6 +1197,7 @@ public final class MainActivity extends Activity {
                     String shownCode = code;
                     String shownExpiry = expiry;
                     boolean showLocked = locked;
+                    long expiresAt = deadline;
                     runOnUiThread(
                             () -> {
                                 busy = false;
@@ -1209,7 +1212,7 @@ public final class MainActivity extends Activity {
                                 }
                                 status.setText(
                                         showLocked
-                                                ? "Pickup code locked after too many tries."
+                                                ? "Pickup code unavailable. Check with shop staff."
                                                 : "Show this code to branch staff at pickup.");
                                 pickupCodeDialog =
                                         new android.app.AlertDialog.Builder(this)
@@ -1227,6 +1230,21 @@ public final class MainActivity extends Activity {
                                                                         + " IST.")
                                                 .setPositiveButton("Done", null)
                                                 .show();
+                                var dialog = pickupCodeDialog;
+                                Runnable expire = new Runnable() {
+                                    @Override public void run() {
+                                        if (!dialog.isShowing() || !token.equals(vault.read()) || !foreground) return;
+                                        long seconds = (expiresAt - System.currentTimeMillis() + 999) / 1000;
+                                        if (seconds <= 0) {
+                                            dialog.setMessage("Pickup code expired. Close this screen and request a new code.");
+                                            return;
+                                        }
+                                        if (!showLocked) dialog.setMessage(shownCode + "\nShow this code to branch staff. Expires in "
+                                                + (seconds / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", seconds % 60));
+                                        timer.postDelayed(this, 1000);
+                                    }
+                                };
+                                expire.run();
                             });
                 });
     }

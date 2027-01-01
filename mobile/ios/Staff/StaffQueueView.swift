@@ -22,6 +22,9 @@ struct StaffQueueView: View {
     @State private var handover: PickupTrip?
     @State private var labels: Set<Int64> = []
     @State private var pickupCode = ""
+    @State private var pickupExpiry: Date?
+    @State private var olderRiderCode = ""
+    @State private var proofGeneration = UUID()
     @State private var handingOver = false
     @State private var orderDetail: OrderDetail?
     private struct OrderDetail: Decodable, Identifiable {
@@ -190,7 +193,7 @@ struct StaffQueueView: View {
                                     ForEach(trip.stops) {stop in Text("\(stop.orderNumber) · \(stop.state.capitalized)").font(.subheadline)}
                                     if trip.state == "ACCEPTED" && !trip.stops.isEmpty &&
                                         trip.stops.allSatisfy({ $0.state == "READY_FOR_DELIVERY" }) {
-                                        Button("Verify handover") { labels = []; pickupCode = ""; handover = trip }
+                                        Button("Verify handover") { labels = []; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID(); handover = trip }
                                             .buttonStyle(.borderedProminent)
                                     }
                                 }
@@ -223,7 +226,7 @@ struct StaffQueueView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { resetQueue(); handover = nil; pickupCode = ""; orderDetail = nil }
+            if phase != .active { resetQueue(); handover = nil; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID(); orderDetail = nil }
         }
         .sheet(item: $orderDetail) { detail in
             NavigationStack {
@@ -255,26 +258,41 @@ struct StaffQueueView: View {
                                 get: { labels.contains(stop.orderId) },
                                 set: { selected in
                                     pickupCode = ""
+                                    pickupExpiry = nil
+                                    proofGeneration = UUID()
                                     if selected { labels.insert(stop.orderId) } else { labels.remove(stop.orderId) }
                                 }
-                            ))
+                            )).disabled(handingOver)
                         }
                     }
-                    if !pickupCode.isEmpty {
-                        Text(pickupCode).font(.system(size: 34, weight: .bold, design: .monospaced))
-                            .privacySensitive()
-                        Text("Give this code to the assigned rider in person. Valid for up to 5 minutes.")
+                    if !pickupCode.isEmpty, let expiry = pickupExpiry {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let remaining = max(0, Int(ceil(expiry.timeIntervalSince(context.date))))
+                            if remaining > 0 {
+                                Text(pickupCode).font(.system(size: 34, weight: .bold, design: .monospaced))
+                                    .privacySensitive()
+                                Text("Give this code to the assigned rider in person. Expires in \(remaining / 60):" + String(format: "%02d", remaining % 60))
+                            } else {
+                                Text("Pickup code expired. Generate a new code.")
+                            }
+                        }
+                    }
+                    Section("Rider using older app?") {
+                        SecureField("Six-digit code from rider", text: $olderRiderCode)
+                            .keyboardType(.numberPad).disabled(handingOver)
+                        Button("Confirm using rider's code") { Task { await confirmLegacyHandover(trip) } }
+                            .disabled(handingOver || labels.count != trip.stops.count || olderRiderCode.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
                     }
                     Button("Generate pickup code") { Task { await confirmHandover(trip) } }
                         .buttonStyle(.borderedProminent)
                         .disabled(handingOver || labels.count != trip.stops.count)
                     Text("The rider confirms collection using the code.").font(.footnote)
-                    if status.hasPrefix("Could not generate") || status.hasPrefix("Code unavailable") {
+                    if status.hasPrefix("Could not generate") || status.hasPrefix("Code unavailable") || status.hasPrefix("Pickup not confirmed") {
                         Text(status).foregroundStyle(.secondary).font(.footnote)
                     }
                 }
                 .navigationTitle("Hand over to \(trip.rider)")
-                .toolbar { Button("Cancel") { handover = nil; pickupCode = "" } }
+                .toolbar { Button("Cancel") { handover = nil; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID() } }
             }
         }
         .task(id: scenePhase) {
@@ -331,21 +349,51 @@ struct StaffQueueView: View {
 
     private func confirmHandover(_ trip: PickupTrip) async {
         let token = credential
-        guard !handingOver, !token.isEmpty, token == DeviceAccess.read() else { return }
+        guard !handingOver, !token.isEmpty, token == DeviceAccess.read(),
+              labels.count == trip.stops.count, handover?.id == trip.id else { return }
+        let generation = UUID()
+        proofGeneration = generation
+        pickupCode = ""; pickupExpiry = nil
         handingOver = true
         defer { handingOver = false }
         do {
             let data = try await DeviceAPI.request("staff/trips/\(trip.id)/pickup-code", method: "POST", token: token,
                                                    body: [:], orderNumbers: trip.stops.map(\.orderNumber))
-            struct Proof: Decodable { let code: String? }
+            struct Proof: Decodable { let code: String?; let expiresAt: String }
             let proof = try JSONDecoder().decode(Proof.self, from: data)
-            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
-            pickupCode = proof.code ?? ""
-            if pickupCode.isEmpty { status = "Code unavailable. Wait for the previous code to expire and retry." }
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id,
+                  generation == proofGeneration else { return }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            pickupExpiry = formatter.date(from: proof.expiresAt) ?? ISO8601DateFormatter().date(from: proof.expiresAt)
+            pickupCode = pickupExpiry.map { $0 > Date() } == true ? proof.code ?? "" : ""
+            if pickupCode.isEmpty { status = "Code unavailable. If the rider is showing a code, enter it; otherwise wait for expiry." }
         } catch {
             guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
             pickupCode = ""
             status = "Could not generate pickup code. Refresh the trip before retrying."
+        }
+    }
+
+    private func confirmLegacyHandover(_ trip: PickupTrip) async {
+        let token = credential
+        let entered = olderRiderCode
+        guard !handingOver, !token.isEmpty, token == DeviceAccess.read(), handover?.id == trip.id,
+              labels.count == trip.stops.count, entered.range(of: "^[0-9]{6}$", options: .regularExpression) != nil else { return }
+        handingOver = true
+        defer { handingOver = false }
+        proofGeneration = UUID()
+        olderRiderCode = ""; pickupCode = ""; pickupExpiry = nil
+        do {
+            _ = try await DeviceAPI.request("staff/trips/\(trip.id)/dispatch", method: "POST", token: token,
+                                            body: ["code": entered], orderNumbers: trip.stops.map(\.orderNumber))
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            handover = nil
+            status = "Pickup confirmed."
+            if request == nil { loadQueue() }
+        } catch {
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            status = "Pickup not confirmed. Refresh and check the rider code before handing over."
         }
     }
 

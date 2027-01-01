@@ -31,3 +31,22 @@ remove the registration in admin. For rider phones, the existing Revoke phone
 action also removes the OTP registration. Do not switch on production until
 actual DEV SMS delivery and native acceptance testing passes.
 
+
+## Reverse-proxy acceptance and staggered app updates
+
+Render terminates TLS before forwarding to the backend. Set the trusted proxy
+CIDRs only after confirming the actual directly connected ingress addresses and
+header overwrite behavior with the hosting operator. Do not trust all addresses
+or invent a private network range. Test an HTTPS OTP request from a real phone
+and reject an untrusted plaintext request with spoofed forwarding headers. The
+integration tests simulate an explicitly trusted TLS-terminating proxy and an
+untrusted caller; they are not evidence of the deployed ingress configuration.
+
+Both updated apps prefer staff-issued pickup codes. During staggered updates,
+the rider can show a rider-issued code to an older staff app; updated staff
+can enter a code shown by an older rider. A legacy rider request can rotate an
+existing staff-issued code into a rider-issued code once, preserving its expiry
+and failed-attempt count. It cannot disclose the staff-issued proof, or confirm
+custody without branch staff checking every package label. Staff cannot switch
+back until expiry; use the rider-code fallback instead. Updated screens hide
+expired proof and show its remaining validity.

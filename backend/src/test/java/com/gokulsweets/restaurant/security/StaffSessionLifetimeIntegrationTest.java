@@ -829,7 +829,6 @@ VALUES (?,?,?,'RETURNED',?)
                 deliveryTrips.issueStaffPickup(
                         fixture.branch(), trip, new DeliveryTrips.PickupManifest(null, labels));
         assertThat(proof.code()).matches("[0-9]{6}");
-        assertThat(tripPickupCodes.issue(fixture.token(), trip).code()).isNull();
         var wrong = "000000".equals(proof.code()) ? "111111" : "000000";
         assertThatThrownBy(
                         () ->
@@ -862,6 +861,40 @@ VALUES (?,?,?,'RETURNED',?)
                                 Integer.class,
                                 trip))
                 .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void legacyRiderCanSwitchStaffProofWithoutResettingExpiryOrAttempts() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        var labels =
+                deliveryTrips.board(fixture.branch()).getFirst().stops().stream()
+                        .map(DeliveryTrips.StopView::orderNumber)
+                        .toList();
+        var manifest = new DeliveryTrips.PickupManifest(null, labels);
+        var staffProof = deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest);
+        jdbc.update(
+                "UPDATE delivery_trip_pickup_codes SET failed_attempts=2 WHERE trip_id=?", trip);
+        var riderProof = tripPickupCodes.issue(fixture.token(), trip);
+        assertThat(riderProof.code()).matches("[0-9]{6}").isNotEqualTo(staffProof.code());
+        assertThat(riderProof.expiresAt()).isEqualTo(staffProof.expiresAt());
+        assertThat(deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest).code()).isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT failed_attempts FROM delivery_trip_pickup_codes WHERE"
+                                        + " trip_id=?",
+                                Integer.class,
+                                trip))
+                .isEqualTo(2);
+        assertThat(
+                        deliveryTrips.lockForDispatch(
+                                fixture.branch(),
+                                trip,
+                                new DeliveryTrips.PickupManifest(riderProof.code(), labels)))
+                .extracting(DeliveryTrips.StopView::orderNumber)
+                .containsExactlyInAnyOrderElementsOf(labels);
     }
 
     @Test

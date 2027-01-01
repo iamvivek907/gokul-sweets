@@ -102,6 +102,36 @@ class WorkforcePhoneOtpIntegrationTest {
     }
 
     @Test
+    void trustedTlsTerminatingProxyAllowsRegisteredOtpRequest() {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES (?,"
+                                + "'Proxy rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        otp.register("rider", branch, rider, "9876543204");
+        when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-proxy");
+        var settings =
+                new MockEnvironment()
+                        .withProperty("gokul.identity.trusted-proxy-cidrs", "192.0.2.10/32");
+        var controller = new WorkforcePhoneOtpController(otp, new IdentityClientConnection(settings));
+        var request = new MockHttpServletRequest();
+        request.setRemoteAddr("192.0.2.10");
+        request.addHeader("X-Forwarded-For", "198.51.100.12");
+        request.addHeader("X-Forwarded-Proto", "https");
+        assertThat(
+                        controller.start(
+                                        "rider",
+                                        new WorkforcePhoneOtpController.Start("9876543204"),
+                                        request)
+                                .getBody())
+                .isNotNull();
+        verify(provider).request(eq("sendOtp"), anyMap());
+    }
+
+    @Test
     void riderRequiresRegistrationAndVerifiedPhoneAndRevokesOldCredential() {
         long branch = branch();
         long rider =
@@ -131,6 +161,8 @@ class WorkforcePhoneOtpIntegrationTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
+        otp.register("rider", branch, rider, "+919876543201");
+        assertThat(riderDevices.workspace(bearer).riderId()).isEqualTo(rider);
         otp.register("rider", branch, rider, "");
         assertThatThrownBy(() -> riderDevices.workspace(bearer))
                 .isInstanceOf(ResponseStatusException.class);
@@ -153,6 +185,8 @@ class WorkforcePhoneOtpIntegrationTest {
         String token = otp.verify("staff", challenge.challenge(), "123456").token();
         assertThat(staffDevices.verify("Bearer " + token).branchId()).isEqualTo(branch);
         assertThat(staffDevices.renew("Bearer " + token).staffId()).isEqualTo(staff);
+        otp.register("staff", branch, staff, "+919876543202");
+        assertThat(staffDevices.verify("Bearer " + token).staffId()).isEqualTo(staff);
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT count(*) FROM staff_sessions WHERE token_hash=?",

@@ -229,6 +229,9 @@ struct RiderWorkspaceView: View {
                                         pickupTrip = trip.id
                                     }
                                     .buttonStyle(.borderedProminent).disabled(busy)
+                                    Button("Staff using older app? Show your code") {
+                                        Task { await showPickupCode(trip) }
+                                    }.disabled(busy)
                                 }
                                 let nextOrder = trip.stops.first(where: { $0.state == "OUT_FOR_DELIVERY" })?.orderId
                                 ForEach(trip.stops) { stop in
@@ -330,21 +333,21 @@ struct RiderWorkspaceView: View {
         .sheet(item: $branchPickupCode) { proof in
             VStack(spacing: 22) {
                 Text("Branch pickup code").font(.title.bold())
-                if let code = proof.code {
-                    Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
-                        .privacySensitive()
-                    Text("Show this code to branch staff at pickup.")
-                        .multilineTextAlignment(.center)
-                    if let expiry = proof.expiration {
-                        Text("Valid until \(ist(Int64(expiry.timeIntervalSince1970)))")
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if let expiry = proof.expiration, expiry > context.date, let code = proof.code {
+                        let remaining = max(0, Int(ceil(expiry.timeIntervalSince(context.date))))
+                        Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
+                            .privacySensitive()
+                        Text("Show this code to branch staff at pickup. Expires in \(remaining / 60):" + String(format: "%02d", remaining % 60))
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text("Pickup code unavailable").font(.headline)
+                        if let expiry = proof.expiration, expiry > context.date {
+                            Text("Ask staff to check the current code. Retry after \(ist(Int64(expiry.timeIntervalSince1970))).")
+                        } else {
+                            Text("Close this screen and request a new code.")
+                        }
                     }
-                } else {
-                    Text("Too many wrong tries").font(.headline)
-                    if let expiry = proof.expiration {
-                        Text("Ask for a new code after \(ist(Int64(expiry.timeIntervalSince1970))).")
-                    }
-                    Text("Close this screen, then tap Show branch pickup code again.")
-                        .multilineTextAlignment(.center)
                 }
                 Button("Done") { branchPickupCode = nil }.buttonStyle(.borderedProminent)
             }
