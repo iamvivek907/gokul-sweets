@@ -49,6 +49,20 @@ try{for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[3
  await context.addInitScript(({branch,date,slot})=>{localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));localStorage.setItem('gokul-pickup-intent',JSON.stringify({branchId:1,date}));localStorage.setItem('gokul-selected-pickup-slot',JSON.stringify({date,slot,pickupType:'NORMAL'}));},{branch,date,slot});
 
  await page.addInitScript(()=>{
+  // Observe the opening in the page itself, even if a busy CI runner does not
+  // return from navigation before the short-lived splash closes.
+  const observer=new MutationObserver(()=>{
+   const n=document.querySelector('.gokul-mobile-launch[open]');
+   if(!n)return;
+   const logo=n.querySelector('.brand-loading-wordmark');
+   if(!logo)return;
+   window.__testLaunchSnapshot={food:n.querySelectorAll('.gokul-launch-food svg').length,gradient:getComputedStyle(n,'::after').backgroundImage,
+    artwork:n.querySelector('.brand-backdrop').getAttribute('aria-hidden'),fits:n.scrollWidth<=n.clientWidth,
+    sweetAnimation:getComputedStyle(n.querySelector('.launch-sweet')).animationName,
+    logoColor:getComputedStyle(logo).color,logoAnimation:getComputedStyle(logo.querySelector('strong')).animationName};
+   observer.disconnect();
+  });
+  observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
   if(location.pathname==='/menu'){
    history.replaceState({...history.state,gokulLaunchRetry:{url:location.href,attempt:2},testHistoryState:'keep'},"");
   }
@@ -58,17 +72,7 @@ try{for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[3
  await page.locator('.gokul-mobile-launch[data-launch-initialized="true"]').waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>[history.state?.gokulLaunchRetry??null,history.state?.testHistoryState]),[null,'keep'],'successful launch clears only the spent retry count');
  if(width<=640){
-  // Read the actual open splash in one browser task; its timed close must not
-  // turn a hidden element's default colour into a false contrast regression.
-  const launch=await (await page.waitForFunction(()=>{
-   const n=document.querySelector('.gokul-mobile-launch[open]');
-   if(!n)return false;
-   const logo=n.querySelector('.brand-loading-wordmark');
-   return {food:n.querySelectorAll('.gokul-launch-food svg').length,gradient:getComputedStyle(n,'::after').backgroundImage,
-    artwork:n.querySelector('.brand-backdrop').getAttribute('aria-hidden'),fits:n.scrollWidth<=n.clientWidth,
-    sweetAnimation:getComputedStyle(n.querySelector('.launch-sweet')).animationName,
-    logoColor:getComputedStyle(logo).color,logoAnimation:getComputedStyle(logo.querySelector('strong')).animationName};
-  })).jsonValue();
+  const launch=await (await page.waitForFunction(()=>window.__testLaunchSnapshot)).jsonValue();
   assert.equal(launch.food,3,'launch cycles through food illustrations');
   assert.match(launch.gradient,/113, 9, 44/,'launch uses the burgundy gradient');
   assert.equal(launch.artwork,'true');
