@@ -51,8 +51,8 @@ export default function ProfileDetailsStudio({mode,name,phone,nameDraft,onNameDr
     }
     return <section className={styles.studio} id={mode==="details"?"account-details":"account-addresses"}>
         <header className={styles.hero}><span className={styles.orbit} aria-hidden="true"><CustomerIcon kind={mode==="details"?"profile":"pin"}/></span>
-            <span className={styles.eyebrow}><T text="YOUR PERSONAL SPACE"/></span><h2><T text={mode==="details"?"A little more you.":"Your places. One account."}/></h2>
-            <p><T text={mode==="details"?"A familiar name. Your saved places. Ready whenever you return.":"Save once, find it here on your next device. You choose what to share."}/></p>
+            <h2><T text={mode==="details"?"Profile details":"Saved addresses"}/></h2>
+            <p><T text={mode==="details"?"Manage your name and saved addresses.":"Save an address for faster checkout."}/></p>
             <span className={styles.secure}><T text="✓ Linked to your verified phone"/></span>
         </header>
         {mode==="details"&&<>
@@ -66,14 +66,14 @@ export default function ProfileDetailsStudio({mode,name,phone,nameDraft,onNameDr
                 </form>:<div className={styles.actions}><button className={styles.secondary} type="button" onClick={()=>{onNameDraft(name);onEditing(true);}}><T text={name.trim()?"Edit name":"Add your name"}/></button></div>}
             </div>
         </>}
-        <div className={styles.placesHeading}><div><span className={styles.eyebrow}><T text="SAVED PLACES"/></span><h3><T text={addresses.length?"Your address collection":"Where’s home for you?"}/></h3></div><span>{addresses.length}/5 saved</span></div>
+        <div className={styles.placesHeading}><h3><T text={addresses.length?"Address book":"No saved addresses"}/></h3><span>{addresses.length}/5 saved</span></div>
         <p className={styles.context}><T text="Saved for your account. Delivery coverage and final address are checked separately at checkout."/></p>
         <div className={styles.places}>{addresses.map(saved=><article key={saved.id} className={styles.place}><CustomerIcon kind="pin"/><div><strong>{saved.label}</strong><p>{saved.addressLine}</p><small>{saved.locality} · {saved.postalCode}</small></div><div className={styles.placeActions}>
             <button type="button" disabled={busy} onClick={()=>{setEditId(saved.id);setDraft({label:saved.label,addressLine:saved.addressLine,locality:saved.locality,postalCode:saved.postalCode});setMessage("");form.current?.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}}><T text="Edit"/></button>
             <button type="button" disabled={busy} onClick={()=>setRemoveId(saved.id)}><T text="Remove"/></button>
         </div>{removeId===saved.id&&<div className={styles.confirm}><p><T text="Remove this saved place?"/></p><button type="button" disabled={busy} onClick={()=>void removeAddress(saved.id)}><T text="Remove address"/></button><button type="button" disabled={busy} onClick={()=>setRemoveId(null)}><T text="Keep address"/></button></div>}</article>)}</div>
         <form ref={form} className={styles.addressForm} onSubmit={event=>{event.preventDefault();void saveAddress();}}>
-            <div className={styles.cardTitle}><CustomerIcon kind="pin"/><div><h3><T text={editId===null?"Save a place":"Update your place"}/></h3><p><T text="Keep the details you’d want us to find easily."/></p></div></div>
+            <div className={styles.cardTitle}><CustomerIcon kind="pin"/><div><h3><T text={editId===null?"Add address":"Edit address"}/></h3><p><T text="Keep the details you’d want us to find easily."/></p></div></div>
             <fieldset disabled={busy||nameBusy||editId===null&&addresses.length>=5}>
                 <AddressLocationAssist contextKey={JSON.stringify([editId,draft])} onSuggestion={value=>setDraft(current=>({...current,addressLine:value.addressLine,locality:value.locality,postalCode:value.postalCode}))}/>
                 <div className={styles.labelChoices} role="group" aria-label="Address label">{["Home","Work","Other"].map(label=><button key={label} type="button" aria-pressed={draft.label===label} className={styles.secondary} onClick={()=>setDraft(current=>({...current,label}))}><T text={label}/></button>)}</div>

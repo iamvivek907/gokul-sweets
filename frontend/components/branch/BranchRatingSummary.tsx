@@ -17,7 +17,7 @@ export default function BranchRatingSummary({branchId, branchName}: {branchId: n
             onClick={()=>{setStars(null);setOpen(true);}}
             aria-label={`${branchName}: ${rating.average.toFixed(1)} ${translate("out of 5 from")} ${rating.count} ${translate("ratings")}. ${translate("Read reviews")}`}>
             <span className="customer-branch-rating-score"><span aria-hidden="true">★</span> {rating.average.toFixed(1)}<small>/5</small></span>
-            <span className="customer-branch-rating-copy"><T text="Customer reviews"/> <span>({rating.count})</span></span>
+            <span className="customer-branch-rating-copy">({rating.count})</span>
             <span className="customer-branch-rating-arrow" aria-hidden="true">›</span>
         </button>
         {open && <MenuDiscoverySheet title={translate("Customer reviews")} className="customer-reviews-sheet"

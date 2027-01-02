@@ -199,15 +199,22 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span>{(deliveryLocation || deliveryPreferred) ? <T text="Prepared by"/> : <><T text="Collect from"/> · {branch.name}</>}</span><BranchSelector compact destination="stay"/></div>
-            : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
-        {compactHome && features.branchExperience && branch && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
+        {compactHome && branch ? <section className={styles.shopIdentity} aria-label={translate("Ordering branch")}>
+            <div className={styles.shopBranchName}>
+                <small><T text={locationFirst && !(deliveryLocation || deliveryPreferred) ? "Collect from" : "Menu from"}/></small>
+                <strong>{branch.name}</strong>
+            </div>
+            <div className={styles.shopBranchActions}>
+                {features.branchExperience && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
+                <BranchSelector compact destination="stay"/>
+            </div>
+        </section> : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
             <span className={styles.searchGlyph} aria-hidden="true"/>
             <input id="home-menu-search" type="search" name="q" maxLength={100} autoComplete="off"
-                   placeholder={translate("Search sweets, snacks and meals")} enterKeyHint="search" />
-            <button type="submit"><T text="Search"/></button>
+                   placeholder={translate("Search the menu")} enterKeyHint="search" />
+            <button type="submit" aria-label={translate("Search")}><T text="Search"/></button>
         </form>}
         {compactHome && !(locationFirst && modernDeliveryEnabled(features) && (deliveryLocation || deliveryPreferred)) && <div className="flex flex-wrap gap-x-5 text-sm font-semibold text-[#771e39]">
             {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">

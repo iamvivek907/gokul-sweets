@@ -236,11 +236,6 @@
 .future-storefront[data-customer-design=reference] .storefront-fulfilment-address > span:nth-child(2) {
     line-height:1.35;
 }
-@media(max-width:640px) {
-    .future-storefront[data-customer-design=reference] .menu-products-first > .customer-branch-rating {
-        width:calc(100% - 24px); margin-inline:auto;
-    }
-}
 
 /* Keep reviews in the active storefront; consistent action and reading surfaces. */
 .future-storefront[data-customer-design=reference] .customer-branch-rating {text-align:start;cursor:pointer;}
@@ -318,4 +313,35 @@
 }
 .future-storefront[data-customer-design=reference] .customer-notification-inbox :is(button,summary,input):focus-visible {
     outline:2px solid var(--ux-primary);outline-offset:2px;
+}
+
+
+/* The rating belongs to the branch identity on Home, not above the food catalogue. */
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating {
+    width:auto; flex:none; gap:5px; padding:6px 9px; margin:0; min-height:44px;
+    border-radius:10px; background:#fff;
+}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-score {font-size:14px;}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-copy {font-size:12px;flex:none;}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-arrow {font-size:18px;}
+
+/* Give browsing controls one row; leave the search overlay and tour independently accessible. */
+.menu-search-row {display:contents;}
+.future-storefront[data-customer-design=reference] .menu-search-row {
+    display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;
+}
+.future-storefront[data-customer-design=reference] .menu-search-row > .menu-search {flex:1;min-width:0;}
+.future-storefront[data-customer-design=reference] .menu-search-row > .menu-standalone-help {
+    flex:none;align-self:flex-start;margin:0;height:52px;min-height:44px;white-space:nowrap;
+}
+@media(max-width:640px) {
+    .future-storefront[data-customer-design=reference] .menu-search-row > .menu-standalone-help {
+        width:44px;padding:0;justify-content:center;font-size:20px;white-space:normal;
+    }
+    .future-storefront[data-customer-design=reference] .menu-search-row .menu-help-label {
+        position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+    }
+    .future-storefront[data-customer-design=reference] .storefront-fulfilment-address {min-height:56px;padding:9px 12px;}
+    .future-storefront[data-customer-design=reference] .storefront-arrival {padding:7px 9px;}
+    .future-storefront[data-customer-design=reference] .gokul-editorial-home .storefront-fulfilment-time a {min-height:44px;}
 }

@@ -332,3 +332,21 @@
     .shopHome .category {transition:none;}
     .shopHome .category:active {transform:none;}
 }
+
+/* Branch identity and its real rating form one compact, responsive group. */
+.shopHome .shopIdentity {
+    display:flex;align-items:center;justify-content:space-between;gap:4px 12px;
+    flex-wrap:wrap;min-width:0;padding:4px 0;
+}
+.shopBranchName {display:grid;gap:2px;flex:1 1 140px;min-width:0;overflow-wrap:anywhere;}
+.shopBranchName small {font-size:12px;color:var(--shop-muted);line-height:1.35;}
+.shopBranchName strong {font-size:15px;font-weight:750;color:var(--shop-ink);line-height:1.35;}
+.shopBranchActions {display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0;}
+.shopBranchActions > div button {font-size:12px;min-height:44px;white-space:normal;}
+.shopHome .menuSearch {align-items:center;gap:8px;padding-inline-start:12px;}
+.shopHome .menuSearch input {font-size:16px;min-width:0;padding-inline:3px;}
+.shopHome .menuSearch button {flex:none;min-width:64px;padding-inline:10px;}
+.shopHome .orderingTop {gap:8px;margin-bottom:16px;}
+.shopHome .sectionHeading {gap:8px;flex-wrap:wrap;}
+.shopHome .sectionHeading > a {min-height:44px;display:inline-flex;align-items:center;flex:none;}
+.shopHome .category > span {overflow-wrap:anywhere;}

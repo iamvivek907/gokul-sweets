@@ -9,14 +9,14 @@ const sweet={id:1,name:'Gulab Jamun',description:'Fresh sweets for your celebrat
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
 try{
  for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[390,false]]){
-  let authenticated=true,welcomeEnabled=false,directOrdering=false,branchListRequests=0,branchCount=2;const logoutError=true,customerName='Vivek Chaurasia',branchExperience=true,bulkFailure=false;
+  let authenticated=true,welcomeEnabled=false,directOrdering=false,deliveryPresentation=false,branchListRequests=0,branchCount=2;const logoutError=true,customerName='Vivek Chaurasia',branchExperience=true,bulkFailure=false;
   const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',timezoneId:'America/Los_Angeles'}),page=await context.newPage();page.setDefaultTimeout(15000);
   await context.addInitScript(branch=>{if(!sessionStorage.getItem('test-branch-initialized')){localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));sessionStorage.setItem('test-branch-initialized','true');}localStorage.setItem('gokul-social-follow-popup-seen','true');window.initSendOTP=config=>config.success({accessToken:'test-provider-proof'});},branch);
   await context.route('**/api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;let json=[];if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'content-type,idempotency-key'}});
-   if(path==='/api/storefront/features')json={customerHomeV2:directOrdering,preHomeIntentGateway:welcomeEnabled,futuristicStorefrontV2:themed,checkoutExperienceV2:themed,simplifiedCheckout:themed,acceptedCheckoutQuote:themed,customerAccountHub:true,notificationInbox:true,contextualStorefrontV2:true,gokulRewards:true,branchExperience,occasionEnquiries:true,today};
+   if(path==='/api/storefront/features')json={customerHomeV2:directOrdering,preHomeIntentGateway:welcomeEnabled,futuristicStorefrontV2:themed,checkoutExperienceV2:themed,simplifiedCheckout:themed,acceptedCheckoutQuote:themed,customerAccountHub:true,notificationInbox:true,contextualStorefrontV2:true,gokulRewards:true,branchExperience,occasionEnquiries:true,today,...(deliveryPresentation?{deliveryLocalityCheck:true,deliveryAddressBoundaries:true,deliveryCheckout:true,deliveryZones:true,deliveryCapacity:true,futureOrderingDays:30}: {})};
    else if(path==='/api/storefront/customer-identity')json={enabled:true,guestCheckoutEnabled:false};
-   else if(path==='/api/customer/identity/me')json={authenticated,name:customerName,phone:'+919876543210'};
+   else if(path==='/api/customer/identity/me')json={authenticated,name:customerName,phone:'+919876543210',...(deliveryPresentation?{checkoutScope:'test-presentation',addresses:[{id:10,label:'Home',addressLine:'Sample house, Main Road',locality:'Tamkuhi Road',postalCode:'274406',latitude:26.85,longitude:80.94}]}:{})};
    else if(path==='/api/customer/identity/start')return route.fulfill({status:204});
    else if(path==='/api/customer/identity/exchange'){authenticated=true;json={authenticated,name:customerName,phone:'+919876543210'};}
    else if(path==='/api/customer/identity/logout'){if(logoutError)return route.fulfill({status:503,json:{message:'Unavailable'}});authenticated=false;return route.fulfill({status:204});}
@@ -26,6 +26,14 @@ try{
    else if(path==='/api/occasion-enquiries')json=[{id:'11111111-1111-4111-8111-111111111111',branchId:1,occasionType:'Family celebration',serviceDate:today,guestCount:20,status:'REQUESTED',quotedAmount:null,depositAmount:null,paidAmount:0,nextStep:'Our branch is reviewing your request.',fulfilment:'PICKUP',items:[{productId:1,productName:'Gulab Jamun',quantity:20,unit:'PIECE'}],pricedLines:[],orderNumber:null,balancePaymentOpen:false}];
    else if(path==='/api/customer/identity/rewards')json={balance:42,pendingCoins:8,debt:0,nextExpiry:null,rewards:[],history:[],terms:'Earn from completed orders.',maximumRedemptionPercent:10};
    else if(path==='/api/menu')json=[{id:1,name:'Sweets',products:[{id:1,categoryId:1,categoryName:'Sweets',name:'Gulab Jamun',price:300,saleMode:'WEIGHT',minimumWeightGrams:250,weightStepGrams:50,imageUrl:null,available:true}]}];
+   else if(path==='/api/storefront/delivery/quote'&&deliveryPresentation){
+    const {serviceDate}=req.postDataJSON();
+    json={provisionalWindows:[{id:5,serviceDate,startsAt:'18:00',endsAt:'19:00',earliestArrivalAt:serviceDate+'T18:20:00'}],orderable:false,notice:'Provisional delivery window',road:{branchName:branch.name,minimum:0,fee:30},paymentDeadlines:{5:serviceDate+'T18:50:00'},priceEstimate:{subtotal:120,deliveryFee:30},priceStatus:'AVAILABLE'};
+   }
+   else if(path==='/api/storefront/delivery/accepted-quote'&&deliveryPresentation){
+    const {serviceDate}=req.postDataJSON().quote;
+    json={windowId:5,serviceDate,startsAt:'18:00',endsAt:'19:00',earliestArrivalAt:serviceDate+'T18:20:00',items:[{productId:1,productName:'Test sweet',subtotal:'120.00',totalAmount:'120.00'}],currency:'INR',subtotal:'120.00',taxAmount:'0.00',deliveryFee:'30.00',totalAmount:'150.00',expiresAt:new Date(await page.evaluate(()=>Date.now())+600000).toISOString(),token:'test-quote',attempt:{idempotencyKey:crypto.randomUUID(),releaseKey:crypto.randomUUID(),proof:'test-proof'}};
+   }
    else if(path==='/api/menu/portion-groups')json={groups:[]};
    else if(path==='/api/menu/offers')json=[];
    else if(path==='/api/customer/identity/account')json={completedOrders:1,paidOrders:1,favouriteProductIds:[],addresses:[],preferences:{dietaryNotes:null,preferredBranchId:null}};
@@ -86,6 +94,7 @@ try{
     await edit.waitFor();
     assert.ok((await edit.boundingBox()).height>=44,'profile edit action is touch sized');
     assert.equal(await edit.evaluate(n=>getComputedStyle(n).color),'rgb(152, 12, 49)','profile edit text is maroon on white');
+    if(width<=640)assert.equal(await page.locator('.account-earned').count(),0,'unearned badge no longer takes space in the compact profile');
    }
    if(themed&&route==='/notifications'){
     const inbox=page.locator('.customer-notifications');
@@ -93,10 +102,18 @@ try{
    }
    if(route==='/menu'&&themed){
     const help=page.locator('.menu-standalone-help');await help.waitFor();
-    assert.match(await help.innerText(),/How to order/,'standalone help has a visible label');
+    assert.equal(await help.getAttribute('aria-label'),'How to order','compact help keeps an accessible name');
+    assert.equal(await help.locator('..').locator('.menu-search').count(),1,'help no longer occupies a separate toolbar row');
+    if(width<=640){const a=await help.boundingBox(),b=await help.locator('..').locator('.menu-search-input').boundingBox();assert.ok(a.x>=b.x+b.width-1&&Math.abs(a.y-b.y)<=8,'search and help align within a single row');assert.ok(a.width>=44);}
+    assert.equal(await page.locator('.customer-branch-rating').count(),0,'no shop review duplicate inside the menu');
     assert.ok((await help.boundingBox()).height>=44,'help remains touch sized');
     const contrast=await help.evaluate(node=>{const lum=color=>color.match(/\d+/g).slice(0,3).map(Number).map(v=>{const s=v/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);const style=getComputedStyle(node),a=lum(style.color),b=lum(style.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);});
     assert.ok(contrast>=4.5,'visible help text has at least 4.5:1 contrast');
+   }
+   if(route==='/careers'&&themed){
+    const action=page.getByRole('link',{name:'Meet Gokul',exact:true});
+    const rect=await action.evaluate(node=>({button:node.getBoundingClientRect().toJSON(),copy:node.previousElementSibling.getBoundingClientRect().toJSON()}));
+    assert.ok(rect.button.y>=rect.copy.bottom+10&&rect.button.height>=44,'careers action has reserved space below the introduction');
    }
    if(route==='/branches/1'&&themed){
     assert.equal(await page.locator('.branch-overview').count(),1);assert.equal(await page.locator('.branch-home-actions').getByRole('link',{name:/Browse menu/}).count(),1);
@@ -125,10 +142,19 @@ try{
   }
   if(themed&&(width===390||width===1280)){
    directOrdering=true;
+   await page.goto(`${base}/`);await page.locator('.customer-branch-rating').waitFor();
+   const search=page.getByRole('searchbox',{name:'Search the menu'});await search.waitFor();
+   assert.equal(await search.getAttribute('placeholder'),'Search the menu');
+   const branchIdentity=page.getByRole('region',{name:'Ordering branch'});assert.equal(await branchIdentity.locator('.customer-branch-rating').count(),1);
+   assert.equal(await branchIdentity.evaluate(node=>node.scrollWidth<=node.clientWidth),true,'branch identity fits long names');
    await page.goto(`${base}/profile`);
    const accountHome=page.locator('.mobile-account-back a[href="/"]');
    await accountHome.waitFor({state:'attached'});
    assert.equal(await accountHome.innerText(),'Home','the account home does not detour through legacy branch pages');
+   await page.goto(`${base}/profile/addresses`);
+   await page.getByRole('heading',{name:'Saved addresses',exact:true}).waitFor();
+   assert.equal(await page.getByRole('textbox',{name:'Address line',exact:true}).isVisible(),true);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'saved addresses fit the viewport');
    if(width===1280){
     await page.goto(`${base}/menu`);await page.locator('#gokul-product-1').waitFor();
     const branchHome=page.locator('.gokul-branch-tabs a[href="/"]');
@@ -153,6 +179,28 @@ try{
    assert.equal(await fallbackCard.locator('.arrival-pickup-copy>span').first().evaluate(node=>getComputedStyle(node).color),'rgb(143, 24, 56)','fallback-card labels use maroon on the light surface');
   }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'welcome fits the viewport');
+  if(width===390&&themed){
+   // A customer starting checkout without a location can select a saved pin, then
+   // review one destination and one bill. No second setup form after acceptance.
+   welcomeEnabled=false;directOrdering=true;deliveryPresentation=true;
+   await page.clock.setFixedTime(new Date(today+'T06:30:00Z'));
+   await page.evaluate(branch=>{
+    localStorage.setItem('gokul-selected-branch',JSON.stringify(branch));
+    localStorage.setItem('gokul-cart',JSON.stringify({branchId:branch.id,items:[{quantity:1,product:{id:1,name:'Test sweet',saleMode:'UNIT',price:120,categoryId:1,categoryName:'Sweets',available:true}}]}));
+    sessionStorage.removeItem('gokul-storefront-settings');
+   },branch);
+   await page.goto(`${base}/delivery/check`);await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
+   await page.getByRole('button',{name:/Home Sample house/}).click();
+   await page.getByRole('button',{name:'Check delivery estimate'}).click();
+   await page.getByRole('button',{name:'Confirm address & pay'}).waitFor();
+   const destination=page.getByRole('region',{name:'Your cart'}).getByText('Sample house, Main Road',{exact:true});
+   await destination.waitFor();
+   assert.equal(await page.getByRole('region',{name:'Where should we deliver?'}).isVisible(),false,'accepted checkout replaces repeated location setup');
+   assert.equal(await page.getByRole('link',{name:'Change address',exact:true}).isVisible(),true,'confirmed address remains editable');
+   assert.equal(await page.getByRole('button',{name:'Confirm address & pay'}).count(),1);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+   if(process.env.SCREENSHOT_DIR){await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/customer-delivery-reviewed.png`,fullPage:true});}
+  }
   assert.deepEqual(errors,[]);await context.close();console.log(`Customer design ${width}px enabled=${themed}: 15 routes and editorial welcome passed`);
  }
 }finally{await browser.close();}

@@ -143,11 +143,11 @@ export default function CustomerAccountHub({session, onSessionChange, initialSec
                         <button type="button" onClick={() => {setNameDraft(session.name ?? ""); setEditingDetails(true); showSection("details");}}
                             className="mt-4 rounded-full border border-[#f6dcae] px-4 py-2 text-sm font-semibold text-[#fff9ed] hover:bg-white/15"><T text="Edit details" /></button></div>
                 </div>
-                <div className="account-earned" aria-label={earned ? `Earned badge: ${earned.name}` : "No badge earned yet"}>
+                {(!compact||earned)&&<div className="account-earned" aria-label={earned ? `Earned badge: ${earned.name}` : "No badge earned yet"}>
                     <AccountTierMark badge={earned}/>
                     <div><span className="account-earned-label">{earned ? "Earned badge" : "Your first badge"}</span>
                         <strong>{earned?.name ?? "Your journey starts here"}</strong></div>
-                </div>
+                </div>}
             </div>
         </header>
         {features?.gokulRewards?<CustomerRewards overview/>:<>
