@@ -12,6 +12,9 @@ import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.env.MockEnvironment;
@@ -240,13 +243,121 @@ class WorkforcePhoneOtpControllerTest {
                                 .body(new ApprovedDeviceLogin.Session("committed-token")));
     }
 
-    @Test
-    void receiptOnlyRequestDoesNotEnterOtpVerificationPath() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "staff,legacy", "rider,legacy",
+        "staff,missing", "rider,missing",
+        "staff,false", "rider,false",
+        "staff,null", "rider,null"
+    })
+    void normalOtpAcceptsExistingNativeRequestFormats(String role, String flag) throws Exception {
+        UUID challenge = UUID.randomUUID();
+        UUID key = "legacy".equals(flag) ? null : UUID.randomUUID();
+        when(otp.verificationCandidate(role, challenge, key)).thenReturn(true);
+        when(otp.verifyWithin(
+                        eq(role),
+                        eq(challenge),
+                        eq("123456"),
+                        eq(key),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
+                .thenAnswer(
+                        call -> {
+                            BooleanSupplier begin = call.getArgument(5);
+                            assertThat(begin.getAsBoolean()).isTrue();
+                            return new ApprovedDeviceLogin.Session("verified-session");
+                        });
+        String body =
+                "{\"challenge\":\""
+                        + challenge
+                        + "\",\"otp\":\"123456\""
+                        + (key == null ? "" : ",\"recoveryKey\":\"" + key + "\"")
+                        + ("legacy".equals(flag) || "missing".equals(flag)
+                                ? ""
+                                : ",\"recoveryOnly\":" + flag)
+                        + "}";
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var request =
+                mvc.perform(
+                                post("/api/mobile/v1/" + role + "/otp/verify")
+                                        .secure(true)
+                                        .contentType("application/json")
+                                        .content(body))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+        assertThat(request.getAsyncResult(3000)).isInstanceOf(ResponseEntity.class);
+        mvc.perform(asyncDispatch(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").value("verified-session"));
+        verify(otp)
+                .verifyWithin(
+                        eq(role),
+                        eq(challenge),
+                        eq("123456"),
+                        eq(key),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+        verify(otp, never()).receiptCandidate(anyString(), any(), any());
+        verify(otp, never())
+                .recoverWithin(
+                        anyString(),
+                        any(),
+                        any(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"staff", "rider"})
+    void recoveryRequiresKeyAndCannotIncludeOtp(String role) throws Exception {
         UUID challenge = UUID.randomUUID();
         UUID key = UUID.randomUUID();
-        when(otp.receiptCandidate("rider", challenge, key)).thenReturn(true);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        for (String body :
+                new String[] {
+                    "{\"challenge\":\"" + challenge + "\",\"recoveryOnly\":true}",
+                    "{\"challenge\":\""
+                            + challenge
+                            + "\",\"recoveryOnly\":true,\"otp\":\"123456\",\"recoveryKey\":\""
+                            + key
+                            + "\"}",
+                    "{\"challenge\":\"" + challenge + "\",\"recoveryKey\":\"" + key + "\"}"
+                }) {
+            mvc.perform(
+                            post("/api/mobile/v1/" + role + "/otp/verify")
+                                    .secure(true)
+                                    .contentType("application/json")
+                                    .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(request().asyncNotStarted());
+        }
+        verify(otp, never()).verificationCandidate(anyString(), any(), any());
+        verify(otp, never()).receiptCandidate(anyString(), any(), any());
+        verify(otp, never())
+                .recoverWithin(
+                        anyString(),
+                        any(),
+                        any(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+        verify(otp, never())
+                .verifyWithin(
+                        anyString(),
+                        any(),
+                        any(),
+                        any(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"staff", "rider"})
+    void receiptOnlyRequestDoesNotEnterOtpVerificationPath(String role) throws Exception {
+        UUID challenge = UUID.randomUUID();
+        UUID key = UUID.randomUUID();
+        when(otp.receiptCandidate(role, challenge, key)).thenReturn(true);
         when(otp.recoverWithin(
-                        eq("rider"),
+                        eq(role),
                         eq(challenge),
                         eq(key),
                         any(BooleanSupplier.class),
@@ -260,7 +371,7 @@ class WorkforcePhoneOtpControllerTest {
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         var request =
                 mvc.perform(
-                                post("/api/mobile/v1/rider/otp/verify")
+                                post("/api/mobile/v1/" + role + "/otp/verify")
                                         .secure(true)
                                         .contentType("application/json")
                                         .content(

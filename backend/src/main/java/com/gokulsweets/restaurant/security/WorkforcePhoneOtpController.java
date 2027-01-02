@@ -112,7 +112,12 @@ public class WorkforcePhoneOtpController {
     public record Start(String phone) {}
 
     /** One short-lived challenge and the user's numeric OTP. */
-    public record Verify(UUID challenge, String otp, UUID recoveryKey, boolean recoveryOnly) {
+    public record Verify(UUID challenge, String otp, UUID recoveryKey, Boolean recoveryOnly) {
+        public Verify {
+            // Jackson 3 rejects missing primitive fields. Only explicit true selects recovery.
+            recoveryOnly = Boolean.TRUE.equals(recoveryOnly);
+        }
+
         public Verify(UUID challenge, String otp) {
             this(challenge, otp, null, false);
         }
