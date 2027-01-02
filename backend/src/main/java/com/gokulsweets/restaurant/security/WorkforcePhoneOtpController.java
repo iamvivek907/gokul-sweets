@@ -3,6 +3,7 @@ package com.gokulsweets.restaurant.security;
 import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 
 import lombok.RequiredArgsConstructor;
@@ -11,9 +12,18 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Isolated native OTP routes and owner-controlled phone registration. */
 @RestController
@@ -21,10 +31,71 @@ import java.util.UUID;
 public class WorkforcePhoneOtpController {
     private final WorkforcePhoneOtp otp;
     private final IdentityClientConnection connections;
-    private final java.util.concurrent.Semaphore verifySlots =
-            new java.util.concurrent.Semaphore(16);
-    // Two provider calls have five-second timeouts each; failures use one public deadline.
+    // Admission is independent of membership. Unknown challenges never enter the provider pool.
+    private static final int MAX_PENDING = 128;
+    private static final int MAX_PER_SOURCE = 8;
+    private final Map<String, Integer> pendingBySource = new HashMap<>();
+    private int pendingResponses;
+    private final ThreadPoolExecutor verificationWorkers =
+            new ThreadPoolExecutor(
+                    4,
+                    4,
+                    0,
+                    TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(4),
+                    task -> new Thread(task, "workforce-otp-verification"));
+    private final ScheduledThreadPoolExecutor responseTimer =
+            new ScheduledThreadPoolExecutor(1, task -> new Thread(task, "workforce-otp-response"));
+
+    {
+        responseTimer.setRemoveOnCancelPolicy(true);
+    }
+
+    // Two provider calls have five-second timeouts each; all unsuccessful verifications
+    // use the same public deadline, including invalid challenges and provider-pool rejection.
     private static final long FAILURE_NANOS = java.time.Duration.ofSeconds(11).toNanos();
+
+    /** Stops the bounded provider pool and timer on application shutdown. */
+    @PreDestroy
+    void closeVerification() {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtpController.class, "closeVerification()");
+        try {
+            verificationWorkers.shutdownNow();
+            responseTimer.shutdownNow();
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "closeVerification()");
+        }
+    }
+
+    /** Bounds pending responses globally and per source before any membership-dependent work. */
+    private synchronized boolean admit(String source) {
+        final long started = MethodTiming.start(WorkforcePhoneOtpController.class, "admit(String)");
+        try {
+            int current = pendingBySource.getOrDefault(source, 0);
+            if (pendingResponses >= MAX_PENDING || current >= MAX_PER_SOURCE) return false;
+            pendingResponses++;
+            pendingBySource.put(source, current + 1);
+            return true;
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "admit(String)");
+        }
+    }
+
+    /** Returns the admission exactly once and removes unused source counters. */
+    private synchronized void release(String source) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtpController.class, "release(String)");
+        try {
+            int current = pendingBySource.getOrDefault(source, 0);
+            if (current == 0) return;
+            pendingResponses--;
+            if (current == 1) pendingBySource.remove(source);
+            else pendingBySource.put(source, current - 1);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtpController.class, "release(String)");
+        }
+    }
 
     /** Phone supplied only to request an SMS; provider verifies the identity. */
     public record Start(String phone) {}
@@ -55,9 +126,9 @@ public class WorkforcePhoneOtpController {
         }
     }
 
-    /** Issues a scoped native session after successful provider verification. */
+    /** Issues a scoped session asynchronously; failures never park servlet or provider workers. */
     @PostMapping("/api/mobile/v1/{role:staff|rider}/otp/verify")
-    public ResponseEntity<ApprovedDeviceLogin.Session> verify(
+    public DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>> verify(
             @PathVariable String role, @RequestBody Verify input, HttpServletRequest request) {
         final long started =
                 MethodTiming.start(
@@ -65,22 +136,98 @@ public class WorkforcePhoneOtpController {
                         "verify(String,Verify,HttpServletRequest)");
         try {
             String source = secureSource(request);
-            otp.limitVerification(role, source);
-            if (!verifySlots.tryAcquire())
-                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+            // Admission happens before database work, so one source cannot flood the
+            // shared connection pool while its previous responses are still outstanding.
+            if (!admit(source)) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
             long deadline = System.nanoTime() + FAILURE_NANOS;
+            var result = new DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>>(15_000L);
+            var released = new AtomicBoolean();
+            Runnable release =
+                    () -> {
+                        if (released.compareAndSet(false, true)) release(source);
+                    };
             try {
-                return ResponseEntity.ok()
-                        .cacheControl(CacheControl.noStore())
-                        .body(otp.verify(role, input.challenge(), input.otp()));
-            } catch (ResponseStatusException failure) {
-                if (failure.getStatusCode() != HttpStatus.UNAUTHORIZED) throw failure;
-                while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
-                    java.util.concurrent.locks.LockSupport.parkNanos(deadline - System.nanoTime());
+                otp.limitVerification(role, source);
+                if (input == null
+                        || input.challenge() == null
+                        || input.otp() == null
+                        || !input.otp().matches("[0-9]{4,8}"))
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+                var timer =
+                        responseTimer.schedule(
+                                () -> {
+                                    try {
+                                        result.setErrorResult(
+                                                new ResponseStatusException(
+                                                        HttpStatus.UNAUTHORIZED));
+                                    } finally {
+                                        release.run();
+                                    }
+                                },
+                                Math.max(0, deadline - System.nanoTime()),
+                                TimeUnit.NANOSECONDS);
+                result.onCompletion(
+                        () -> {
+                            timer.cancel(false);
+                            release.run();
+                        });
+                result.onTimeout(
+                        () -> {
+                            result.setErrorResult(
+                                    new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+                            timer.cancel(false);
+                            release.run();
+                        });
+                try {
+                    // This inexpensive database check does not consume an attempt. The worker
+                    // rechecks eligibility atomically before any provider request.
+                    if (otp.verificationCandidate(role, input.challenge())) {
+                        verificationWorkers.execute(
+                                () -> {
+                                    try {
+                                        if (result.isSetOrExpired()
+                                                || System.nanoTime() >= deadline) return;
+                                        var session =
+                                                otp.verifyWithin(
+                                                        role,
+                                                        input.challenge(),
+                                                        input.otp(),
+                                                        () ->
+                                                                !result.isSetOrExpired()
+                                                                        && System.nanoTime()
+                                                                                < deadline);
+                                        if (result.setResult(
+                                                ResponseEntity.ok()
+                                                        .cacheControl(CacheControl.noStore())
+                                                        .body(session))) {
+                                            timer.cancel(false);
+                                            release.run();
+                                        }
+                                    } catch (ResponseStatusException failure) {
+                                        // Every unsuccessful path uses the scheduled public
+                                        // deadline.
+                                    } catch (RuntimeException unavailable) {
+                                        org.slf4j.LoggerFactory.getLogger(
+                                                        WorkforcePhoneOtpController.class)
+                                                .warn("Workforce OTP verification unavailable");
+                                    }
+                                });
+                    }
+                } catch (RejectedExecutionException busy) {
+                    // No provider attempt was consumed. The public result is the same as an
+                    // unknown challenge, so saturation cannot expose registration status.
+                } catch (RuntimeException unavailable) {
+                    // A transient candidate lookup failure is also indistinguishable.
+                    org.slf4j.LoggerFactory.getLogger(WorkforcePhoneOtpController.class)
+                            .warn("Workforce OTP candidate lookup unavailable");
                 }
-                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-            } finally {
-                verifySlots.release();
+                return result;
+            } catch (RejectedExecutionException stopped) {
+                release.run();
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+            } catch (RuntimeException failure) {
+                release.run();
+                throw failure;
             }
         } finally {
             MethodTiming.finish(

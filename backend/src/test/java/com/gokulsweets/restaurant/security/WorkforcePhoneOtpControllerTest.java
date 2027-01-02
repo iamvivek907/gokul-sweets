@@ -1,0 +1,169 @@
+package com.gokulsweets.restaurant.security;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import com.gokulsweets.restaurant.customer.identity.IdentityClientConnection;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.ArrayList;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+class WorkforcePhoneOtpControllerTest {
+    private final WorkforcePhoneOtp otp = mock(WorkforcePhoneOtp.class);
+    private final WorkforcePhoneOtpController controller =
+            new WorkforcePhoneOtpController(
+                    otp, new IdentityClientConnection(new MockEnvironment()));
+
+    @AfterEach
+    void close() {
+        controller.closeVerification();
+    }
+
+    @Test
+    void concurrentUnknownChallengesDoNotOccupyProviderWorkersOrServletThreads() throws Exception {
+        UUID unknown = UUID.randomUUID();
+        UUID known = UUID.randomUUID();
+        when(otp.verificationCandidate("rider", known)).thenReturn(true);
+        when(otp.verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class)))
+                .thenReturn(new ApprovedDeviceLogin.Session("test-session"));
+
+        try (var callers = Executors.newFixedThreadPool(8)) {
+            var tasks =
+                    new ArrayList<
+                            java.util.concurrent.Future<
+                                    org.springframework.web.context.request.async.DeferredResult<
+                                            ResponseEntity<ApprovedDeviceLogin.Session>>>>();
+            // More concurrent failures than the old global limit, spread across distinct sources.
+            for (int i = 0; i < 24; i++) {
+                String source = "192.0.2." + (1 + i / 6);
+                tasks.add(
+                        callers.submit(
+                                () ->
+                                        controller.verify(
+                                                "rider",
+                                                new WorkforcePhoneOtpController.Verify(
+                                                        unknown, "123456"),
+                                                requestFrom(source))));
+            }
+            for (var task : tasks) assertThat(task.get(3, TimeUnit.SECONDS).hasResult()).isFalse();
+
+            var valid =
+                    controller.verify(
+                            "rider",
+                            new WorkforcePhoneOtpController.Verify(known, "123456"),
+                            requestFrom("192.0.2.90"));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!valid.hasResult() && System.nanoTime() < until) Thread.sleep(10);
+            assertThat(valid.getResult())
+                    .isEqualTo(
+                            ResponseEntity.ok()
+                                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                                    .body(new ApprovedDeviceLogin.Session("test-session")));
+            verify(otp, times(1))
+                    .verifyWithin(
+                            anyString(), any(UUID.class), anyString(), any(BooleanSupplier.class));
+        }
+    }
+
+    @Test
+    void asyncFailureHasUniformStatusAndSourceAdmissionExpires() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        UUID unknown = UUID.randomUUID();
+        var pending =
+                mvc.perform(
+                                post("/api/mobile/v1/rider/otp/verify")
+                                        .secure(true)
+                                        .with(
+                                                r -> {
+                                                    r.setRemoteAddr("192.0.2.80");
+                                                    return r;
+                                                })
+                                        .contentType("application/json")
+                                        .content(
+                                                "{\"challenge\":\""
+                                                        + unknown
+                                                        + "\",\"otp\":\"123456\"}"))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+        for (int i = 0; i < 7; i++) {
+            controller.verify(
+                    "rider",
+                    new WorkforcePhoneOtpController.Verify(unknown, "123456"),
+                    requestFrom("192.0.2.80"));
+        }
+        assertThatThrownBy(
+                        () ->
+                                controller.verify(
+                                        "rider",
+                                        new WorkforcePhoneOtpController.Verify(unknown, "123456"),
+                                        requestFrom("192.0.2.80")))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error ->
+                                assertThat(error.getStatusCode())
+                                        .isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+        verify(otp, times(8)).limitVerification("rider", "192.0.2.80");
+        UUID known = UUID.randomUUID();
+        when(otp.verificationCandidate("rider", known)).thenReturn(true);
+        when(otp.verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class)))
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+        var providerFailure =
+                mvc.perform(
+                                post("/api/mobile/v1/rider/otp/verify")
+                                        .secure(true)
+                                        .with(
+                                                r -> {
+                                                    r.setRemoteAddr("192.0.2.81");
+                                                    return r;
+                                                })
+                                        .contentType("application/json")
+                                        .content(
+                                                "{\"challenge\":\""
+                                                        + known
+                                                        + "\",\"otp\":\"123456\"}"))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+
+        // Both failure paths use the same public status and asynchronous response mechanism.
+        assertThat(pending.getAsyncResult(13_000L)).isInstanceOf(ResponseStatusException.class);
+        mvc.perform(asyncDispatch(pending)).andExpect(status().isUnauthorized());
+        assertThat(providerFailure.getAsyncResult(13_000L))
+                .isInstanceOf(ResponseStatusException.class);
+        mvc.perform(asyncDispatch(providerFailure)).andExpect(status().isUnauthorized());
+        assertThat(
+                        controller.verify(
+                                "rider",
+                                new WorkforcePhoneOtpController.Verify(unknown, "123456"),
+                                requestFrom("192.0.2.80")))
+                .isNotNull();
+        verify(otp, never())
+                .verifyWithin(anyString(), eq(unknown), anyString(), any(BooleanSupplier.class));
+        verify(otp, times(1))
+                .verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class));
+    }
+
+    private MockHttpServletRequest requestFrom(String source) {
+        var request = new MockHttpServletRequest();
+        request.setRemoteAddr(source);
+        request.setSecure(true);
+        return request;
+    }
+}

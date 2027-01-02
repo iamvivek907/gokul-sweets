@@ -151,6 +151,7 @@ class WorkforcePhoneOtpIntegrationTest {
                         branch);
         owner();
         var unknown = otp.start("rider", "9876543201", "192.0.2.81");
+        assertThat(otp.verificationCandidate("rider", unknown.challenge())).isFalse();
         verify(provider, never()).request(eq("sendOtp"), anyMap());
         assertThatThrownBy(() -> otp.verify("rider", unknown.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
@@ -159,7 +160,21 @@ class WorkforcePhoneOtpIntegrationTest {
         when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-rider");
         when(verifier.verifiedPhone("proof-rider")).thenReturn("+919876543202");
         var challenge = otp.start("rider", "9876543201", "192.0.2.81");
+        assertThat(otp.verificationCandidate("rider", challenge.challenge())).isFalse();
         otp.sendPending();
+        assertThat(otp.verificationCandidate("rider", challenge.challenge())).isTrue();
+        assertThat(otp.verificationCandidate("staff", challenge.challenge())).isFalse();
+        assertThatThrownBy(
+                        () ->
+                                otp.verifyWithin(
+                                        "rider", challenge.challenge(), "123456", () -> false))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM workforce_otp_challenges WHERE id=?",
+                                Integer.class,
+                                challenge.challenge()))
+                .isZero();
         assertThatThrownBy(() -> otp.verify("staff", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
@@ -167,6 +182,7 @@ class WorkforcePhoneOtpIntegrationTest {
         when(verifier.verifiedPhone("proof-rider")).thenReturn("+919876543201");
         String bearer = "Bearer " + otp.verify("rider", challenge.challenge(), "123456").token();
         assertThat(riderDevices.workspace(bearer).riderId()).isEqualTo(rider);
+        assertThat(otp.verificationCandidate("rider", challenge.challenge())).isFalse();
         assertThatThrownBy(() -> staffDevices.verify(bearer))
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))

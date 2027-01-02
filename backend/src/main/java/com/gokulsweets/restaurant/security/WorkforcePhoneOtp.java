@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Registered workforce SMS authentication with scoped, non-browser mobile leases. */
 @Service
@@ -452,11 +453,49 @@ WHERE id=? AND member_id=? AND NOT consumed AND expires_at>clock_timestamp()
         }
     }
 
-    /** Consumes a bounded attempt before provider I/O, then verifies and issues once. */
+    /** Checks for a live challenge without consuming an attempt or contacting the provider. */
+    boolean verificationCandidate(String role, UUID challenge) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "verificationCandidate(String,UUID)");
+        try {
+            var env = environment(role);
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM workforce_otp_challenges c JOIN workforce_otp_members m ON c.member_id=m.id
+WHERE c.id=? AND m.role=? AND m.active AND c.environment=? AND c.provider_request IS NOT NULL
+AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
+""",
+                            Boolean.class,
+                            challenge,
+                            role,
+                            env.name()));
+        } finally {
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtp.class, "verificationCandidate(String,UUID)");
+        }
+    }
+
+    /** Synchronous service entry for verification callers with no external response deadline. */
     public ApprovedDeviceLogin.Session verify(String role, UUID challenge, String otp) {
         final long started =
                 MethodTiming.start(WorkforcePhoneOtp.class, "verify(String,UUID,String)");
         try {
+            return verifyWithin(role, challenge, otp, () -> true);
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "verify(String,UUID,String)");
+        }
+    }
+
+    /** Consumes an attempt atomically, then verifies before the caller's response deadline. */
+    ApprovedDeviceLogin.Session verifyWithin(
+            String role, UUID challenge, String otp, BooleanSupplier active) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class,
+                        "verifyWithin(String,UUID,String,BooleanSupplier)");
+        try {
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var env = environment(role);
             if (challenge == null || otp == null || !otp.matches("[0-9]{4,8}"))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -476,6 +515,7 @@ RETURNING c.provider_request,m.phone,m.id
                             role,
                             env.name());
             if (attempts.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var attempt = attempts.getFirst();
             String proof;
             try {
@@ -483,6 +523,7 @@ RETURNING c.provider_request,m.phone,m.id
             } catch (ResponseStatusException unavailable) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             }
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             String verified;
             try {
                 verified = verifier.verifiedPhone(proof);
@@ -499,9 +540,13 @@ RETURNING c.provider_request,m.phone,m.id
                                     UUID.fromString(attempt[2]),
                                     env,
                                     verified,
-                                    proof));
+                                    proof,
+                                    active));
         } finally {
-            MethodTiming.finish(started, WorkforcePhoneOtp.class, "verify(String,UUID,String)");
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "verifyWithin(String,UUID,String,BooleanSupplier)");
         }
     }
 
@@ -515,12 +560,14 @@ RETURNING c.provider_request,m.phone,m.id
             UUID registration,
             ConsentEnvironment env,
             String number,
-            String proof) {
+            String proof,
+            BooleanSupplier active) {
         final long started =
                 MethodTiming.start(
                         WorkforcePhoneOtp.class,
-                        "issue(String,UUID,UUID,ConsentEnvironment,String,String)");
+                        "issue(String,UUID,UUID,ConsentEnvironment,String,String,BooleanSupplier)");
         try {
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             Member member = member(role, number);
             if (member == null || !member.id().equals(registration))
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -528,6 +575,7 @@ RETURNING c.provider_request,m.phone,m.id
             member = member(role, number);
             if (member == null || !member.id().equals(registration))
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             int consumed =
                     jdbc.update(
                             """
@@ -586,12 +634,13 @@ ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash
                         registration);
                 jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", member.account());
             }
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             return new ApprovedDeviceLogin.Session(token);
         } finally {
             MethodTiming.finish(
                     started,
                     WorkforcePhoneOtp.class,
-                    "issue(String,UUID,UUID,ConsentEnvironment,String,String)");
+                    "issue(String,UUID,UUID,ConsentEnvironment,String,String,BooleanSupplier)");
         }
     }
 
