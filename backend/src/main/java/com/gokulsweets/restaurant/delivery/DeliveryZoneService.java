@@ -192,13 +192,12 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                 var revisions =
                         jdbc.queryForList(
                                 "SELECT revision FROM delivery_zones WHERE branch_id=? AND"
-                                        + " locality_key=? AND postal_code=? AND archived_at IS NULL",
+                                    + " locality_key=? AND postal_code=? AND archived_at IS NULL",
                                 Long.class,
                                 branchId,
                                 locality,
                                 input.postalCode());
-                if (!revisions.isEmpty()
-                        && !revisions.getFirst().equals(input.expectedRevision()))
+                if (!revisions.isEmpty() && !revisions.getFirst().equals(input.expectedRevision()))
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT,
                             "Delivery zone settings changed. Refresh and review before saving.");
@@ -368,12 +367,12 @@ UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_pau
                 throw new IllegalArgumentException("Unknown branch.");
             return jdbc.query(
                     """
-                    SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused, revision,
-                        ARRAY(SELECT product_id FROM delivery_zone_products WHERE zone_id=delivery_zones.id
-                              ORDER BY product_id) AS product_ids
-                    FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
-                    ORDER BY locality_key, postal_code
-                    """,
+SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused, revision,
+    ARRAY(SELECT product_id FROM delivery_zone_products WHERE zone_id=delivery_zones.id
+          ORDER BY product_id) AS product_ids
+FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
+ORDER BY locality_key, postal_code
+""",
                     (rs, row) ->
                             new Zone(
                                     rs.getLong("id"),

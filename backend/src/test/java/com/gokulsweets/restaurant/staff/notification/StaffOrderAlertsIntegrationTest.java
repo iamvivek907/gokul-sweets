@@ -263,7 +263,8 @@ VALUES (?,'acceptance-test:' || ?::text,?,?,'ACCEPTANCE_DUE','ORDER_VIEW','Respo
             nativePush.dispatch();
             verify(nativeTransport, times(2))
                     .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
-            jdbc.update("UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE order_id=?", order);
+            jdbc.update(
+                    "UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE order_id=?", order);
             jdbc.update(
                     "UPDATE staff_native_push_outbox SET next_at=clock_timestamp() WHERE"
                             + " session_id=? AND kind='ACCEPTANCE_DUE'",

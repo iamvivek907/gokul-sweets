@@ -272,11 +272,11 @@ ON CONFLICT(session_id,event_id) DO NOTHING
                     alerts.scope());
             jdbc.update(
                     """
-                    UPDATE staff_native_push_outbox SET state='FAILED'
-                    WHERE state='QUEUED' AND ((created_at<clock_timestamp()-interval '2 minutes'
-                        AND kind NOT IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER'))
-                        OR (failures>=3 AND next_at<=clock_timestamp()))
-                    """);
+UPDATE staff_native_push_outbox SET state='FAILED'
+WHERE state='QUEUED' AND ((created_at<clock_timestamp()-interval '2 minutes'
+    AND kind NOT IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER'))
+    OR (failures>=3 AND next_at<=clock_timestamp()))
+""");
             var deliveries =
                     jdbc.query(
                             """

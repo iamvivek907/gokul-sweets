@@ -91,9 +91,7 @@ public class NativePushTransport {
                 if (!configured(platform) || expiresAt <= Instant.now().getEpochSecond())
                     return Result.RETRY;
                 String category =
-                        "NEW_ORDER".equals(kind) || "TEST".equals(kind)
-                                ? "orders"
-                                : "escalations";
+                        "NEW_ORDER".equals(kind) || "TEST".equals(kind) ? "orders" : "escalations";
                 String title =
                         "TEST".equals(kind)
                                 ? "Gokul test alert"
@@ -112,9 +110,7 @@ public class NativePushTransport {
             }
         } finally {
             MethodTiming.finish(
-                    started,
-                    NativePushTransport.class,
-                    "send(String,String,String,String,long)");
+                    started, NativePushTransport.class, "send(String,String,String,String,long)");
         }
     }
 

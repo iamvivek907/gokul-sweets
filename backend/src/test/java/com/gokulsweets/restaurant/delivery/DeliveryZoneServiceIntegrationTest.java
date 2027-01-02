@@ -76,17 +76,18 @@ class DeliveryZoneServiceIntegrationTest {
         assertThat(service.coverage("other", "226001").configuredAreas()).isEmpty();
         assertThat(service.coverage("hazratganj", "226002").configuredAreas()).isEmpty();
 
-        var paused = service.configure(
-                branch,
-                new DeliveryZoneService.Configuration(
-                        "hazratganj",
-                        "226001",
-                        LocalTime.of(10, 0),
-                        LocalTime.of(20, 0),
-                        true,
-                        true,
-                        List.of(product),
-                        saved.revision()));
+        var paused =
+                service.configure(
+                        branch,
+                        new DeliveryZoneService.Configuration(
+                                "hazratganj",
+                                "226001",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                true,
+                                List.of(product),
+                                saved.revision()));
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
         assertThatThrownBy(() -> service.edit(branch, saved.id(), request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
