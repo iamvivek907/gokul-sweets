@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Isolated native OTP routes and owner-controlled phone registration. */
 @RestController
@@ -101,7 +102,11 @@ public class WorkforcePhoneOtpController {
     public record Start(String phone) {}
 
     /** One short-lived challenge and the user's numeric OTP. */
-    public record Verify(UUID challenge, String otp) {}
+    public record Verify(UUID challenge, String otp, UUID recoveryKey) {
+        public Verify(UUID challenge, String otp) {
+            this(challenge, otp, null);
+        }
+    }
 
     /** Empty phone removes the registration and revokes its credentials. */
     public record Register(String phone, Long expectedRevision) {}
@@ -142,6 +147,8 @@ public class WorkforcePhoneOtpController {
             long deadline = System.nanoTime() + FAILURE_NANOS;
             var result = new DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>>(15_000L);
             var released = new AtomicBoolean();
+            // 0 = open, 1 = finalizing (commit or receipt recovery), 2 = closed.
+            var phase = new AtomicInteger();
             Runnable release =
                     () -> {
                         if (released.compareAndSet(false, true)) release(source);
@@ -151,11 +158,15 @@ public class WorkforcePhoneOtpController {
                 if (input == null
                         || input.challenge() == null
                         || input.otp() == null
-                        || !input.otp().matches("[0-9]{4,8}"))
+                        || !input.otp().matches("[0-9]{4,8}")
+                        || (input.recoveryKey() != null
+                                && (input.recoveryKey().version() != 4
+                                        || input.recoveryKey().variant() != 2)))
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
                 var timer =
                         responseTimer.schedule(
                                 () -> {
+                                    if (!phase.compareAndSet(0, 2)) return;
                                     try {
                                         result.setErrorResult(
                                                 new ResponseStatusException(
@@ -168,20 +179,25 @@ public class WorkforcePhoneOtpController {
                                 TimeUnit.NANOSECONDS);
                 result.onCompletion(
                         () -> {
+                            phase.compareAndSet(0, 2);
                             timer.cancel(false);
                             release.run();
                         });
                 result.onTimeout(
                         () -> {
+                            phase.compareAndSet(0, 2);
                             result.setErrorResult(
-                                    new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+                                    new ResponseStatusException(
+                                            phase.get() == 1
+                                                    ? HttpStatus.SERVICE_UNAVAILABLE
+                                                    : HttpStatus.UNAUTHORIZED));
                             timer.cancel(false);
                             release.run();
                         });
                 try {
                     // This inexpensive database check does not consume an attempt. The worker
                     // rechecks eligibility atomically before any provider request.
-                    if (otp.verificationCandidate(role, input.challenge())) {
+                    if (otp.verificationCandidate(role, input.challenge(), input.recoveryKey())) {
                         verificationWorkers.execute(
                                 () -> {
                                     try {
@@ -192,10 +208,18 @@ public class WorkforcePhoneOtpController {
                                                         role,
                                                         input.challenge(),
                                                         input.otp(),
+                                                        input.recoveryKey(),
+                                                        () ->
+                                                                phase.get() == 0
+                                                                        && !result.isSetOrExpired()
+                                                                        && System.nanoTime()
+                                                                                < deadline,
                                                         () ->
                                                                 !result.isSetOrExpired()
                                                                         && System.nanoTime()
-                                                                                < deadline);
+                                                                                < deadline
+                                                                        && phase.compareAndSet(
+                                                                                0, 1));
                                         if (result.setResult(
                                                 ResponseEntity.ok()
                                                         .cacheControl(CacheControl.noStore())
@@ -204,12 +228,25 @@ public class WorkforcePhoneOtpController {
                                             release.run();
                                         }
                                     } catch (ResponseStatusException failure) {
-                                        // Every unsuccessful path uses the scheduled public
-                                        // deadline.
+                                        // An ambiguous commit must not be reported as invalid OTP.
+                                        if (phase.get() == 1) {
+                                            result.setErrorResult(
+                                                    new ResponseStatusException(
+                                                            HttpStatus.SERVICE_UNAVAILABLE));
+                                            timer.cancel(false);
+                                            release.run();
+                                        }
                                     } catch (RuntimeException unavailable) {
                                         org.slf4j.LoggerFactory.getLogger(
                                                         WorkforcePhoneOtpController.class)
                                                 .warn("Workforce OTP verification unavailable");
+                                        if (phase.get() == 1) {
+                                            result.setErrorResult(
+                                                    new ResponseStatusException(
+                                                            HttpStatus.SERVICE_UNAVAILABLE));
+                                            timer.cancel(false);
+                                            release.run();
+                                        }
                                     }
                                 });
                     }

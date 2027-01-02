@@ -60,6 +60,7 @@ public final class PhoneOtpDialog {
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Sign in with mobile number")
                 .setView(layout).setNegativeButton("Cancel", null).create();
         String[] challenge = {""};
+        String[] recoveryKey = {""};
         long[] resendAt = {0};
         long[] expiresAt = {0};
         boolean[] pending = {false};
@@ -80,6 +81,7 @@ public final class PhoneOtpDialog {
         };
         Runnable reset = () -> {
             challenge[0] = "";
+            recoveryKey[0] = "";
             code.setText("");
             code.setVisibility(android.view.View.GONE);
             resend.setVisibility(android.view.View.GONE);
@@ -121,12 +123,13 @@ public final class PhoneOtpDialog {
             code.setEnabled(false);
             status.setText(verifying ? "Verifying…" : "Requesting SMS…");
             String prior = challenge[0];
+            String priorRecovery = recoveryKey[0];
             worker.execute(() -> {
                 String answer = "";
                 String message = "Could not complete verification. Try again.";
                 try {
                     var body = new JSONObject();
-                    if (verifying) body.put("challenge", prior).put("otp", value);
+                    if (verifying) body.put("challenge", prior).put("otp", value).put("recoveryKey", priorRecovery);
                     else body.put("phone", value);
                     var result = PrivateApi.request(role + "/otp/" + (verifying ? "verify" : "start"), "POST", null, body, null);
                     answer = result.getString(verifying ? "token" : "challenge");
@@ -136,6 +139,7 @@ public final class PhoneOtpDialog {
                     message = switch (rejected.status) {
                         case 404 -> "Phone sign-in is not enabled. Use device sign-in or ask your supervisor.";
                         case 429 -> "Too many requests. Wait before trying again.";
+                        case 503 -> "Sign-in may have completed. Enter the same code to retry.";
                         case 400, 401, 403 -> "Code invalid or expired, or number is not registered. Start again if needed.";
                         default -> message;
                     };
@@ -164,6 +168,7 @@ public final class PhoneOtpDialog {
                         dialog.dismiss();
                     } else {
                         challenge[0] = result;
+                        recoveryKey[0] = java.util.UUID.randomUUID().toString();
                         long received = android.os.SystemClock.elapsedRealtime();
                         resendAt[0] = received + 30_000;
                         expiresAt[0] = received + 300_000;

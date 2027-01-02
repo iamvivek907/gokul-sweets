@@ -40,8 +40,14 @@ class WorkforcePhoneOtpControllerTest {
     void concurrentUnknownChallengesDoNotOccupyProviderWorkersOrServletThreads() throws Exception {
         UUID unknown = UUID.randomUUID();
         UUID known = UUID.randomUUID();
-        when(otp.verificationCandidate("rider", known)).thenReturn(true);
-        when(otp.verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class)))
+        when(otp.verificationCandidate("rider", known, null)).thenReturn(true);
+        when(otp.verifyWithin(
+                        eq("rider"),
+                        eq(known),
+                        eq("123456"),
+                        isNull(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
                 .thenReturn(new ApprovedDeviceLogin.Session("test-session"));
 
         try (var callers = Executors.newFixedThreadPool(8)) {
@@ -78,7 +84,12 @@ class WorkforcePhoneOtpControllerTest {
                                     .body(new ApprovedDeviceLogin.Session("test-session")));
             verify(otp, times(1))
                     .verifyWithin(
-                            anyString(), any(UUID.class), anyString(), any(BooleanSupplier.class));
+                            anyString(),
+                            any(UUID.class),
+                            anyString(),
+                            isNull(),
+                            any(BooleanSupplier.class),
+                            any(BooleanSupplier.class));
         }
     }
 
@@ -122,8 +133,14 @@ class WorkforcePhoneOtpControllerTest {
 
         verify(otp, times(8)).limitVerification("rider", "192.0.2.80");
         UUID known = UUID.randomUUID();
-        when(otp.verificationCandidate("rider", known)).thenReturn(true);
-        when(otp.verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class)))
+        when(otp.verificationCandidate("rider", known, null)).thenReturn(true);
+        when(otp.verifyWithin(
+                        eq("rider"),
+                        eq(known),
+                        eq("123456"),
+                        isNull(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
                 .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
         var providerFailure =
                 mvc.perform(
@@ -155,9 +172,72 @@ class WorkforcePhoneOtpControllerTest {
                                 requestFrom("192.0.2.80")))
                 .isNotNull();
         verify(otp, never())
-                .verifyWithin(anyString(), eq(unknown), anyString(), any(BooleanSupplier.class));
+                .verifyWithin(
+                        anyString(),
+                        eq(unknown),
+                        anyString(),
+                        isNull(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
         verify(otp, times(1))
-                .verifyWithin(eq("rider"), eq(known), eq("123456"), any(BooleanSupplier.class));
+                .verifyWithin(
+                        eq("rider"),
+                        eq(known),
+                        eq("123456"),
+                        isNull(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+    }
+
+    @Test
+    void failureDeadlineDoesNotOverrideCommitInProgress() throws Exception {
+        UUID known = UUID.randomUUID();
+        UUID unknown = UUID.randomUUID();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var finish = new java.util.concurrent.CountDownLatch(1);
+        when(otp.verificationCandidate("rider", known, null)).thenReturn(true);
+        when(otp.verifyWithin(
+                        eq("rider"),
+                        eq(known),
+                        eq("123456"),
+                        isNull(),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
+                .thenAnswer(
+                        call -> {
+                            BooleanSupplier begin = call.getArgument(5);
+                            assertThat(begin.getAsBoolean()).isTrue();
+                            entered.countDown();
+                            if (!finish.await(14, TimeUnit.SECONDS))
+                                throw new IllegalStateException("Commit test timed out");
+                            return new ApprovedDeviceLogin.Session("committed-token");
+                        });
+        var first =
+                controller.verify(
+                        "rider",
+                        new WorkforcePhoneOtpController.Verify(known, "123456"),
+                        requestFrom("192.0.2.77"));
+        try {
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            var absent =
+                    controller.verify(
+                            "rider",
+                            new WorkforcePhoneOtpController.Verify(unknown, "123456"),
+                            requestFrom("192.0.2.78"));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(13);
+            while (!absent.hasResult() && System.nanoTime() < until) Thread.sleep(10);
+            assertThat(absent.getResult()).isInstanceOf(ResponseStatusException.class);
+            assertThat(first.hasResult()).isFalse();
+        } finally {
+            finish.countDown();
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!first.hasResult() && System.nanoTime() < until) Thread.sleep(10);
+        assertThat(first.getResult())
+                .isEqualTo(
+                        ResponseEntity.ok()
+                                .cacheControl(org.springframework.http.CacheControl.noStore())
+                                .body(new ApprovedDeviceLogin.Session("committed-token")));
     }
 
     private MockHttpServletRequest requestFrom(String source) {

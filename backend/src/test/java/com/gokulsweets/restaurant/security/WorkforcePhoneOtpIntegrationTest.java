@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -197,6 +198,48 @@ class WorkforcePhoneOtpIntegrationTest {
     }
 
     @Test
+    void committedRiderReceiptRecoversSameTokenWithoutRotatingShiftAndCannotRecoverRevokedLease() {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Receipt rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        registerCurrent("rider", branch, rider, "9876543201");
+        when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-receipt");
+        when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-receipt");
+        when(verifier.verifiedPhone("proof-receipt")).thenReturn("+919876543201");
+        var challenge = otp.start("rider", "9876543201", "192.0.2.81").challenge();
+        otp.sendPending();
+        UUID key = UUID.randomUUID();
+        String token =
+                otp.verifyWithin("rider", challenge, "123456", key, () -> true, () -> true).token();
+        jdbc.update("UPDATE rider_devices SET shift='ACTIVE' WHERE rider_id=?", rider);
+        assertThat(otp.verificationCandidate("rider", challenge, key)).isTrue();
+        assertThat(otp.verificationCandidate("rider", challenge, UUID.randomUUID())).isFalse();
+        assertThat(otp.verificationCandidate("staff", challenge, key)).isFalse();
+        assertThat(
+                        otp.verifyWithin("rider", challenge, "123456", key, () -> true, () -> true)
+                                .token())
+                .isEqualTo(token);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT shift FROM rider_devices WHERE rider_id=?",
+                                String.class,
+                                rider))
+                .isEqualTo("ACTIVE");
+        verify(provider, times(1)).request(eq("verifyOtp"), anyMap());
+        jdbc.update("UPDATE rider_devices SET revoked=true WHERE rider_id=?", rider);
+        assertThatThrownBy(
+                        () ->
+                                otp.verifyWithin(
+                                        "rider", challenge, "123456", key, () -> true, () -> true))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
     void ownerRegisteredStaffGetsOnlyNativeBranchSessionAndPermissionChangesRevokeIt() {
         long branch = branch();
         long staff = user("MANAGER");
@@ -211,7 +254,26 @@ class WorkforcePhoneOtpIntegrationTest {
         when(verifier.verifiedPhone("proof-staff")).thenReturn("+919876543202");
         var challenge = otp.start("staff", "9876543202", "192.0.2.82");
         otp.sendPending();
-        String token = otp.verify("staff", challenge.challenge(), "123456").token();
+        UUID key = UUID.randomUUID();
+        String token =
+                otp.verifyWithin(
+                                "staff",
+                                challenge.challenge(),
+                                "123456",
+                                key,
+                                () -> true,
+                                () -> true)
+                        .token();
+        assertThat(
+                        otp.verifyWithin(
+                                        "staff",
+                                        challenge.challenge(),
+                                        "123456",
+                                        key,
+                                        () -> true,
+                                        () -> true)
+                                .token())
+                .isEqualTo(token);
         assertThat(staffDevices.verify("Bearer " + token).branchId()).isEqualTo(branch);
         assertThat(staffDevices.renew("Bearer " + token).staffId()).isEqualTo(staff);
         registerCurrent("staff", branch, staff, "+919876543202");

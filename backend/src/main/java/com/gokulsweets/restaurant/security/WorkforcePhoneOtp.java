@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -26,6 +27,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Registered workforce SMS authentication with scoped, non-browser mobile leases. */
 @Service
@@ -458,21 +462,41 @@ WHERE id=? AND member_id=? AND NOT consumed AND expires_at>clock_timestamp()
         final long started =
                 MethodTiming.start(WorkforcePhoneOtp.class, "verificationCandidate(String,UUID)");
         try {
+            return verificationCandidate(role, challenge, null);
+        } finally {
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtp.class, "verificationCandidate(String,UUID)");
+        }
+    }
+
+    /** Admits either an unused challenge or an authenticated, short-lived session receipt. */
+    boolean verificationCandidate(String role, UUID challenge, UUID recoveryKey) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class, "verificationCandidate(String,UUID,UUID)");
+        try {
             var env = environment(role);
+            String hash =
+                    recoveryKey == null
+                            ? null
+                            : StaffSessionService.hash(
+                                    recoveryToken(role, env, challenge, recoveryKey));
             return Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
 SELECT EXISTS(SELECT 1 FROM workforce_otp_challenges c JOIN workforce_otp_members m ON c.member_id=m.id
 WHERE c.id=? AND m.role=? AND m.active AND c.environment=? AND c.provider_request IS NOT NULL
-AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
+AND ((NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
+ OR (c.consumed AND c.recovery_token_hash=? AND c.recovery_until>clock_timestamp())))
 """,
                             Boolean.class,
                             challenge,
                             role,
-                            env.name()));
+                            env.name(),
+                            hash));
         } finally {
             MethodTiming.finish(
-                    started, WorkforcePhoneOtp.class, "verificationCandidate(String,UUID)");
+                    started, WorkforcePhoneOtp.class, "verificationCandidate(String,UUID,UUID)");
         }
     }
 
@@ -495,10 +519,39 @@ AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
                         WorkforcePhoneOtp.class,
                         "verifyWithin(String,UUID,String,BooleanSupplier)");
         try {
+            return verifyWithin(role, challenge, otp, null, active, active);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "verifyWithin(String,UUID,String,BooleanSupplier)");
+        }
+    }
+
+    /** Coordinates the session commit with the HTTP deadline and permits safe receipt recovery. */
+    ApprovedDeviceLogin.Session verifyWithin(
+            String role,
+            UUID challenge,
+            String otp,
+            UUID recoveryKey,
+            BooleanSupplier active,
+            BooleanSupplier beginCommit) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class,
+                        "verifyWithin(String,UUID,String,UUID,BooleanSupplier,BooleanSupplier)");
+        try {
             if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var env = environment(role);
             if (challenge == null || otp == null || !otp.matches("[0-9]{4,8}"))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            String recovery =
+                    recoveryKey == null ? null : recoveryToken(role, env, challenge, recoveryKey);
+            if (recovery != null && recover(role, env, challenge, recovery)) {
+                if (!beginCommit.getAsBoolean())
+                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+                return new ApprovedDeviceLogin.Session(recovery);
+            }
             var attempts =
                     jdbc.query(
                             """
@@ -541,12 +594,14 @@ RETURNING c.provider_request,m.phone,m.id
                                     env,
                                     verified,
                                     proof,
-                                    active));
+                                    recovery,
+                                    active,
+                                    beginCommit));
         } finally {
             MethodTiming.finish(
                     started,
                     WorkforcePhoneOtp.class,
-                    "verifyWithin(String,UUID,String,BooleanSupplier)");
+                    "verifyWithin(String,UUID,String,UUID,BooleanSupplier,BooleanSupplier)");
         }
     }
 
@@ -561,11 +616,13 @@ RETURNING c.provider_request,m.phone,m.id
             ConsentEnvironment env,
             String number,
             String proof,
-            BooleanSupplier active) {
+            String recovery,
+            BooleanSupplier active,
+            BooleanSupplier beginCommit) {
         final long started =
                 MethodTiming.start(
                         WorkforcePhoneOtp.class,
-                        "issue(String,UUID,UUID,ConsentEnvironment,String,String,BooleanSupplier)");
+                        "issue(String,UUID,UUID,ConsentEnvironment,String,String,String,BooleanSupplier,BooleanSupplier)");
         try {
             if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             Member member = member(role, number);
@@ -597,7 +654,10 @@ VALUES (decode(?,'hex'),?) ON CONFLICT DO NOTHING
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             byte[] bytes = new byte[32];
             random.nextBytes(bytes);
-            String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+            String token =
+                    recovery == null
+                            ? Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+                            : recovery;
             String hash = StaffSessionService.hash(token);
             if ("staff".equals(role)) {
                 jdbc.update(
@@ -634,13 +694,114 @@ ON CONFLICT(rider_id) DO UPDATE SET token_hash=excluded.token_hash,approval_hash
                         registration);
                 jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", member.account());
             }
-            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if (recovery != null) {
+                jdbc.update(
+                        """
+UPDATE workforce_otp_challenges SET recovery_token_hash=?, recovery_until=clock_timestamp()+interval '5 minutes'
+WHERE id=?
+""",
+                        hash,
+                        challenge);
+            }
+            if (!beginCommit.getAsBoolean())
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             return new ApprovedDeviceLogin.Session(token);
         } finally {
             MethodTiming.finish(
                     started,
                     WorkforcePhoneOtp.class,
-                    "issue(String,UUID,UUID,ConsentEnvironment,String,String,BooleanSupplier)");
+                    "issue(String,UUID,UUID,ConsentEnvironment,String,String,String,BooleanSupplier,BooleanSupplier)");
+        }
+    }
+
+    /** Derives a replayable receipt token only from a high-entropy client key and server secret. */
+    private String recoveryToken(String role, ConsentEnvironment env, UUID challenge, UUID key) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class,
+                        "recoveryToken(String,ConsentEnvironment,UUID,UUID)");
+        try {
+            if (key.version() != 4 || key.variant() != 2)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            String secret = settings.getProperty("gokul.identity.rate-limit-key", "");
+            if (secret.length() < 32)
+                throw new IllegalStateException("Workforce receipt key unavailable");
+            try {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                return Base64.getUrlEncoder()
+                        .withoutPadding()
+                        .encodeToString(
+                                mac.doFinal(
+                                        ("workforce-otp-recovery/v1:"
+                                                        + env.name()
+                                                        + ":"
+                                                        + role
+                                                        + ":"
+                                                        + challenge
+                                                        + ":"
+                                                        + key)
+                                                .getBytes(StandardCharsets.UTF_8)));
+            } catch (java.security.GeneralSecurityException unavailable) {
+                throw new IllegalStateException("Workforce receipt unavailable", unavailable);
+            }
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "recoveryToken(String,ConsentEnvironment,UUID,UUID)");
+        }
+    }
+
+    /**
+     * Returns an existing credential only while its registration and original lease remain valid.
+     */
+    private boolean recover(String role, ConsentEnvironment env, UUID challenge, String token) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class, "recover(String,ConsentEnvironment,UUID,String)");
+        try {
+            String hash = StaffSessionService.hash(token);
+            var registrations =
+                    jdbc.query(
+                            """
+SELECT m.phone,m.id FROM workforce_otp_challenges c
+JOIN workforce_otp_members m ON m.id=c.member_id
+WHERE c.id=? AND c.environment=? AND m.role=? AND m.active AND c.consumed
+AND c.recovery_token_hash=? AND c.recovery_until>clock_timestamp()
+""",
+                            (rs, row) -> new String[] {rs.getString(1), rs.getString(2)},
+                            challenge,
+                            env.name(),
+                            role,
+                            hash);
+            if (registrations.isEmpty()) return false;
+            var registration = registrations.getFirst();
+            Member current = member(role, registration[0]);
+            if (current == null || !current.id().toString().equals(registration[1]))
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if ("staff".equals(role)) {
+                var device = staffSessions.verify("Bearer " + token);
+                if (device.staffId() != current.account() || device.branchId() != current.branch())
+                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            } else if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM rider_devices WHERE rider_id=? AND otp_registration_id=?
+AND token_hash=? AND NOT revoked AND expires_at>clock_timestamp())
+""",
+                            Boolean.class,
+                            current.account(),
+                            current.id(),
+                            hash))) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
+            return true;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "recover(String,ConsentEnvironment,UUID,String)");
         }
     }
 
