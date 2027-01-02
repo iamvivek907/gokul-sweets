@@ -13,12 +13,18 @@ try {
   const expires=new Date(Date.now()+14*60000).toISOString(),date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(Date.now()+86400000));
   const slot={id:1,branchId:1,slotDate:date,startTime:'18:00:00',endTime:'19:00:00',capacity:50,bookedCount:1,remainingCapacity:49,priorityCapacity:0,priorityBookedCount:0,remainingPriorityCapacity:0,priorityCharge:0,active:true};
   let quoteFailure=true,visual=true,quoteHang=width===390,updateHang=width===390,releaseQuote,releaseUpdate;
-  let branchWrites=0,savedBranch={...branch},failBranchTiles=false;
+  let branchWrites=0,savedBranch={...branch},failBranchTiles=false,failedTileRequests=0;
   let updated=false,quoteCalls=0,updateCalls=0,checkCalls=0,paymentCalls=0,version=0,conflict=false;
   const line=p=>({id:p.id,productId:p.id,productName:p.name,saleMode:'UNIT',quantity:1,weightGrams:null,unitPrice:p.price,taxRate:5,taxAmount:p.price*.05,lineTotal:p.price*1.05});
   const order=()=>({id:1,orderNumber:'GKS-SYNTHETIC',branchId:1,pickupSlotId:1,branchName:branch.name,branchAddress:branch.address,pickupDate:date,pickupStartTime:'18:00:00',pickupEndTime:'19:00:00',pickupType:'NORMAL',fulfillmentType:'PICKUP',customerName:'Test customer',maskedCustomerPhone:'******0000',orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:updated?[line(main),line(addon)]:[line(main)],subtotal:updated?480:340,taxAmount:updated?24:17,priorityCharge:0,convenienceFee:5,convenienceFeeTax:0,totalAmount:updated?509:362,reservationExpiresAt:expires,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
   const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','X-Staff-CSRF':'csrf','Access-Control-Expose-Headers':'X-Staff-CSRF'};
-  await context.route("https://tile.openstreetmap.org/**", route => failBranchTiles ? route.abort("failed") : route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'}));
+  // A reopened map may reuse decoded images even with browser HTTP routing enabled.
+  // Do not cache fixture tiles; exercise a real failed image response before retrying.
+  await context.route("https://tile.openstreetmap.org/**", route => {
+   const headers={"Cache-Control":"no-store"};
+   if(failBranchTiles){failedTileRequests++;return route.fulfill({status:503,headers,body:"Map tile unavailable"});}
+   return route.fulfill({headers,contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'});
+  });
   await context.route('**/api/**',async route=>{
    const req=route.request(),u=new URL(req.url()),p=u.pathname;let json=[];
    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Allow-Headers':'content-type,x-staff-csrf,if-match'}});
@@ -166,6 +172,7 @@ try {
   failBranchTiles=true;
   await picker.getByRole("button",{name:"Review or change location on map"}).click();
   await picker.getByRole("button",{name:"Retry map"}).waitFor();
+  assert.ok(failedTileRequests>0,"retry path must exercise a failed tile response, not cached imagery");
   assert.equal(await confirmEntrance.isDisabled(),true,"unloaded imagery cannot confirm an entrance");
   failBranchTiles=false;
   await picker.getByRole("button",{name:"Retry map"}).click();
