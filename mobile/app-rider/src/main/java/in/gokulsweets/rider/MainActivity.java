@@ -523,6 +523,7 @@ public final class MainActivity extends Activity {
                     boolean expired = false;
                     boolean update = updateAvailable;
                     org.json.JSONArray tripRows = null;
+                    org.json.JSONArray resolvedOffers = null;
                     long serverTime = 0;
                     long responseElapsed = 0;
                     boolean shiftAcknowledged = false;
@@ -543,6 +544,7 @@ public final class MainActivity extends Activity {
                             responseElapsed = SystemClock.elapsedRealtime();
                             serverTime = tripResponse.optLong("serverTimeMillis");
                             tripRows = tripResponse.optJSONArray("trips");
+                            resolvedOffers = tripResponse.optJSONArray("resolvedNotificationIds");
                         } catch (PrivateApi.Rejected error) {
                             if (error.status == 401 || error.status == 403) throw error;
                             // Older compatible APIs may omit grouped trips.
@@ -566,6 +568,7 @@ public final class MainActivity extends Activity {
                     }
                     final JSONObject workspace = result;
                     final org.json.JSONArray currentTrips = tripRows;
+                    final org.json.JSONArray resolvedIds = resolvedOffers;
                     final boolean invalid = expired;
                     final boolean needsUpdate = update;
                     final boolean acknowledged = shiftAcknowledged;
@@ -642,7 +645,10 @@ public final class MainActivity extends Activity {
                                     showLocationHealth(workspace.optString("locationStatus"));
                                     tripServerTimeMillis = sampledServerTime;
                                     tripResponseElapsedMillis = sampledElapsed;
-                                    if (currentTrips != null) renderTrips(currentTrips, token);
+                                    if (currentTrips != null) {
+                                        RiderNotifications.clearResolved(this, resolvedIds);
+                                        renderTrips(currentTrips, token);
+                                    }
                                     else {
                                         availabilityKnown = false;
                                         renderAvailability();
@@ -1301,7 +1307,7 @@ public final class MainActivity extends Activity {
                                 if (feedback.isEmpty() && path.endsWith("/decision")) {
                                     String id = path.substring("rider/trips/".length(),
                                             path.length() - "/decision".length());
-                                    getSystemService(android.app.NotificationManager.class).cancel(id, 1);
+                                    RiderNotifications.clearResolved(this, new org.json.JSONArray().put(id));
                                 }
                                 markTripUpdatePending(pending);
                                 tripRecovery.setText(feedback);

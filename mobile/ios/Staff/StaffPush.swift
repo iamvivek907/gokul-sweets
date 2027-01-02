@@ -5,18 +5,18 @@ import UserNotifications
 @MainActor
 final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var registeredToken: String?
-    private var resolved: [String: Date] = [:]
+    private let resolved = ResolvedAlerts(key: "gokul-staff-resolved-alerts")
 
     func clearResolved(_ ids: [String]) async {
-        let now = Date()
-        resolved = resolved.filter { $0.value > now }
-        let valid = Set(ids.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
-        for id in valid { resolved[id] = now.addingTimeInterval(120) }
+        let valid = resolved.record(ids)
         let center = UNUserNotificationCenter.current()
         let notifications = await center.deliveredNotifications()
         center.removeDeliveredNotifications(withIdentifiers: notifications.filter {
-            guard let id = $0.request.content.userInfo["id"] as? String else { return false }
-            return valid.contains(id.lowercased())
+            let content = $0.request.content
+            guard ["orders", "escalations"].contains(content.categoryIdentifier) else { return false }
+            let id = (content.userInfo["id"] as? String)?.lowercased()
+            let expiry = (content.userInfo["expiresAt"] as? NSNumber)?.doubleValue
+            return id.map { valid.contains($0) || resolved.contains($0) } == true || expiry.map { $0 <= Date().timeIntervalSince1970 } == true
         }.map { $0.request.identifier })
     }
 
@@ -45,7 +45,7 @@ final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
               let expiry = notification.request.content.userInfo["expiresAt"] as? NSNumber,
               expiry.doubleValue > Date().timeIntervalSince1970 else { return [] }
         if let id = notification.request.content.userInfo["id"] as? String,
-           let until = resolved[id.lowercased()], until > Date() { return [] }
+           resolved.contains(id) { return [] }
         return [.banner, .list, .sound]
     }
 

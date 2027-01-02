@@ -17,7 +17,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Rider-specific generic notification outbox; no address, order number or payout leaves the API.
@@ -29,11 +28,12 @@ public class RiderOfferPush {
     private final DeliveryTrips trips;
     private final NativePushTransport transport;
     private final JdbcTemplate jdbc;
-    private static final int WORKERS = 3;
-    private final AtomicInteger running = new AtomicInteger();
+    private static final int WORKERS_PER_PROVIDER = 3;
+    private final Semaphore androidSlots = new Semaphore(WORKERS_PER_PROVIDER);
+    private final Semaphore iosSlots = new Semaphore(WORKERS_PER_PROVIDER);
     private final ExecutorService worker =
             Executors.newFixedThreadPool(
-                    WORKERS,
+                    2 * WORKERS_PER_PROVIDER,
                     r -> {
                         var t = new Thread(r, "rider-offer-push");
                         t.setDaemon(true);
@@ -147,24 +147,40 @@ WHERE p.rider_id=? AND p.credential_hash=d.token_hash AND NOT d.revoked
         final long started = MethodTiming.start(RiderOfferPush.class, "schedule()");
         try {
             if (!trips.available()
-                    || (!transport.configured("ANDROID") && !transport.configured("IOS"))
-                    || !running.compareAndSet(0, WORKERS)) return;
-            for (int i = 0; i < WORKERS; i++) {
+                    || (!transport.configured("ANDROID") && !transport.configured("IOS"))) return;
+            if (transport.configured("ANDROID")) scheduleProvider("ANDROID", androidSlots);
+            if (transport.configured("IOS")) scheduleProvider("IOS", iosSlots);
+        } finally {
+            MethodTiming.finish(started, RiderOfferPush.class, "schedule()");
+        }
+    }
+
+    /**
+     * Replenishes only this provider's idle capacity; a stalled provider cannot occupy the other
+     * lane.
+     */
+    private void scheduleProvider(String platform, Semaphore slots) {
+        final long started =
+                MethodTiming.start(RiderOfferPush.class, "scheduleProvider(String,Semaphore)");
+        try {
+            int free = slots.availablePermits();
+            for (int i = 0; i < free && slots.tryAcquire(); i++) {
                 try {
                     worker.execute(
                             () -> {
                                 try {
-                                    dispatch();
+                                    dispatch(platform);
                                 } finally {
-                                    running.decrementAndGet();
+                                    slots.release();
                                 }
                             });
                 } catch (java.util.concurrent.RejectedExecutionException stopped) {
-                    running.decrementAndGet();
+                    slots.release();
                 }
             }
         } finally {
-            MethodTiming.finish(started, RiderOfferPush.class, "schedule()");
+            MethodTiming.finish(
+                    started, RiderOfferPush.class, "scheduleProvider(String,Semaphore)");
         }
     }
 
@@ -174,7 +190,22 @@ WHERE p.rider_id=? AND p.credential_hash=d.token_hash AND NOT d.revoked
     public void dispatch() {
         final long started = MethodTiming.start(RiderOfferPush.class, "dispatch()");
         try {
-            if (!trips.available()) return;
+            dispatch(null);
+        } finally {
+            MethodTiming.finish(started, RiderOfferPush.class, "dispatch()");
+        }
+    }
+
+    /** Stages and delivers only for the selected provider, or both for a synchronous dispatch. */
+    void dispatch(String platform) {
+        final long started = MethodTiming.start(RiderOfferPush.class, "dispatch(String)");
+        try {
+            boolean android =
+                    (platform == null || "ANDROID".equals(platform))
+                            && transport.configured("ANDROID");
+            boolean ios =
+                    (platform == null || "IOS".equals(platform)) && transport.configured("IOS");
+            if (!trips.available() || (!android && !ios)) return;
             jdbc.update(
                     "DELETE FROM rider_offer_push_outbox n USING delivery_trips t WHERE"
                             + " n.trip_id=t.id AND t.offer_expires_at<clock_timestamp()-interval '1"
@@ -184,10 +215,12 @@ WHERE p.rider_id=? AND p.credential_hash=d.token_hash AND NOT d.revoked
 INSERT INTO rider_offer_push_outbox(trip_id)
 SELECT t.id FROM delivery_trips t JOIN rider_push_devices p ON p.rider_id=t.rider_id
 JOIN rider_devices d ON d.rider_id=p.rider_id JOIN delivery_pilot_riders r ON r.id=t.rider_id
-JOIN branches b ON b.id=t.branch_id WHERE
+JOIN branches b ON b.id=t.branch_id WHERE ((p.platform='ANDROID' AND ?) OR (p.platform='IOS' AND ?)) AND
 """
                             + LIVE
-                            + " ON CONFLICT(trip_id) DO NOTHING");
+                            + " ON CONFLICT(trip_id) DO NOTHING",
+                    android,
+                    ios);
             jdbc.update(
                     """
 UPDATE rider_offer_push_outbox n SET state='FAILED' FROM delivery_trips t
@@ -202,7 +235,7 @@ SELECT n.trip_id,t.rider_id,p.platform,p.token,extract(epoch FROM t.offer_expire
 FROM rider_offer_push_outbox n JOIN delivery_trips t ON t.id=n.trip_id
 JOIN rider_push_devices p ON p.rider_id=t.rider_id JOIN rider_devices d ON d.rider_id=p.rider_id
 JOIN delivery_pilot_riders r ON r.id=t.rider_id JOIN branches b ON b.id=t.branch_id
-WHERE n.state IN ('QUEUED','SENT') AND n.next_at<=clock_timestamp() AND
+WHERE n.state IN ('QUEUED','SENT') AND n.next_at<=clock_timestamp() AND ((p.platform='ANDROID' AND ?) OR (p.platform='IOS' AND ?)) AND
 """
                                         + LIVE
                                         + """
@@ -217,7 +250,9 @@ FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platfo
                                                 rs.getString(3),
                                                 rs.getString(4),
                                                 rs.getLong(5),
-                                                rs.getInt(6)));
+                                                rs.getInt(6)),
+                                android,
+                                ios);
                 if (due.isEmpty()) break;
                 var d = due.getFirst();
                 if (!Boolean.TRUE.equals(
@@ -255,10 +290,13 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                 else if (result == NativePushTransport.Result.INVALID)
                     jdbc.update(
                             "DELETE FROM rider_push_devices WHERE rider_id=? AND platform=? AND"
-                                    + " token=?",
+                                    + " token=? AND EXISTS (SELECT 1 FROM rider_offer_push_outbox n"
+                                    + " WHERE n.trip_id=? AND n.attempts=?)",
                             d.rider(),
                             d.platform(),
-                            d.token());
+                            d.token(),
+                            d.trip(),
+                            d.attempts());
                 if (result != NativePushTransport.Result.SENT)
                     jdbc.update(
                             "UPDATE rider_offer_push_outbox SET failures=failures+1,"
@@ -268,7 +306,7 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                             d.attempts());
             }
         } finally {
-            MethodTiming.finish(started, RiderOfferPush.class, "dispatch()");
+            MethodTiming.finish(started, RiderOfferPush.class, "dispatch(String)");
         }
     }
 

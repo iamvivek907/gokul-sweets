@@ -36,7 +36,10 @@ public class DeliveryTripController {
     public record NativeTrips(List<DeliveryTrips.TripView> trips) {}
 
     /** Rider trips and server time for an offer countdown independent of the phone clock. */
-    public record RiderTrips(List<DeliveryTrips.TripView> trips, long serverTimeMillis) {}
+    public record RiderTrips(
+            List<DeliveryTrips.TripView> trips,
+            long serverTimeMillis,
+            List<UUID> resolvedNotificationIds) {}
 
     /** Returns an optimized preview for the authorized branch. */
     @GetMapping("/api/admin/branches/{branchId}/delivery-dispatch/trips/preview")
@@ -279,7 +282,11 @@ public class DeliveryTripController {
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(new RiderTrips(trips.riderTrips(bearer), Instant.now().toEpochMilli()));
+                    .body(
+                            new RiderTrips(
+                                    trips.riderTrips(bearer),
+                                    Instant.now().toEpochMilli(),
+                                    trips.resolvedOfferNotificationIds(bearer)));
         } finally {
             MethodTiming.finish(started, DeliveryTripController.class, "rider(String)");
         }

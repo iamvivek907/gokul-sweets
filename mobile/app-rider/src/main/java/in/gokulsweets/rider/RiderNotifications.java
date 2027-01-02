@@ -40,6 +40,26 @@ public final class RiderNotifications extends FirebaseMessagingService {
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
+    private static final String RESOLVED = "gokul-resolved-offers";
+
+    static synchronized void clearResolved(Context context, org.json.JSONArray ids) {
+        if (ids == null) return;
+        var manager = context.getSystemService(NotificationManager.class);
+        var resolved = context.getSharedPreferences(RESOLVED, MODE_PRIVATE);
+        var edit = resolved.edit();
+        long now = System.currentTimeMillis();
+        for (var entry : resolved.getAll().entrySet())
+            if (entry.getValue() instanceof Long value && value <= now) edit.remove(entry.getKey());
+        for (int i = 0; i < ids.length(); i++) {
+            try {
+                String id = UUID.fromString(ids.getString(i)).toString();
+                edit.putLong(id, NotificationTiming.resolvedUntil(now));
+                manager.cancel(id, 1);
+            } catch (Exception ignored) { /* malformed identifier */ }
+        }
+        edit.apply();
+    }
+
     @Override
     public void onMessageReceived(RemoteMessage message) {
         var data = message.getData();
@@ -49,7 +69,8 @@ public final class RiderNotifications extends FirebaseMessagingService {
             long now = System.currentTimeMillis();
             long displayMillis = NotificationTiming.remainingMillis(
                     Long.parseLong(data.get("expiresAt")), message.getSentTime(), message.getTtl(), now);
-            if (displayMillis <= 0 || new DeviceCredential(this).read().isEmpty()) return;
+            if (displayMillis <= 0 || new DeviceCredential(this).read().isEmpty()
+                    || NotificationTiming.isResolved(getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L), now)) return;
             var manager = getSystemService(NotificationManager.class);
             if (!manager.areNotificationsEnabled()
                     || (android.os.Build.VERSION.SDK_INT >= 33
@@ -77,6 +98,9 @@ public final class RiderNotifications extends FirebaseMessagingService {
                             0,
                             intent,
                             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            synchronized (RiderNotifications.class) {
+                if (NotificationTiming.isResolved(getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L), System.currentTimeMillis())
+                        || new DeviceCredential(this).read().isEmpty()) return;
             manager.notify(
                     id,
                     1,
@@ -90,6 +114,7 @@ public final class RiderNotifications extends FirebaseMessagingService {
                             .setAutoCancel(true)
                             .setTimeoutAfter(displayMillis)
                             .build());
+            }
         } catch (IllegalArgumentException | NullPointerException ignored) {
             /* malformed or expired payload */
         }

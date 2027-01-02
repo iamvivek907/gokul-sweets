@@ -17,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Semaphore;
 
 /** Isolates native push delivery from browser alerts and the kitchen station alarm. */
 @Service
@@ -27,11 +27,12 @@ public class NativeStaffPush {
     private final StaffOrderAlerts alerts;
     private final NativePushTransport transport;
     private final JdbcTemplate jdbc;
-    private static final int WORKERS = 3;
-    private final AtomicInteger running = new AtomicInteger();
+    private static final int WORKERS_PER_PROVIDER = 3;
+    private final Semaphore androidSlots = new Semaphore(WORKERS_PER_PROVIDER);
+    private final Semaphore iosSlots = new Semaphore(WORKERS_PER_PROVIDER);
     private final ExecutorService sender =
             Executors.newFixedThreadPool(
-                    WORKERS,
+                    2 * WORKERS_PER_PROVIDER,
                     runnable -> {
                         Thread thread = new Thread(runnable, "native-staff-push");
                         thread.setDaemon(true);
@@ -200,24 +201,40 @@ SELECT ?,'TEST' WHERE NOT EXISTS (SELECT 1 FROM staff_native_push_outbox
         try {
             if (!sessions.available()
                     || !alerts.enabled()
-                    || (!transport.configured("ANDROID") && !transport.configured("IOS"))
-                    || !running.compareAndSet(0, WORKERS)) return;
-            for (int i = 0; i < WORKERS; i++) {
+                    || (!transport.configured("ANDROID") && !transport.configured("IOS"))) return;
+            if (transport.configured("ANDROID")) scheduleProvider("ANDROID", androidSlots);
+            if (transport.configured("IOS")) scheduleProvider("IOS", iosSlots);
+        } finally {
+            MethodTiming.finish(started, NativeStaffPush.class, "schedule()");
+        }
+    }
+
+    /**
+     * Replenishes only this provider's idle capacity; a stalled provider cannot occupy the other
+     * lane.
+     */
+    private void scheduleProvider(String platform, Semaphore slots) {
+        final long started =
+                MethodTiming.start(NativeStaffPush.class, "scheduleProvider(String,Semaphore)");
+        try {
+            int free = slots.availablePermits();
+            for (int i = 0; i < free && slots.tryAcquire(); i++) {
                 try {
                     sender.execute(
                             () -> {
                                 try {
-                                    dispatch();
+                                    dispatch(platform);
                                 } finally {
-                                    running.decrementAndGet();
+                                    slots.release();
                                 }
                             });
                 } catch (java.util.concurrent.RejectedExecutionException stopped) {
-                    running.decrementAndGet();
+                    slots.release();
                 }
             }
         } finally {
-            MethodTiming.finish(started, NativeStaffPush.class, "schedule()");
+            MethodTiming.finish(
+                    started, NativeStaffPush.class, "scheduleProvider(String,Semaphore)");
         }
     }
 
@@ -236,9 +253,22 @@ SELECT ?,'TEST' WHERE NOT EXISTS (SELECT 1 FROM staff_native_push_outbox
     public void dispatch() {
         final long started = MethodTiming.start(NativeStaffPush.class, "dispatch()");
         try {
-            if (!sessions.available()
-                    || !alerts.enabled()
-                    || (!transport.configured("ANDROID") && !transport.configured("IOS"))) return;
+            dispatch(null);
+        } finally {
+            MethodTiming.finish(started, NativeStaffPush.class, "dispatch()");
+        }
+    }
+
+    /** Stages and delivers only for the selected provider, or both for a synchronous dispatch. */
+    void dispatch(String platform) {
+        final long started = MethodTiming.start(NativeStaffPush.class, "dispatch(String)");
+        try {
+            boolean android =
+                    (platform == null || "ANDROID".equals(platform))
+                            && transport.configured("ANDROID");
+            boolean ios =
+                    (platform == null || "IOS".equals(platform)) && transport.configured("IOS");
+            if (!sessions.available() || !alerts.enabled() || (!android && !ios)) return;
             jdbc.update(
                     "DELETE FROM staff_native_push_devices d USING staff_device_sessions s WHERE"
                             + " s.id=d.session_id AND (s.revoked_at IS NOT NULL OR"
@@ -256,7 +286,7 @@ LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=e.order_id
-WHERE e.environment=? AND ((e.created_at>=d.registered_at AND e.created_at>clock_timestamp()-interval '2 minutes')
+WHERE e.environment=? AND ((d.platform='ANDROID' AND ?) OR (d.platform='IOS' AND ?)) AND ((e.created_at>=d.registered_at AND e.created_at>clock_timestamp()-interval '2 minutes')
     OR (a.state='PENDING' AND LEAST(a.deadline,a.next_action_at)>clock_timestamp() AND
        ((e.kind='ACCEPTANCE_DUE' AND a.stage=0) OR (e.kind='ACCEPTANCE_BACKUP' AND a.stage=1)
        OR (e.kind='ACCEPTANCE_MANAGER' AND a.stage=2))))
@@ -273,7 +303,9 @@ AND NOT EXISTS (SELECT 1 FROM staff_native_push_outbox n WHERE n.event_id=e.id A
 ORDER BY (e.kind<>'NEW_ORDER') DESC,e.id LIMIT 100
 ON CONFLICT(session_id,event_id) DO NOTHING
 """,
-                    alerts.scope());
+                    alerts.scope(),
+                    android,
+                    ios);
             jdbc.update(
                     """
 UPDATE staff_native_push_outbox SET state='FAILED'
@@ -301,6 +333,7 @@ WITH due AS (
     LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
     WHERE (n.state='QUEUED' OR (n.state='SENT'
       AND n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')))
+      AND ((d.platform='ANDROID' AND ?) OR (d.platform='IOS' AND ?))
       AND n.next_at<=clock_timestamp() AND (n.failures<3 OR n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')) AND
 """
                                         + LIVE
@@ -326,7 +359,9 @@ FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.
                                                 rs.getString(4),
                                                 rs.getString(5),
                                                 rs.getInt(6),
-                                                rs.getLong(7)));
+                                                rs.getLong(7)),
+                                android,
+                                ios);
                 if (deliveries.isEmpty()) break;
                 var d = deliveries.getFirst();
                 if (!Boolean.TRUE.equals(
@@ -341,7 +376,7 @@ JOIN staff_native_push_outbox n ON n.session_id=s.id
 LEFT JOIN staff_order_alerts e ON e.id=n.event_id
 LEFT JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
-WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
+WHERE d.session_id=? AND d.token=? AND d.platform=? AND n.id=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
 """
                                         + LIVE
                                         + " AND (n.kind='TEST' OR ("
@@ -352,6 +387,7 @@ WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEU
                                 Boolean.class,
                                 d.session(),
                                 d.token(),
+                                d.platform(),
                                 d.id(),
                                 d.attempts()))) {
                     jdbc.update(
@@ -370,9 +406,15 @@ WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEU
                                 d.expiresAt());
                 if (result == NativePushTransport.Result.INVALID) {
                     jdbc.update(
-                            "DELETE FROM staff_native_push_devices WHERE session_id=? AND token=?",
+                            "DELETE FROM staff_native_push_devices p WHERE session_id=? AND token=?"
+                                + " AND platform=? AND EXISTS (SELECT 1 FROM"
+                                + " staff_native_push_outbox n WHERE n.id=? AND n.attempts=? AND"
+                                + " n.session_id=p.session_id)",
                             d.session(),
-                            d.token());
+                            d.token(),
+                            d.platform(),
+                            d.id(),
+                            d.attempts());
                 } else if (result == NativePushTransport.Result.SENT) {
                     jdbc.update(
                             "UPDATE staff_native_push_outbox SET state='SENT',failures=0,"
@@ -390,7 +432,7 @@ WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEU
                 }
             }
         } finally {
-            MethodTiming.finish(started, NativeStaffPush.class, "dispatch()");
+            MethodTiming.finish(started, NativeStaffPush.class, "dispatch(String)");
         }
     }
 }

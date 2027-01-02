@@ -553,6 +553,7 @@ public final class MainActivity extends Activity {
                                             renderAccess();
                                             registerPush(false);
                                         }
+                                        StaffNotifications.clearResolved(this, queue.optJSONArray("resolvedNotificationIds"));
                                         String snapshot =
                                                 queue + "\n" + pickupTrips + "\n" + updateAvailable;
                                         if (!snapshot.equals(renderedQueue)) {

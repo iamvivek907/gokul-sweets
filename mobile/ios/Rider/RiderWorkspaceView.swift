@@ -25,6 +25,7 @@ struct RiderWorkspaceView: View {
     private struct TripList: Decodable {
         let trips: [Trip]
         let serverTimeMillis: Int64?
+        let resolvedNotificationIds: [String]?
     }
 
     private struct TripClock {
@@ -470,6 +471,8 @@ struct RiderWorkspaceView: View {
                 tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
                 trips = live.trips
                 tripSnapshotAvailable = true
+                await push.clearResolved(live.resolvedNotificationIds ?? [])
+                guard !Task.isCancelled, phase == .active, revision == requestRevision, entered == DeviceAccess.read() else { return }
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }

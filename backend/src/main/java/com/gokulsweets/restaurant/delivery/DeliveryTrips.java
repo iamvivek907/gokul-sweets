@@ -1280,6 +1280,31 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         }
     }
 
+    /**
+     * Returns only the authenticated rider's resolved offer alerts, independently of trip
+     * pagination.
+     */
+    public List<UUID> resolvedOfferNotificationIds(String bearer) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "resolvedOfferNotificationIds(String)");
+        try {
+            requireEnabled();
+            var rider = devices.workspace(bearer);
+            return jdbc.queryForList(
+                    """
+SELECT t.id FROM delivery_trips t JOIN rider_offer_push_outbox n ON n.trip_id=t.id
+WHERE t.rider_id=? AND t.branch_id=? AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp())
+ORDER BY t.offer_expires_at DESC,t.id LIMIT 1000
+""",
+                    UUID.class,
+                    rider.riderId(),
+                    rider.branchId());
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "resolvedOfferNotificationIds(String)");
+        }
+    }
+
     /** Loads active trip summaries and per-stop destinations within the verified scope. */
     private List<TripView> views(long branch, Long rider) {
         final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long)");

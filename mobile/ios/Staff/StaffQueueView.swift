@@ -467,6 +467,8 @@ struct StaffQueueView: View {
                     DeviceAccess.save(token)
                     Task { await push.sync() }
                 }
+                await push.clearResolved(result.resolvedNotificationIds ?? [])
+                guard !Task.isCancelled, credential == enteredCredential, token == DeviceAccess.read() else { return }
                 queue = result
                 queuePage = result.page ?? 0
                 queueCursors[queuePage + 1] = result.revision
@@ -534,7 +536,7 @@ struct StaffQueueView: View {
                     guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries)
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries, resolvedNotificationIds: queue.resolvedNotificationIds)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {
@@ -636,6 +638,7 @@ private struct StaffQueue: Decodable {
     let revision: String?
     let restarted: Bool?
     let summaries: [String: Summary]?
+    let resolvedNotificationIds: [String]?
     struct Summary: Decodable { let fulfillment: String; let total: Decimal; let items: Int }
     static let pageSize = 25
 

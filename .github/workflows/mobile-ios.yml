@@ -32,6 +32,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Verify resolved notification persistence
+        run: bash ../scripts/test-resolved-alerts-ios.sh
       - name: Generate the Xcode project
         run: xcodegen generate
       - name: Build and validate both unsigned simulator apps

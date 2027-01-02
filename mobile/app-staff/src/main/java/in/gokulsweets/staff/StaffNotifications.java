@@ -13,6 +13,7 @@ import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
 import java.util.UUID;
+import in.gokulsweets.mobile.core.NotificationTiming;
 
 /** Renders generic, deduplicated staff alerts through separate Android sound channels. */
 public final class StaffNotifications extends FirebaseMessagingService {
@@ -43,7 +44,7 @@ public final class StaffNotifications extends FirebaseMessagingService {
         for (int i = 0; i < ids.length(); i++) {
             try {
                 String id = UUID.fromString(ids.getString(i)).toString();
-                edit.putLong(id, now + 120_000L);
+                edit.putLong(id, NotificationTiming.resolvedUntil(now));
                 manager.cancel(id, 1);
             } catch (Exception ignored) { /* Invalid notification identifiers are ignored. */ }
         }
@@ -60,7 +61,7 @@ public final class StaffNotifications extends FirebaseMessagingService {
             if (new in.gokulsweets.mobile.core.DeviceCredential(this).read().isEmpty()) return;
             var seen = getSharedPreferences("gokul-notification-dedupe", MODE_PRIVATE);
             long now = System.currentTimeMillis();
-            if (getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L) > now) return;
+            if (NotificationTiming.isResolved(getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L), now)) return;
             long remaining = in.gokulsweets.mobile.core.NotificationTiming.remainingMillis(
                     Long.parseLong(values.get("expiresAt")), message.getSentTime(), message.getTtl(), now);
             if (remaining <= 0) return;
@@ -84,7 +85,7 @@ public final class StaffNotifications extends FirebaseMessagingService {
             var openQueue = PendingIntent.getActivity(this, 0, intent,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             synchronized (StaffNotifications.class) {
-            if (getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L) > System.currentTimeMillis()) return;
+            if (NotificationTiming.isResolved(getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L), System.currentTimeMillis())) return;
             manager.notify(id, 1, new Notification.Builder(this, channel)
                     .setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setContentTitle(ESCALATIONS.equals(channel) ? "Gokul order escalation" : "Gokul Staff alert")
