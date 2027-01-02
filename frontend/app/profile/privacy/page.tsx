@@ -21,7 +21,7 @@ export default function PrivacyPage() {
     }, []);
 
     return <AppShell>
-        <main className="mx-auto max-w-3xl px-4 pb-24 sm:px-6">
+        <div className="mx-auto max-w-3xl px-4 pb-24 sm:px-6">
             <Link href="/profile" className="text-sm font-semibold text-[#7a1625]">← Back to profile</Link>
             <p className="mt-8 text-xs font-bold uppercase tracking-[0.16em] text-[#a56e2e]"><T text="Your account" /></p>
             <h1 className="mt-2 text-3xl font-bold tracking-tight text-[#241715] sm:text-4xl">Privacy and your data</h1>
@@ -40,6 +40,6 @@ export default function PrivacyPage() {
                     </p>
                     {status === "guest" && <Link href="/profile" className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-[#7a1625] px-5 text-sm font-semibold text-white">Go to profile</Link>}
                 </section>}
-        </main>
+        </div>
     </AppShell>;
 }

@@ -17,6 +17,7 @@ import Link from "next/link";
 import AppShell from "@/components/layout/AppShell";
 import CustomerIdentityPanel, {type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {customerHomeDestination} from "@/lib/entryIntent";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {apiClient, ApiError} from "@/services/apiClient";
 import type {OccasionSweet, OccasionBox, OccasionCatalogue, OccasionBranding, OccasionPackage, GiftSnapshot, PackingDraft} from "@/types/occasionCatalogue";
@@ -33,8 +34,7 @@ export default function OccasionsPage() {
     const features = useStorefrontFeatures();
     const {branch} = useSelectedBranch();
     const branchId=branch?.id;
-    const home = features?.branchExperience ? branch ? `/branches/${branch.id}` : "/branches" : "/";
-    const homeLabel = features?.branchExperience ? branch ? "Branch home" : "All branches" : "Home";
+    const {href: home, label: homeLabel} = customerHomeDestination(features, branch?.id);
     const [sessionVersion, setSessionVersion] = useState(0);
     const [session, setSession] = useState<CustomerSession>({authenticated: false});
     const [catalogueSearch, setCatalogueSearch] = useState("");

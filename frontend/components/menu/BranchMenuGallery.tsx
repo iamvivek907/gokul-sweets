@@ -8,6 +8,7 @@ import Link from "next/link";
 import {useEffect, useState} from "react";
 import type {Branch} from "@/types/branch";
 import type {MenuProduct} from "@/types/menu";
+import {customerHomeDestination} from "@/lib/entryIntent";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import BranchDetails from "@/components/branch/BranchDetails";
 import {getBranch} from "@/services/branchApi";
@@ -43,7 +44,7 @@ export default function BranchMenuGallery({branch, products, activeTab, onTabCha
             </div>)}
         </div> : <div className="gokul-gallery-fallback" role="img" aria-label="Gokul Sweets brand banner"><strong><T text="Freshly made." /><br /><T text="Ready for you." /></strong></div>)}
         <nav className="gokul-branch-tabs" aria-label="Branch pages">
-            {branchExperience && <Link href={`/branches/${branch.id}`}><T text="Home" /><LinkFeedback /></Link>}
+            {branchExperience && <Link href={customerHomeDestination(features, branch.id).href}><T text="Home" /><LinkFeedback /></Link>}
             <button type="button" aria-current={activeTab === "menu" ? "page" : undefined} onClick={() => onTabChange("menu")}><T text="Menu" /></button>
             {features?.occasionEnquiries && <Link href="/occasions"><span className="desktop-celebration-label"><T text="Occasions & gifting" /></span><span className="mobile-celebration-label"><T text="Bulk order" /></span><LinkFeedback /></Link>}
             {branchExperience ? <button type="button" aria-current={activeTab === "details" ? "page" : undefined} onClick={() => onTabChange("details")}><T text="Branch details" /></button>

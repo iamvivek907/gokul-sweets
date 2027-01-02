@@ -1680,6 +1680,7 @@ function DeliveryFlow() {
                             </select>
                         </>}
                         {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
+                            {modernDelivery && !devicePoint && <p className={styles.hint}>Choose the doorstep or entrance. We’ll check whether we can deliver there.</p>}
                             <div className={styles.actions}>
                                 <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || pending || (mapOpen && pinNeedsConfirmation)}
                                     onClick={() => setMapOpen(!mapOpen)}>{mapOpen ? "Close map" : pinNeedsConfirmation ? "Review map pin" : "Choose on map"}</button>

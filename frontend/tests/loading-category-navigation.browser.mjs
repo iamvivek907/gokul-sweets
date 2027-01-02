@@ -82,7 +82,13 @@ try{for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[3
  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/colour-loading-${width}.png`});
  await waitForMockRequest(branchStarted,"Branch");holdBranch=false;releaseBranch();
  await page.locator('.customer-menu-loading').waitFor();
- if(width===640)assert.equal(await page.locator('.customer-brand-loading-spinner>span').evaluate(n=>getComputedStyle(n).animationName),'none');
+ if(themed){
+  const status=page.locator('.menu-inline-loading');await status.waitFor();
+  assert.equal(await status.getAttribute('role'),'status');
+  assert.equal(await page.locator('.product-skeleton-grid').first().getAttribute('aria-hidden'),'true');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'loading menu fits the viewport');
+  if(width===640)assert.equal(await page.locator('.product-skeleton-grid .animate-pulse').first().evaluate(n=>getComputedStyle(n).animationName),'none');
+ }
  await waitForMockRequest(menuStarted,"Menu");holdMenu=false;releaseMenu();await page.locator('#gokul-product-1').waitFor();
  const floating=page.getByRole('button',{name:'Categories',exact:true});
  if(width<=640&&themed){

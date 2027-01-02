@@ -1405,7 +1405,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     }
 
 
-    if (isLoading) return <section className="menu-loading-shell" aria-label={translate("Loading menu")}><h1><T text="Your branch menu"/></h1><BrandLoading compact className="customer-menu-loading" label="Loading menu" detail="Loading dishes. Your cart and pickup are saved."/><ProductSkeletonGrid/></section>;
+    if (isLoading) return <section className="menu-loading-shell" aria-label={translate("Loading menu")} aria-busy="true">{groupedMenu ? <div className="customer-menu-loading menu-inline-loading" role="status"><h1><T text="Loading menu"/></h1><p><T text="Loading dishes. Your cart is saved."/></p></div> : <><h1><T text="Your branch menu"/></h1><BrandLoading compact className="customer-menu-loading" label="Loading menu" detail="Loading dishes. Your cart and pickup are saved."/></>}<ProductSkeletonGrid/></section>;
 
     return (
         <MenuExperience branchId={branch?.id} products={allProducts} enabled={groupedMenu}>

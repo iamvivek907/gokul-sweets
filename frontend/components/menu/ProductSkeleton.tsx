@@ -49,7 +49,9 @@ export default function ProductSkeleton() {
 export function ProductSkeletonGrid() {
     return (
         <div
+            aria-hidden="true"
             className="
+                product-skeleton-grid
                 grid
                 grid-cols-1
                 gap-3
