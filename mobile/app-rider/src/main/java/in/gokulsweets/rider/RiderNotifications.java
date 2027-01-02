@@ -10,6 +10,7 @@ import com.google.firebase.messaging.RemoteMessage;
 
 import in.gokulsweets.mobile.core.DeviceCredential;
 import in.gokulsweets.mobile.core.PrivateApi;
+import in.gokulsweets.mobile.core.NotificationTiming;
 
 import org.json.JSONObject;
 
@@ -18,14 +19,23 @@ import java.util.UUID;
 /** Generic expiring rider-offer alerts with stable deduplication and an explicit sound channel. */
 public final class RiderNotifications extends FirebaseMessagingService {
     static final String CHANNEL = "rider_offers";
+    private static final String ALARM_CHANNEL = "rider_offer_alarm";
+
+    private static String channelFor(NotificationManager manager) {
+        var old = manager.getNotificationChannel(CHANNEL);
+        // Do not override an existing user's silent or disabled channel choice.
+        if (old != null && (old.getImportance() < NotificationManager.IMPORTANCE_HIGH
+                || old.getSound() == null)) return CHANNEL;
+        return ALARM_CHANNEL;
+    }
 
     static void channels(Context context) {
         var channel =
                 new NotificationChannel(
-                        CHANNEL, "Delivery offers", NotificationManager.IMPORTANCE_HIGH);
+                        ALARM_CHANNEL, "Delivery offer alarm", NotificationManager.IMPORTANCE_HIGH);
         channel.setSound(
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).build());
         channel.enableVibration(true);
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
@@ -36,11 +46,10 @@ public final class RiderNotifications extends FirebaseMessagingService {
         if (!"rider".equals(data.get("route")) || !CHANNEL.equals(data.get("category"))) return;
         try {
             String id = UUID.fromString(data.get("id")).toString();
-            long expiry = Long.parseLong(data.get("expiresAt")) * 1000L;
-            if (expiry <= 0 || new DeviceCredential(this).read().isEmpty()) return;
-            // FCM enforces delivery TTL. Use its duration to dismiss the generic alert.
-            long sentAt = message.getSentTime();
-            long displayMillis = Math.max(1, message.getTtl()) * 1000L;
+            long now = System.currentTimeMillis();
+            long displayMillis = NotificationTiming.remainingMillis(
+                    Long.parseLong(data.get("expiresAt")), message.getSentTime(), message.getTtl(), now);
+            if (displayMillis <= 0 || new DeviceCredential(this).read().isEmpty()) return;
             var manager = getSystemService(NotificationManager.class);
             if (!manager.areNotificationsEnabled()
                     || (android.os.Build.VERSION.SDK_INT >= 33
@@ -48,12 +57,14 @@ public final class RiderNotifications extends FirebaseMessagingService {
                                     != android.content.pm.PackageManager.PERMISSION_GRANTED))
                 return;
             var seen = getSharedPreferences("gokul-rider-offers", MODE_PRIVATE);
-            if (seen.contains(id)) return;
+            String delivery = id + ":" + (message.getMessageId() == null
+                    ? Long.toString(message.getSentTime()) : message.getMessageId());
+            if (seen.contains(delivery)) return;
             var edit = seen.edit();
             for (var entry : seen.getAll().entrySet())
-                if (entry.getValue() instanceof Long value && value < sentAt)
+                if (entry.getValue() instanceof Long value && value < now)
                     edit.remove(entry.getKey());
-            edit.putLong(id, expiry).apply();
+            edit.putLong(delivery, now + displayMillis).apply();
             channels(this);
             var intent =
                     new Intent(this, MainActivity.class)
@@ -69,13 +80,13 @@ public final class RiderNotifications extends FirebaseMessagingService {
             manager.notify(
                     id,
                     1,
-                    new Notification.Builder(this, CHANNEL)
+                    new Notification.Builder(this, channelFor(manager))
                             .setSmallIcon(android.R.drawable.ic_dialog_info)
                             .setContentTitle("New Gokul delivery offer")
                             .setContentText("Open Gokul Rider to review and respond.")
                             .setContentIntent(open)
                             .setVisibility(Notification.VISIBILITY_PRIVATE)
-                            .setOnlyAlertOnce(true)
+                            .setOnlyAlertOnce(false)
                             .setAutoCancel(true)
                             .setTimeoutAfter(displayMillis)
                             .build());

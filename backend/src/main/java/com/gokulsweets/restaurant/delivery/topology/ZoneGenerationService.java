@@ -1139,7 +1139,8 @@ ON CONFLICT(branch_id) DO UPDATE SET pricing_mode=excluded.pricing_mode,pricing_
 
     /** Checks currency input without imposing the strict-cost fee cap on approved fixed prices. */
     private static boolean validTierPrice(BigDecimal amount) {
-        long started = MethodTiming.start(ZoneGenerationService.class, "validTierPrice(BigDecimal)");
+        long started =
+                MethodTiming.start(ZoneGenerationService.class, "validTierPrice(BigDecimal)");
         try {
             return amount != null
                     && amount.signum() >= 0

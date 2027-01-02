@@ -35,6 +35,8 @@ jobs:
           cache-dependency-path: |
             mobile/**/*.gradle
             mobile/gradle/wrapper/gradle-wrapper.properties
+      - name: Verify push expiration timing
+        run: bash mobile/scripts/test-notification-timing.sh
       - name: Install Android SDK packages
         uses: android-actions/setup-android@v4
         with:

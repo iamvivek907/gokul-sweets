@@ -10,9 +10,10 @@ export interface DeliveryZone {
     active: boolean;
     riderPaused: boolean;
     productIds: number[];
+    revision: number;
 }
 
-export type ZoneConfiguration = Omit<DeliveryZone, "id" | "branchId">;
+export type ZoneConfiguration = Omit<DeliveryZone, "id" | "branchId" | "revision"> & {expectedRevision?: number};
 
 async function checked(response: Response) {
     if (response.status === 404) throw new Error("Delivery zone configuration is disabled.");

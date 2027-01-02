@@ -132,7 +132,8 @@ SELECT phone FROM workforce_otp_members WHERE role=? AND branch_id=? AND active
         try {
             authorize(role, branch);
             if (input == null)
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provide a phone number.");
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "Provide a phone number.");
             String number = input.isBlank() ? "" : phone(input);
             return transactions.execute(
                     status -> {

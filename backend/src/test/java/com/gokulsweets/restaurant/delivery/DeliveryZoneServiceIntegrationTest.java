@@ -76,7 +76,7 @@ class DeliveryZoneServiceIntegrationTest {
         assertThat(service.coverage("other", "226001").configuredAreas()).isEmpty();
         assertThat(service.coverage("hazratganj", "226002").configuredAreas()).isEmpty();
 
-        service.configure(
+        var paused = service.configure(
                 branch,
                 new DeliveryZoneService.Configuration(
                         "hazratganj",
@@ -85,9 +85,25 @@ class DeliveryZoneServiceIntegrationTest {
                         LocalTime.of(20, 0),
                         true,
                         true,
-                        List.of(product)));
+                        List.of(product),
+                        saved.revision()));
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
-        service.configure(branch, request);
+        assertThatThrownBy(() -> service.edit(branch, saved.id(), request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("settings changed");
+        assertThat(service.list(branch)).containsExactly(paused);
+        service.edit(
+                branch,
+                saved.id(),
+                new DeliveryZoneService.Configuration(
+                        "hazratganj",
+                        "226001",
+                        LocalTime.of(10, 0),
+                        LocalTime.of(20, 0),
+                        true,
+                        false,
+                        List.of(product),
+                        paused.revision()));
         jdbc.update("UPDATE branch_products SET available = false WHERE branch_id = ?", branch);
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
         jdbc.update("UPDATE branch_products SET available = true WHERE branch_id = ?", branch);
@@ -255,8 +271,21 @@ RETURNING id
         assertThatThrownBy(() -> service.configure(branch, request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("removed");
-        assertThat(service.edit(branch, replacement.id(), request)).isEqualTo(replacement);
-        assertThat(service.list(branch)).containsExactly(replacement);
+        var edited =
+                service.edit(
+                        branch,
+                        replacement.id(),
+                        new DeliveryZoneService.Configuration(
+                                "Duplicate",
+                                "274406",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                false,
+                                List.of(),
+                                replacement.revision()));
+        assertThat(edited.revision()).isEqualTo(replacement.revision() + 1);
+        assertThat(service.list(branch)).containsExactly(edited);
     }
 
     private static void enable(EnhancementProperties flags) {

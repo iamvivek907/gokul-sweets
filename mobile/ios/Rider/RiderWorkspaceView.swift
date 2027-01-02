@@ -594,6 +594,11 @@ struct RiderWorkspaceView: View {
         }
         busy = false
         if old == DeviceAccess.read() {
+            if feedback.isEmpty, path.hasSuffix("/decision") {
+                let parts = path.split(separator: "/")
+                if parts.count == 4 { await push.clearOffer(String(parts[2])) }
+                guard old == DeviceAccess.read() else { return }
+            }
             tripUpdatePending = feedback == uncertain
             tripRecovery = feedback
             await refresh()

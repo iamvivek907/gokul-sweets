@@ -82,16 +82,16 @@ public class NativePushTransport {
     }
 
     /** Sends a generic alert without transmitting order or customer data. */
-    Result send(String platform, String token, String id, String kind) {
+    Result send(String platform, String token, String id, String kind, long expiresAt) {
         final long started =
-                MethodTiming.start(NativePushTransport.class, "send(String,String,String,String)");
+                MethodTiming.start(
+                        NativePushTransport.class, "send(String,String,String,String,long)");
         try {
             try {
-                if (!configured(platform)) return Result.RETRY;
+                if (!configured(platform) || expiresAt <= Instant.now().getEpochSecond())
+                    return Result.RETRY;
                 String category =
-                        "NEW_ORDER".equals(kind)
-                                        || "ACCEPTANCE_DUE".equals(kind)
-                                        || "TEST".equals(kind)
+                        "NEW_ORDER".equals(kind) || "TEST".equals(kind)
                                 ? "orders"
                                 : "escalations";
                 String title =
@@ -101,20 +101,8 @@ public class NativePushTransport {
                                         ? "New paid order"
                                         : "Order response required";
                 return "ANDROID".equals(platform)
-                        ? android(
-                                token,
-                                id,
-                                category,
-                                title,
-                                "queue",
-                                Instant.now().getEpochSecond() + 90)
-                        : ios(
-                                token,
-                                id,
-                                category,
-                                title,
-                                "queue",
-                                Instant.now().getEpochSecond() + 90);
+                        ? android(token, id, category, title, "queue", expiresAt)
+                        : ios(token, id, category, title, "queue", expiresAt);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return Result.RETRY;
@@ -124,7 +112,9 @@ public class NativePushTransport {
             }
         } finally {
             MethodTiming.finish(
-                    started, NativePushTransport.class, "send(String,String,String,String)");
+                    started,
+                    NativePushTransport.class,
+                    "send(String,String,String,String,long)");
         }
     }
 
@@ -233,11 +223,13 @@ public class NativePushTransport {
                                                     ? "Open Gokul Rider to review the offer."
                                                     : "Open Gokul Staff to check the queue."),
                                     "sound",
-                                    "rider".equals(route) ? "default" : category + ".wav",
+                                    "rider".equals(route) ? "escalations.wav" : category + ".wav",
                                     "category",
                                     category),
                             "route",
                             route,
+                            "id",
+                            id,
                             "expiresAt",
                             expiresAt);
             String host = apnsSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";

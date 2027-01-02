@@ -41,14 +41,19 @@ public final class StaffNotifications extends FirebaseMessagingService {
             if (new in.gokulsweets.mobile.core.DeviceCredential(this).read().isEmpty()) return;
             var seen = getSharedPreferences("gokul-notification-dedupe", MODE_PRIVATE);
             long now = System.currentTimeMillis();
-            if (seen.contains(id)) return;
+            long remaining = in.gokulsweets.mobile.core.NotificationTiming.remainingMillis(
+                    Long.parseLong(values.get("expiresAt")), message.getSentTime(), message.getTtl(), now);
+            if (remaining <= 0) return;
+            String delivery = id + ":" + (message.getMessageId() == null
+                    ? Long.toString(message.getSentTime()) : message.getMessageId());
+            if (seen.contains(delivery)) return;
             var cleanup = seen.edit();
             for (var entry : seen.getAll().entrySet()) {
                 if (entry.getValue() instanceof Long && now - (Long) entry.getValue() > 300_000) {
                     cleanup.remove(entry.getKey());
                 }
             }
-            cleanup.putLong(id, now).apply();
+            cleanup.putLong(delivery, now).apply();
             channels(this);
             var manager = getSystemService(NotificationManager.class);
             if (!manager.areNotificationsEnabled()) return;
@@ -63,7 +68,7 @@ public final class StaffNotifications extends FirebaseMessagingService {
                     .setContentTitle(ESCALATIONS.equals(channel) ? "Gokul order escalation" : "Gokul Staff alert")
                     .setContentText("Open Gokul Staff to check the queue.")
                     .setContentIntent(openQueue).setVisibility(Notification.VISIBILITY_PRIVATE)
-                    .setOnlyAlertOnce(true).setAutoCancel(true).build());
+                    .setOnlyAlertOnce(false).setAutoCancel(true).setTimeoutAfter(remaining).build());
         } catch (IllegalArgumentException | NullPointerException ignored) {
             // Ignore malformed provider payloads.
         }

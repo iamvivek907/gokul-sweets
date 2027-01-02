@@ -209,7 +209,7 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
                 role);
         NativePushTransport nativeTransport = mock(NativePushTransport.class);
         when(nativeTransport.configured("ANDROID")).thenReturn(true);
-        when(nativeTransport.send(anyString(), anyString(), anyString(), anyString()))
+        when(nativeTransport.send(anyString(), anyString(), anyString(), anyString(), anyLong()))
                 .thenReturn(NativePushTransport.Result.SENT);
         var nativePush = new NativeStaffPush(devices, alerts, nativeTransport, jdbc);
         try {
@@ -223,7 +223,7 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
             nativePush.dispatch();
             nativePush.dispatch();
             verify(nativeTransport, times(1))
-                    .send(eq("ANDROID"), anyString(), anyString(), eq("NEW_ORDER"));
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("NEW_ORDER"), anyLong());
             assertThat(
                             jdbc.queryForObject(
                                     "SELECT state FROM staff_native_push_outbox WHERE session_id=?"
@@ -231,13 +231,53 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
                                     String.class,
                                     id))
                     .isEqualTo("SENT");
+            jdbc.update(
+                    """
+INSERT INTO paid_order_acceptance
+    (order_id,branch_id,opened_at,deadline,next_action_at,duty_lead_id,backup_id,manager_id)
+VALUES (?,?,now(),now()+interval '3 minutes',now()+interval '1 minute',?,?,?)
+""",
+                    order,
+                    branch,
+                    staff,
+                    staff,
+                    staff);
+            jdbc.update(
+                    """
+INSERT INTO staff_order_alerts(environment,event_key,order_id,branch_id,kind,required_permission,title,message,target_staff_id)
+VALUES (?,'acceptance-test:' || ?::text,?,?,'ACCEPTANCE_DUE','ORDER_VIEW','Respond','Respond',?)
+""",
+                    alerts.scope(),
+                    order,
+                    order,
+                    branch,
+                    staff);
+            nativePush.dispatch();
+            nativePush.dispatch();
+            verify(nativeTransport, times(1))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
+            jdbc.update(
+                    "UPDATE staff_native_push_outbox SET next_at=clock_timestamp() WHERE"
+                            + " session_id=? AND kind='ACCEPTANCE_DUE'",
+                    id);
+            nativePush.dispatch();
+            verify(nativeTransport, times(2))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
+            jdbc.update("UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE order_id=?", order);
+            jdbc.update(
+                    "UPDATE staff_native_push_outbox SET next_at=clock_timestamp() WHERE"
+                            + " session_id=? AND kind='ACCEPTANCE_DUE'",
+                    id);
+            nativePush.dispatch();
+            verify(nativeTransport, times(2))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
             nativePush.test(bearer);
             nativePush.dispatch();
             assertThat(nativePush.health(bearer).testState()).isEqualTo("SENT");
             devices.signOut(bearer);
             nativePush.dispatch();
             verify(nativeTransport, times(1))
-                    .send(eq("ANDROID"), anyString(), anyString(), eq("TEST"));
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("TEST"), anyLong());
         } finally {
             nativePush.close();
         }

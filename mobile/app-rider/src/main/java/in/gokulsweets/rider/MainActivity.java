@@ -1298,6 +1298,11 @@ public final class MainActivity extends Activity {
                                 if (isDestroyed()
                                         || generation != sessionGeneration
                                         || !token.equals(vault.read())) return;
+                                if (feedback.isEmpty() && path.endsWith("/decision")) {
+                                    String id = path.substring("rider/trips/".length(),
+                                            path.length() - "/decision".length());
+                                    getSystemService(android.app.NotificationManager.class).cancel(id, 1);
+                                }
                                 markTripUpdatePending(pending);
                                 tripRecovery.setText(feedback);
                                 if (foreground) refresh(null);

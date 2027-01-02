@@ -22,6 +22,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
     const [form, setForm] = useState<ZoneConfiguration>(empty);
     const [baseline, setBaseline] = useState<ZoneConfiguration>(empty);
     const [zoneId, setZoneId] = useState<number>();
+    const [conflict, setConflict] = useState(false);
     const [formOpen, setFormOpen] = useState(false);
     const [mapZone, setMapZone] = useState<DeliveryZone>();
     const [scheduleZone, setScheduleZone] = useState<DeliveryZone>();
@@ -71,8 +72,9 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
         if (!saved && !canLeave()) return;
         setMapZone(undefined); setScheduleZone(undefined);
         setZoneId(zone?.id);
+        setConflict(false);
         const next = zone ? {locality: zone.locality, postalCode: zone.postalCode, opensAt: zone.opensAt.slice(0, 5),
-            closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds} : empty;
+            closesAt: zone.closesAt.slice(0, 5), active: zone.active, riderPaused: zone.riderPaused, productIds: zone.productIds, expectedRevision: zone.revision} : empty;
         setBaseline(next); setForm(next);
         setFormOpen(true);
         setProductSearch("");
@@ -82,7 +84,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (busy) return;
+        if (busy || conflict) return;
         if (form.productIds.length > maxZoneProducts) {
             setError("Select no more than 5,000 products per zone.");
             return;
@@ -104,7 +106,9 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
             edit(updated, true);
             setNotice("Zone saved. Review coverage and configure recurring delivery hours and riders once.");
         } catch (failure) {
-            setError(failure instanceof Error ? failure.message : "Could not save the delivery zone.");
+            const message = failure instanceof Error ? failure.message : "Could not save the delivery zone.";
+            setError(message);
+            if (zoneId !== undefined && message.includes("changed")) setConflict(true);
         } finally {setBusy(false);}
     }
 
@@ -154,6 +158,11 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
         </div>
         {!loaded && !error && <p role="status" className="text-sm">Loading delivery zones…</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{error}{" "}
+            {conflict && <button type="button" disabled={busy} className="font-semibold underline" onClick={() => {
+                if (!canLeave()) return;
+                setFormOpen(false); setZoneId(undefined); setConflict(false); setError(""); setLoaded(false); setZones([]);
+                setReload(value => value + 1);
+            }}>Reload delivery zones</button>}
             {!loaded && <button type="button" className="font-semibold underline" onClick={() => {setError("");setReload(value => value + 1);}}>Retry</button>}
         </p>}
         {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
@@ -236,7 +245,7 @@ export function DeliveryZonesSettings({branchId, authorization, onUnsavedChange,
             <label className="flex min-h-11 items-center gap-2 rounded-lg bg-white px-3 text-sm font-semibold"><input type="checkbox" disabled={busy} checked={!form.riderPaused}
                 onChange={event => setForm(current => ({...current, riderPaused: !event.target.checked}))} />Allow rider dispatch</label>
             <p className="text-sm text-stone-700 sm:col-span-2">Enabling a zone does not guarantee checkout availability. Published coverage, active windows and eligible riders are checked separately.</p>
-            <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || (form.active && !form.riderPaused && form.productIds.length === 0) || retired.length > 0 || form.productIds.length > maxZoneProducts}
+            <div className="flex flex-wrap gap-2 sm:col-span-2"><button type="submit" disabled={busy || conflict || (form.active && !form.riderPaused && form.productIds.length === 0) || retired.length > 0 || form.productIds.length > maxZoneProducts}
                 className="min-h-11 rounded-lg bg-[#7a1625] px-4 font-semibold text-white disabled:opacity-50">{busy ? "Saving…" : "Save zone"}</button>
                 <button type="button" className={secondary} disabled={busy} onClick={() => {if (!canLeave()) return;setFormOpen(false);setZoneId(undefined);setError("");setNotice("");}}>Close</button>
             </div>

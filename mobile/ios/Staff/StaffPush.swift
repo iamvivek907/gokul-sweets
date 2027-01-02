@@ -27,7 +27,10 @@ final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        DeviceAccess.read().isEmpty ? [] : [.banner, .list, .sound]
+        guard !DeviceAccess.read().isEmpty,
+              let expiry = notification.request.content.userInfo["expiresAt"] as? NSNumber,
+              expiry.doubleValue > Date().timeIntervalSince1970 else { return [] }
+        return [.banner, .list, .sound]
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

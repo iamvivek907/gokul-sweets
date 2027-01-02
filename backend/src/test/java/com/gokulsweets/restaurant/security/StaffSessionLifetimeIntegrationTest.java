@@ -1814,6 +1814,30 @@ FROM delivery_capacity_windows WHERE id=? RETURNING id
                                 Integer.class,
                                 offer))
                 .isEqualTo(1);
+        // A successful provider delivery becomes eligible for the next reminder only when due.
+        jdbc.update(
+                "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"
+                        + " next_at=clock_timestamp() WHERE trip_id=?",
+                offer);
+        riderPush.dispatch();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                Integer.class,
+                                offer))
+                .isEqualTo(2);
+        deliveryTrips.decide(fixture.token(), offer, false);
+        jdbc.update(
+                "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"
+                        + " next_at=clock_timestamp() WHERE trip_id=?",
+                offer);
+        riderPush.dispatch();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                Integer.class,
+                                offer))
+                .isEqualTo(2);
         riderDevices.signOut(fixture.token());
         assertThatThrownBy(() -> riderPush.health(fixture.token()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);

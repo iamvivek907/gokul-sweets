@@ -41,7 +41,13 @@ public class NativeStaffPush {
 
     /** Internal delivery with its bounded retry number. */
     private record Delivery(
-            UUID id, UUID session, String platform, String token, String kind, int attempts) {}
+            UUID id,
+            UUID session,
+            String platform,
+            String token,
+            String kind,
+            int attempts,
+            long expiresAt) {}
 
     private static final String LIVE =
             """
@@ -267,14 +273,19 @@ ON CONFLICT(session_id,event_id) DO NOTHING
             jdbc.update(
                     """
                     UPDATE staff_native_push_outbox SET state='FAILED'
-                    WHERE state='QUEUED' AND (created_at<clock_timestamp()-interval '2 minutes'
-                        OR (attempts>=3 AND next_at<=clock_timestamp()))
+                    WHERE state='QUEUED' AND ((created_at<clock_timestamp()-interval '2 minutes'
+                        AND kind NOT IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER'))
+                        OR (failures>=3 AND next_at<=clock_timestamp()))
                     """);
             var deliveries =
                     jdbc.query(
                             """
 WITH due AS (
-    SELECT n.id,d.platform,d.token FROM staff_native_push_outbox n
+    SELECT n.id,d.platform,d.token,
+      extract(epoch FROM CASE WHEN n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')
+        THEN LEAST(a.deadline,clock_timestamp()+interval '30 seconds')
+        ELSE clock_timestamp()+interval '90 seconds' END)::bigint AS expires_at
+    FROM staff_native_push_outbox n
     JOIN staff_native_push_devices d ON d.session_id=n.session_id
     JOIN staff_device_sessions s ON s.id=d.session_id
     LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
@@ -283,7 +294,9 @@ WITH due AS (
     LEFT JOIN staff_order_alerts e ON e.id=n.event_id
     LEFT JOIN orders o ON o.id=e.order_id
     LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
-    WHERE n.state='QUEUED' AND n.next_at<=clock_timestamp() AND n.attempts<3 AND
+    WHERE (n.state='QUEUED' OR (n.state='SENT'
+      AND n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')))
+      AND n.next_at<=clock_timestamp() AND n.failures<3 AND
 """
                                     + LIVE
                                     + " AND (n.kind='TEST' OR ("
@@ -295,9 +308,9 @@ WITH due AS (
     ORDER BY (n.kind<>'NEW_ORDER') DESC,n.next_at
     LIMIT 6 FOR UPDATE OF n SKIP LOCKED
 )
-UPDATE staff_native_push_outbox n SET attempts=attempts+1,
+UPDATE staff_native_push_outbox n SET attempts=attempts+1,failures=failures+1,state='QUEUED',
     next_at=clock_timestamp()+interval '60 seconds'
-FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.kind,n.attempts
+FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.kind,n.attempts,due.expires_at
 """,
                             (rs, row) ->
                                     new Delivery(
@@ -306,7 +319,8 @@ FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.
                                             rs.getString(3),
                                             rs.getString(4),
                                             rs.getString(5),
-                                            rs.getInt(6)));
+                                            rs.getInt(6),
+                                            rs.getLong(7)));
             for (var d : deliveries) {
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
@@ -316,14 +330,30 @@ JOIN staff_device_sessions s ON s.id=d.session_id
 LEFT JOIN staff_sessions w ON w.token_hash=s.parent_session_hash
 JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id
-WHERE d.session_id=? AND d.token=? AND
+JOIN staff_native_push_outbox n ON n.session_id=s.id
+LEFT JOIN staff_order_alerts e ON e.id=n.event_id
+LEFT JOIN orders o ON o.id=e.order_id
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
+WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEUED' AND
 """
                                         + LIVE
-                                        + ")",
+                                        + " AND (n.kind='TEST' OR ("
+                                        + StaffOrderAlerts.ELIGIBLE
+                                        + " AND "
+                                        + ACTIVE_EVENT
+                                        + ")))",
                                 Boolean.class,
                                 d.session(),
-                                d.token()))) continue;
-                var result = transport.send(d.platform(), d.token(), d.id().toString(), d.kind());
+                                d.token(),
+                                d.id(),
+                                d.attempts()))) continue;
+                var result =
+                        transport.send(
+                                d.platform(),
+                                d.token(),
+                                d.id().toString(),
+                                d.kind(),
+                                d.expiresAt());
                 if (result == NativePushTransport.Result.INVALID) {
                     jdbc.update(
                             "DELETE FROM staff_native_push_devices WHERE session_id=? AND token=?",
@@ -331,8 +361,9 @@ WHERE d.session_id=? AND d.token=? AND
                             d.token());
                 } else if (result == NativePushTransport.Result.SENT) {
                     jdbc.update(
-                            "UPDATE staff_native_push_outbox SET state='SENT' WHERE id=? AND"
-                                    + " attempts=?",
+                            "UPDATE staff_native_push_outbox SET state='SENT',failures=0,"
+                                    + " next_at=clock_timestamp()+interval '25 seconds' WHERE id=?"
+                                    + " AND attempts=?",
                             d.id(),
                             d.attempts());
                 }

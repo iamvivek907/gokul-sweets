@@ -187,7 +187,7 @@ JOIN branches b ON b.id=t.branch_id WHERE
             jdbc.update(
                     """
 UPDATE rider_offer_push_outbox n SET state='FAILED' FROM delivery_trips t
-WHERE t.id=n.trip_id AND n.state='QUEUED' AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp() OR (n.attempts>=3 AND n.next_at<=clock_timestamp()))
+WHERE t.id=n.trip_id AND n.state IN ('QUEUED','SENT') AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp() OR (n.failures>=3 AND n.next_at<=clock_timestamp()))
 """);
             var due =
                     jdbc.query(
@@ -197,12 +197,12 @@ SELECT n.trip_id,t.rider_id,p.platform,p.token,extract(epoch FROM t.offer_expire
 FROM rider_offer_push_outbox n JOIN delivery_trips t ON t.id=n.trip_id
 JOIN rider_push_devices p ON p.rider_id=t.rider_id JOIN rider_devices d ON d.rider_id=p.rider_id
 JOIN delivery_pilot_riders r ON r.id=t.rider_id JOIN branches b ON b.id=t.branch_id
-WHERE n.state='QUEUED' AND n.attempts<3 AND n.next_at<=clock_timestamp() AND
+WHERE n.state IN ('QUEUED','SENT') AND n.failures<3 AND n.next_at<=clock_timestamp() AND
 """
                                     + LIVE
                                     + """
 ORDER BY t.offer_expires_at LIMIT 6 FOR UPDATE OF n SKIP LOCKED)
-UPDATE rider_offer_push_outbox n SET attempts=attempts+1,next_at=clock_timestamp()+interval '8 seconds'
+UPDATE rider_offer_push_outbox n SET attempts=attempts+1,failures=failures+1,state='QUEUED',next_at=clock_timestamp()+interval '8 seconds'
 FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platform,due.token,due.expires_at,n.attempts
 """,
                             (rs, row) ->
@@ -219,21 +219,24 @@ FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platfo
                                 """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN rider_push_devices p ON p.rider_id=t.rider_id
 JOIN rider_devices d ON d.rider_id=p.rider_id JOIN delivery_pilot_riders r ON r.id=t.rider_id
-JOIN branches b ON b.id=t.branch_id WHERE t.id=? AND p.token=? AND p.platform=? AND
+JOIN branches b ON b.id=t.branch_id JOIN rider_offer_push_outbox n ON n.trip_id=t.id
+WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED' AND
 """
                                         + LIVE
                                         + ")",
                                 Boolean.class,
                                 d.trip(),
                                 d.token(),
-                                d.platform()))) continue;
+                                d.platform(),
+                                d.attempts()))) continue;
                 var result =
                         transport.sendRider(
                                 d.platform(), d.token(), d.trip().toString(), d.expiresAt());
                 if (result == NativePushTransport.Result.SENT)
                     jdbc.update(
-                            "UPDATE rider_offer_push_outbox SET state='SENT' WHERE trip_id=? AND"
-                                    + " attempts=?",
+                            "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"
+                                    + " next_at=clock_timestamp()+interval '12 seconds' WHERE"
+                                    + " trip_id=? AND attempts=?",
                             d.trip(),
                             d.attempts());
                 else if (result == NativePushTransport.Result.INVALID)

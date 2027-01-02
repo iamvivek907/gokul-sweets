@@ -13,7 +13,7 @@ const headers = {
 const branch = "/api/admin/branches/1";
 const zones = ["Main Road", "Market Road"].map((locality, index) => ({
     id: 11 + index, branchId: 1, locality, postalCode: "274406",
-    active: true, riderPaused: false, opensAt: "10:00:00", closesAt: "20:00:00", productIds: [1],
+    revision: 0, active: true, riderPaused: false, opensAt: "10:00:00", closesAt: "20:00:00", productIds: [1],
 }));
 const browser = await chromium.launch({headless: true});
 try {
@@ -49,7 +49,7 @@ try {
             json: {staffId: 77, username: "manager", fullName: "Manager", roleName: owner ? "OWNER_ADMIN" : "MANAGER",
                 branchIds: [1, 2], permissions: ["ORDER_VIEW", "BRANCH_MANAGE"]},
         });
-        if (path === "/api/branches") return json([
+        if (path === "/api/branches" || path === "/api/admin/branches") return json([
             {id: 1, name: "Gokul Tamkuhi Road"}, {id: 2, name: "Second branch"}, {id: 3, name: "Unassigned branch"},
         ]);
         if (path === "/api/branches/1") return json({id: 1, name: "Gokul Tamkuhi Road"});
@@ -63,7 +63,7 @@ try {
                 createCalls++;
                 assert.deepEqual(request.postDataJSON().productIds, menu.map(item=>item.productId));
                 if (createCalls === 1) return route.fulfill({headers,status:409,json:{message:"A live zone already exists."}});
-                return json({id:13,branchId:1,...request.postDataJSON()});
+                return json({id:13,branchId:1,...request.postDataJSON(),revision:0});
             }
             if (remoteRemoval) {
                 refreshedZoneReads++;
@@ -73,8 +73,9 @@ try {
         }
         if (path === branch + "/delivery-zones/13" && request.method() === "PUT") {
             editCalls++;
+            assert.equal(request.postDataJSON().expectedRevision,0);
             assert.deepEqual(request.postDataJSON().productIds, menu.map(item=>item.productId));
-            return json({id:13,branchId:1,...request.postDataJSON()});
+            return json({id:13,branchId:1,...request.postDataJSON(),revision:1});
         }
         if ((path === branch + "/delivery-zones/12" || path === branch + "/delivery-zones/13") && request.method() === "DELETE") {
             removeCalls++;
