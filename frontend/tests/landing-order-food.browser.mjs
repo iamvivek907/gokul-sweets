@@ -79,6 +79,15 @@ try {
    await home.getByRole('heading',{name:'What are you craving?'}).waitFor();
    assert.equal(await home.getByRole('link',{name:/Where should we deliver/}).count(),0,'pickup must not prompt for delivery address');
    assert.equal(await home.getByRole('link',{name:'Delivery',exact:true}).getAttribute('href'),'/delivery/check?location=1&from=home');
+   assert.equal(await home.locator('[data-fulfilment-layout=home] [aria-current=true]').innerText(),'Pickup');
+   assert.ok((await home.getByRole('link',{name:'Delivery',exact:true}).boundingBox()).height>=44);
+   await page.goto(`${base}/menu`);
+   await page.locator('[data-fulfilment-layout=context]').waitFor();
+   assert.equal(await page.getByRole('region',{name:'Ordering method'}).getByRole('link',{name:'Delivery',exact:true}).getAttribute('href'),'/delivery/check?location=1');
+   await page.goto(`${base}/orders`);
+   await page.getByRole('heading',{name:'My Orders',exact:true}).waitFor();
+   assert.equal(await page.locator('.storefront-fulfilment,.ux-checkout-mode,.ux-checkout-context').count(),0,'order history never offers a mode switch');
+   await page.goto(base);
    assert.equal(await home.getByRole('link',{name:'Explore delivery by area'}).count(),0);
    deliveryMode="area";
    await page.reload();

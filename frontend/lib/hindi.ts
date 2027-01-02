@@ -1668,7 +1668,7 @@ Object.assign(hindi,{
  "Remove saved dishes from this branch on this device?":"इस डिवाइस पर इस शाखा के सेव किए व्यंजन हटाएँ?",
  "Keep saved dishes":"सेव किए व्यंजन रखें","Some saved dishes are no longer on this menu.":"कुछ सेव किए व्यंजन अब इस मेन्यू में नहीं हैं।",
  "Recent searches":"हाल की खोज","Menu suggestions":"मेन्यू के सुझाव","Clear recent searches":"हाल की खोज हटाएँ",
- "Read reviews":"राय पढ़ें","out of 5 from":"पाँच में से, कुल","ratings":"रेटिंग",
+ "reviews":"राय", "Ordering method":"ऑर्डर का तरीका", "Switch to delivery":"डिलीवरी चुनें", "Read reviews":"राय पढ़ें","out of 5 from":"पाँच में से, कुल","ratings":"रेटिंग",
  "Serving information":"परोसने की जानकारी","Ingredients":"सामग्री","Allergen information":"एलर्जी से जुड़ी जानकारी",
  "Spice level":"मिर्च-मसाले का स्तर","Mild":"हल्का","Medium":"मध्यम","Hot":"तीखा",
  "Extra dish details are temporarily unavailable. Check with the branch about ingredients and allergies.":"व्यंजन की अतिरिक्त जानकारी अभी उपलब्ध नहीं है। सामग्री और एलर्जी के बारे में शाखा से पूछें।",

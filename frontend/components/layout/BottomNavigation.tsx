@@ -98,7 +98,7 @@ export default function BottomNavigation() {
     const phone = usePhoneViewport();
     // Use the same phone destinations and icons throughout the enabled customer app.
     const referenceMenu = modern && phone === true;
-    const visibleItems = referenceMenu ? items.filter(item => item.icon !== "cart") : items;
+    const visibleItems = items;
     useEffect(()=>{
         if(!modern||checkoutExperienceV2&&pathname.startsWith("/checkout/"))return;
         let active=true,lastY=window.scrollY;

@@ -16,14 +16,13 @@ export default function BranchRatingSummary({branchId, branchName}: {branchId: n
         <button type="button" className="customer-branch-rating" aria-haspopup="dialog"
             onClick={()=>{setStars(null);setOpen(true);}}
             aria-label={`${branchName}: ${rating.average.toFixed(1)} ${translate("out of 5 from")} ${rating.count} ${translate("ratings")}. ${translate("Read reviews")}`}>
-            <span className="customer-branch-rating-score"><span aria-hidden="true">★</span> {rating.average.toFixed(1)}<small>/5</small></span>
-            <span className="customer-branch-rating-copy">({rating.count})</span>
-            <span className="customer-branch-rating-arrow" aria-hidden="true">›</span>
+            <span className="customer-branch-rating-score"><span aria-hidden="true">★</span> {rating.average.toFixed(1)}</span>
+            <span className="customer-branch-rating-copy">({rating.count} <T text="reviews"/>)</span>
         </button>
         {open && <MenuDiscoverySheet title={translate("Customer reviews")} className="customer-reviews-sheet"
             onClose={()=>setOpen(false)} inlineModal stableMenuLayer tactile immediateDismiss>
             <div className="customer-reviews-summary">
-                <span className="customer-reviews-score"><span aria-hidden="true">★</span> {rating.average.toFixed(1)}<small>/5</small></span>
+                <span className="customer-reviews-score">{rating.average.toFixed(1)}<small>/5</small></span>
                 <div><strong>{branchName}</strong><p>{rating.count} <T text="published reviews"/></p></div>
             </div>
             <div className="customer-reviews-filters" aria-label={translate("Filter reviews")}>

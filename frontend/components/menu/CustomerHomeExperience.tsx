@@ -211,10 +211,9 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         </section> : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
-            <span className={styles.searchGlyph} aria-hidden="true"/>
+            <button type="submit" aria-label={translate("Search")} className={styles.searchSubmit}><span className={styles.searchGlyph} aria-hidden="true"/></button>
             <input id="home-menu-search" type="search" name="q" maxLength={100} autoComplete="off"
                    placeholder={translate("Search the menu")} enterKeyHint="search" />
-            <button type="submit" aria-label={translate("Search")}><T text="Search"/></button>
         </form>}
         {compactHome && !(locationFirst && modernDeliveryEnabled(features) && (deliveryLocation || deliveryPreferred)) && <div className="flex flex-wrap gap-x-5 text-sm font-semibold text-[#771e39]">
             {features.deliveryLocalityCheck && !locationFirst && <Link href="/delivery/check" className="inline-flex min-h-11 items-center underline">
@@ -225,7 +224,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
             </Link>
         </div>}
         </div>
-        {directOrdering && categorySection}
+        {directOrdering && !compactHome && categorySection}
         {compactHome ? <section className={styles.shopHero}>
             <Image src={homeFoodPhotos.feast} alt="" fill sizes="(max-width: 640px) 100vw, 900px" className={styles.shopHeroImage}/>
             <div className={styles.shopHeroCopy}>
@@ -260,6 +259,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                     </div>}
                 </div> : <div className={styles.wordmark} aria-hidden="true"><span>A little</span><strong>sweet.<br />A little<br /><em>savoury.</em></strong><span>A whole lot of Gokul.</span></div>}
         </section>}
+        {compactHome && categorySection}
         {compactHome && hero && <section className={styles.shopCampaign}>
             <CampaignMedia key={`${hero.id}:${hero.updatedAt}`} campaign={hero} hero accessible={features.accessibleOrderingV2}
                 onUnavailable={() => mediaFailure(hero)} />
@@ -279,7 +279,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                     {product.imageUrl && !failedPhotos.includes(product.imageUrl) && <div className={styles.highlightImage}><Image src={product.imageUrl} alt={product.name} fill sizes="(max-width: 767px) 96px, 33vw" className="object-cover"
                         onError={() => setFailedPhotos(current => [...current, product.imageUrl!])} /></div>}
                     <div className={compactHome ? styles.shopProductCopy : "p-5"}>{!compactHome && <p className={styles.eyebrow}>{ranked?.trendingProductIds.includes(product.id) ? "Branch favourite" : "New to the menu"}</p>}
-                        <DietaryLabel vegetarian={product.vegetarian}/><h3 className="mt-2 text-xl font-bold">{product.name}</h3><span className="mt-3 inline-block text-sm"><T text="Discover on the menu" /></span></div>
+                        <DietaryLabel vegetarian={product.vegetarian}/><h3 className="mt-2 text-xl font-bold">{product.name}</h3>{compactHome && <div className={styles.shopProductPrice}><strong>{new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:2,minimumFractionDigits:0}).format(product.price)} <small><T text={product.saleMode==="WEIGHT"?"/kg":"per item"}/></small></strong><span><T text="View"/> ›</span></div>}<span className="mt-3 inline-block text-sm"><T text="Discover on the menu" /></span></div>
                 <LinkFeedback /></Link>)}</div>
         </section>}
         {!compactHome && <section className={styles.later}>

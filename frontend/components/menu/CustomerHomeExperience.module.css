@@ -350,3 +350,61 @@
 .shopHome .sectionHeading {gap:8px;flex-wrap:wrap;}
 .shopHome .sectionHeading > a {min-height:44px;display:inline-flex;align-items:center;flex:none;}
 .shopHome .category > span {overflow-wrap:anywhere;}
+
+/* Premium direct-ordering home: a single search surface, food-first editorial
+   feature, real catalogue photos and readable secondary information. */
+.shopHome {
+    --shop-wine: #980c31;
+    --shop-ink: #242024;
+    --shop-muted: #554b50;
+    --shop-line: #e5dcd8;
+}
+.shopHome .orderingTop {gap: 6px; margin-bottom: 12px;}
+.shopHome .shopIdentity {gap: 2px 12px; padding: 0;}
+.shopBranchName {flex-basis: 160px;}
+.shopBranchName small {font-size: 13px;}
+.shopBranchName strong {font-size: 16px;}
+.shopBranchActions {gap: 0 10px;}
+.shopHome .menuSearch {background: #f7f4f1; border: 1px solid #d8cdc8; padding: 0 10px 0 2px; gap: 2px; min-height: 52px; border-radius: 15px;}
+:global(.future-storefront[data-customer-design=reference]) .shopHome .menuSearch input {
+    background: transparent !important; color: #242024; border: none; box-shadow: none; padding-inline: 3px 5px;
+}
+.shopHome .menuSearch input::placeholder {color: #554b50; opacity: 1;}
+.shopHome .menuSearch .searchSubmit {
+    display: grid; place-items: center; min-width: 44px; width: 44px; min-height: 48px; padding: 0;
+    color: var(--shop-wine); background: transparent; border-radius: 12px;
+}
+.shopHome .menuSearch .searchSubmit:active {background: #f3e5e8; color: var(--shop-wine);}
+.searchGlyph {border-color: currentColor; margin: 0 3px 3px 0;}
+.searchGlyph::after {background: currentColor;}
+.shopHome .menuSearch:focus-within {border-color: var(--shop-wine); box-shadow: 0 0 0 1px var(--shop-wine);}
+.shopHome .shopHero {min-height: clamp(174px, 24vw, 285px); margin-bottom: 18px; border-radius: 19px;}
+.shopHome .shopHero::after {background: linear-gradient(90deg,#0d2927 0%,#0d2927f2 28%,#0d2927bd 48%,#0d292725 78%);}
+.shopHome .shopHeroCopy {width: min(65%, 430px);}
+:global(.future-storefront[data-customer-design=reference]) .shopHome .shopHeroCopy h1 {
+    font-family: Georgia, "Times New Roman", serif; font-weight: 700; letter-spacing: -.025em; line-height: 1.08; color: #fff;
+}
+.shopHome .shopOrder {background: #f9e9cd; color: #30211e; font-size: 14px;}
+.shopHome .categorySection {margin-bottom: 18px;}
+.shopHome .sectionHeading h2 {font-size: clamp(20px,3vw,28px); letter-spacing: -.025em;}
+.shopHome .categories {gap: 12px 9px;}
+.shopHome .category,
+.shopHome .category:nth-child(n) {background: transparent; border: 0; border-radius: 14px;}
+.shopHome .categories .category .categoryPhoto {aspect-ratio: 1.18; border-radius: 14px; background: #f5ede7;}
+.shopHome .category > span {font-size: 12px; font-weight: 650; line-height: 1.35; padding: 5px 1px 0; min-height: 34px; color: var(--shop-ink);}
+.shopHome .categoryPhoto svg {opacity: 1;}
+.shopHome .highlight {border-radius: 16px; box-shadow: 0 1px 3px #261c2010;}
+.shopHome .highlightImage {aspect-ratio: 1.55;}
+.shopProductCopy h3 {font-size: 15px; font-weight: 750; color: var(--shop-ink);}
+.shopProductPrice {display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 14px; color: var(--shop-ink);}
+.shopProductPrice small {font-size: 12px; font-weight: 500; color: var(--shop-muted);}
+.shopProductPrice > span {color: var(--shop-wine); font-size: 13px; font-weight: 700;}
+@media(max-width: 640px) {
+    .shopHome .shopHeroImage {object-position: 63% center;}
+    .shopHome .shopHeroCopy {width: 63%; padding: 16px;}
+    .shopHome .categories .category .categoryPhoto {aspect-ratio: 1.22;}
+}
+@media(max-width: 360px) {
+    .shopHome .category > span {font-size: 12px;}
+    .shopHome .shopHeroCopy {width: 68%;}
+}

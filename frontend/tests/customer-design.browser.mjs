@@ -74,12 +74,12 @@ try{
     const shell=page.locator('[data-customer-design=reference]');await shell.waitFor();
     assert.equal(await shell.evaluate(node=>getComputedStyle(node).getPropertyValue('--customer-brand').trim()),'#980c31',`${route} shares the maroon brand token`);
     if(width<=640&&!route.startsWith('/checkout/')&&route!=='/'){
-     const nav=page.getByRole('navigation',{name:'Primary navigation',exact:true});assert.equal(await nav.locator('a').count(),4,`${route} has the same four navigation destinations`);
+     const nav=page.getByRole('navigation',{name:'Primary navigation',exact:true});assert.equal(await nav.locator('a').count(),5,`${route} has the same five navigation destinations`);
      assert.equal(await nav.evaluate(node=>getComputedStyle(node).borderRadius),'0px');
      for(const link of await nav.locator('a').all()){
       const active=await link.getAttribute('aria-current')==='page';
-      assert.equal(await link.locator('svg').evaluate(node=>getComputedStyle(node).stroke),active?'rgb(152, 12, 49)':'rgb(100, 112, 128)',`${route} uses matching navigation icon colours`);
-      assert.equal(await link.locator(':scope>span').first().evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)',`${route} removes old coloured icon tiles`);
+      assert.equal(await link.locator('svg').evaluate(node=>getComputedStyle(node).stroke),active?'rgb(152, 12, 49)':'rgb(85, 75, 80)',`${route} uses matching navigation icon colours`);
+      assert.equal(await link.locator(':scope>span').first().evaluate(node=>getComputedStyle(node).backgroundColor),active?'rgb(248, 233, 237)':'rgba(0, 0, 0, 0)',`${route} uses a restrained active tint`);
      }
      assert.equal(await page.locator('.reference-wordmark').isVisible(),true,`${route} shares the wordmark`);
      assert.ok((await page.locator('.customer-site-header').boundingBox()).height<=60,`${route} keeps a compact header`);
@@ -147,6 +147,15 @@ try{
    assert.equal(await search.getAttribute('placeholder'),'Search the menu');
    const branchIdentity=page.getByRole('region',{name:'Ordering branch'});assert.equal(await branchIdentity.locator('.customer-branch-rating').count(),1);
    assert.equal(await branchIdentity.evaluate(node=>node.scrollWidth<=node.clientWidth),true,'branch identity fits long names');
+   const rating=branchIdentity.locator('.customer-branch-rating');
+   assert.equal(await rating.evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','rating is a quiet inline link rather than a boxed control');
+   assert.ok((await rating.boundingBox()).height>=44);
+   const integratedSearch=search.locator('..');
+   assert.equal(await integratedSearch.getByRole('button',{name:'Search',exact:true}).innerText(),'','search icon submits without a separate text button');
+   assert.equal(await search.evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)','search uses one seamless surface');
+   const contrast=await search.evaluate(n=>{const lum=rgb=>rgb.match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number).map(v=>{const c=v/255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;}).reduce((sum,c,i)=>sum+c*[.2126,.7152,.0722][i],0);const fg=lum(getComputedStyle(n,'::placeholder').color),bg=lum(getComputedStyle(n.parentElement).backgroundColor);return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);});
+   assert.ok(contrast>=4.5,'home search placeholder contrast meets 4.5:1');
+
    await page.goto(`${base}/profile`);
    const accountHome=page.locator('.mobile-account-back a[href="/"]');
    await accountHome.waitFor({state:'attached'});
