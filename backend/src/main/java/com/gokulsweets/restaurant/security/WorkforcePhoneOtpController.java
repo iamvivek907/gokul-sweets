@@ -45,6 +45,15 @@ public class WorkforcePhoneOtpController {
                     TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(4),
                     task -> new Thread(task, "workforce-otp-verification"));
+    // Receipt-only lookups never compete with slow SMS provider requests.
+    private final ThreadPoolExecutor receiptWorkers =
+            new ThreadPoolExecutor(
+                    4,
+                    4,
+                    0,
+                    TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(MAX_PENDING),
+                    task -> new Thread(task, "workforce-otp-receipt"));
     private final ScheduledThreadPoolExecutor responseTimer =
             new ScheduledThreadPoolExecutor(1, task -> new Thread(task, "workforce-otp-response"));
 
@@ -63,6 +72,7 @@ public class WorkforcePhoneOtpController {
                 MethodTiming.start(WorkforcePhoneOtpController.class, "closeVerification()");
         try {
             verificationWorkers.shutdownNow();
+            receiptWorkers.shutdownNow();
             responseTimer.shutdownNow();
         } finally {
             MethodTiming.finish(started, WorkforcePhoneOtpController.class, "closeVerification()");
@@ -151,7 +161,7 @@ public class WorkforcePhoneOtpController {
             long deadline = System.nanoTime() + FAILURE_NANOS;
             var result = new DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>>(15_000L);
             var released = new AtomicBoolean();
-            // 0 = open, 1 = finalizing (commit or receipt recovery), 2 = closed.
+            // 0 = open, 1 = finalizing, 2 = closed, 3 = final receipt lookup.
             var phase = new AtomicInteger();
             Runnable release =
                     () -> {
@@ -171,6 +181,23 @@ public class WorkforcePhoneOtpController {
                 var timer =
                         responseTimer.schedule(
                                 () -> {
+                                    if (input.recoveryKey() != null) {
+                                        if (!phase.compareAndSet(0, 3)) return;
+                                        try {
+                                            receiptWorkers.execute(
+                                                    () ->
+                                                            finishLateRecovery(
+                                                                    role, input, result, phase,
+                                                                    release, deadline));
+                                        } catch (RejectedExecutionException busy) {
+                                            // Capacity failure is independent of membership.
+                                            result.setErrorResult(
+                                                    new ResponseStatusException(
+                                                            HttpStatus.SERVICE_UNAVAILABLE));
+                                            release.run();
+                                        }
+                                        return;
+                                    }
                                     if (!phase.compareAndSet(0, 2)) return;
                                     try {
                                         result.setErrorResult(
@@ -185,15 +212,17 @@ public class WorkforcePhoneOtpController {
                 result.onCompletion(
                         () -> {
                             phase.compareAndSet(0, 2);
+                            phase.compareAndSet(3, 2);
                             timer.cancel(false);
                             release.run();
                         });
                 result.onTimeout(
                         () -> {
                             phase.compareAndSet(0, 2);
+                            boolean receiptTimedOut = phase.compareAndSet(3, 2);
                             result.setErrorResult(
                                     new ResponseStatusException(
-                                            phase.get() == 1
+                                            phase.get() == 1 || receiptTimedOut
                                                     ? HttpStatus.SERVICE_UNAVAILABLE
                                                     : HttpStatus.UNAUTHORIZED));
                             timer.cancel(false);
@@ -206,65 +235,78 @@ public class WorkforcePhoneOtpController {
                             ? otp.receiptCandidate(role, input.challenge(), input.recoveryKey())
                             : otp.verificationCandidate(
                                     role, input.challenge(), input.recoveryKey())) {
-                        verificationWorkers.execute(
-                                () -> {
-                                    try {
-                                        if (result.isSetOrExpired()
-                                                || System.nanoTime() >= deadline) return;
-                                        java.util.function.BooleanSupplier active =
-                                                () ->
-                                                        phase.get() == 0
-                                                                && !result.isSetOrExpired()
-                                                                && System.nanoTime() < deadline;
-                                        java.util.function.BooleanSupplier beginCommit =
-                                                () ->
-                                                        !result.isSetOrExpired()
-                                                                && System.nanoTime() < deadline
-                                                                && phase.compareAndSet(0, 1);
-                                        var session =
-                                                input.recoveryOnly()
-                                                        ? otp.recoverWithin(
-                                                                role,
-                                                                input.challenge(),
-                                                                input.recoveryKey(),
-                                                                active,
-                                                                beginCommit)
-                                                        : otp.verifyWithin(
-                                                                role,
-                                                                input.challenge(),
-                                                                input.otp(),
-                                                                input.recoveryKey(),
-                                                                active,
-                                                                beginCommit);
-                                        if (result.setResult(
-                                                ResponseEntity.ok()
-                                                        .cacheControl(CacheControl.noStore())
-                                                        .body(session))) {
-                                            timer.cancel(false);
-                                            release.run();
-                                        }
-                                    } catch (ResponseStatusException failure) {
-                                        // An ambiguous commit must not be reported as invalid OTP.
-                                        if (phase.get() == 1) {
-                                            result.setErrorResult(
-                                                    new ResponseStatusException(
-                                                            HttpStatus.SERVICE_UNAVAILABLE));
-                                            timer.cancel(false);
-                                            release.run();
-                                        }
-                                    } catch (RuntimeException unavailable) {
-                                        org.slf4j.LoggerFactory.getLogger(
-                                                        WorkforcePhoneOtpController.class)
-                                                .warn("Workforce OTP verification unavailable");
-                                        if (phase.get() == 1) {
-                                            result.setErrorResult(
-                                                    new ResponseStatusException(
-                                                            HttpStatus.SERVICE_UNAVAILABLE));
-                                            timer.cancel(false);
-                                            release.run();
-                                        }
-                                    }
-                                });
+                        (input.recoveryOnly() ? receiptWorkers : verificationWorkers)
+                                .execute(
+                                        () -> {
+                                            var ownsCommit = new AtomicBoolean();
+                                            try {
+                                                if (result.isSetOrExpired()
+                                                        || System.nanoTime() >= deadline) return;
+                                                java.util.function.BooleanSupplier active =
+                                                        () ->
+                                                                phase.get() == 0
+                                                                        && !result.isSetOrExpired()
+                                                                        && System.nanoTime()
+                                                                                < deadline;
+                                                java.util.function.BooleanSupplier beginCommit =
+                                                        () -> {
+                                                            if (result.isSetOrExpired()
+                                                                    || System.nanoTime() >= deadline
+                                                                    || !phase.compareAndSet(0, 1))
+                                                                return false;
+                                                            ownsCommit.set(true);
+                                                            return true;
+                                                        };
+                                                var session =
+                                                        input.recoveryOnly()
+                                                                ? otp.recoverWithin(
+                                                                        role,
+                                                                        input.challenge(),
+                                                                        input.recoveryKey(),
+                                                                        active,
+                                                                        beginCommit)
+                                                                : otp.verifyWithin(
+                                                                        role,
+                                                                        input.challenge(),
+                                                                        input.otp(),
+                                                                        input.recoveryKey(),
+                                                                        active,
+                                                                        beginCommit);
+                                                if (result.setResult(
+                                                        ResponseEntity.ok()
+                                                                .cacheControl(
+                                                                        CacheControl.noStore())
+                                                                .body(session))) {
+                                                    timer.cancel(false);
+                                                    release.run();
+                                                }
+                                            } catch (ResponseStatusException failure) {
+                                                // An ambiguous commit must not be reported as
+                                                // invalid OTP.
+                                                if (ownsCommit.get()) {
+                                                    result.setErrorResult(
+                                                            new ResponseStatusException(
+                                                                    HttpStatus
+                                                                            .SERVICE_UNAVAILABLE));
+                                                    timer.cancel(false);
+                                                    release.run();
+                                                }
+                                            } catch (RuntimeException unavailable) {
+                                                org.slf4j.LoggerFactory.getLogger(
+                                                                WorkforcePhoneOtpController.class)
+                                                        .warn(
+                                                                "Workforce OTP verification"
+                                                                        + " unavailable");
+                                                if (ownsCommit.get()) {
+                                                    result.setErrorResult(
+                                                            new ResponseStatusException(
+                                                                    HttpStatus
+                                                                            .SERVICE_UNAVAILABLE));
+                                                    timer.cancel(false);
+                                                    release.run();
+                                                }
+                                            }
+                                        });
                     }
                 } catch (RejectedExecutionException busy) {
                     // No provider attempt was consumed. The public result is the same as an
@@ -287,6 +329,72 @@ public class WorkforcePhoneOtpController {
                     started,
                     WorkforcePhoneOtpController.class,
                     "verify(String,Verify,HttpServletRequest)");
+        }
+    }
+
+    /** Late receipt work runs off the timer and provider pools, without holding a database lock. */
+    private void finishLateRecovery(
+            String role,
+            Verify input,
+            DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>> result,
+            AtomicInteger phase,
+            Runnable release,
+            long deadline) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtpController.class,
+                        "finishLateRecovery(String,Verify,DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>>,AtomicInteger,Runnable,long)");
+        try {
+            long finalDeadline = deadline + TimeUnit.SECONDS.toNanos(3);
+            java.util.function.BooleanSupplier active =
+                    () ->
+                            phase.get() == 3
+                                    && !result.isSetOrExpired()
+                                    && System.nanoTime() < finalDeadline;
+            java.util.function.BooleanSupplier finish =
+                    () -> active.getAsBoolean() && phase.compareAndSet(3, 1);
+            HttpStatus failure = HttpStatus.UNAUTHORIZED;
+            try {
+                if (!active.getAsBoolean()) return;
+                // Read pending proof first, then the receipt. If the original transaction
+                // commits between these reads, the new receipt is visible in the second read.
+                boolean proven =
+                        otp.provenReceiptPending(role, input.challenge(), input.recoveryKey());
+                if (!active.getAsBoolean()) return;
+                try {
+                    var session =
+                            otp.recoverWithin(
+                                    role, input.challenge(), input.recoveryKey(), active, finish);
+                    if (result.setResult(
+                            ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(session)))
+                        release.run();
+                    return;
+                } catch (ResponseStatusException unavailable) {
+                    if (proven) failure = HttpStatus.SERVICE_UNAVAILABLE;
+                }
+            } catch (RuntimeException unavailable) {
+                failure = HttpStatus.SERVICE_UNAVAILABLE;
+            }
+            // All unsuccessful keyed requests use the same public deadline, unless an
+            // authenticated pending proof makes the outcome explicitly uncertain.
+            HttpStatus response = failure;
+            responseTimer.schedule(
+                    () -> {
+                        if (phase.compareAndSet(3, 2)) {
+                            try {
+                                result.setErrorResult(new ResponseStatusException(response));
+                            } finally {
+                                release.run();
+                            }
+                        }
+                    },
+                    Math.max(0, finalDeadline - System.nanoTime()),
+                    TimeUnit.NANOSECONDS);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtpController.class,
+                    "finishLateRecovery(String,Verify,DeferredResult<ResponseEntity<ApprovedDeviceLogin.Session>>,AtomicInteger,Runnable,long)");
         }
     }
 

@@ -286,6 +286,87 @@ class WorkforcePhoneOtpControllerTest {
                         any(BooleanSupplier.class));
     }
 
+    @Test
+    void lateReceiptCheckRecoversCommitThatWasAbsentAtAdmission() throws Exception {
+        UUID challenge = UUID.randomUUID();
+        UUID key = UUID.randomUUID();
+        when(otp.receiptCandidate("rider", challenge, key)).thenReturn(false);
+        var visible = new java.util.concurrent.atomic.AtomicBoolean();
+        when(otp.recoverWithin(
+                        eq("rider"),
+                        eq(challenge),
+                        eq(key),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
+                .thenAnswer(
+                        call -> {
+                            assertThat(visible.get()).isTrue();
+                            BooleanSupplier begin = call.getArgument(4);
+                            assertThat(begin.getAsBoolean()).isTrue();
+                            return new ApprovedDeviceLogin.Session("late-receipt");
+                        });
+        var response =
+                controller.verify(
+                        "rider",
+                        new WorkforcePhoneOtpController.Verify(challenge, null, key, true),
+                        requestFrom("192.0.2.91"));
+        assertThat(response.hasResult()).isFalse();
+        visible.set(true);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (!response.hasResult() && System.nanoTime() < until) Thread.sleep(10);
+        assertThat(response.getResult())
+                .isEqualTo(
+                        ResponseEntity.ok()
+                                .cacheControl(org.springframework.http.CacheControl.noStore())
+                                .body(new ApprovedDeviceLogin.Session("late-receipt")));
+        verify(otp, never())
+                .verifyWithin(
+                        anyString(),
+                        any(UUID.class),
+                        anyString(),
+                        any(UUID.class),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+    }
+
+    @Test
+    void pendingProvenReceiptIsUncertainButUnknownAndUnprovenRemainUnauthorized() throws Exception {
+        UUID pending = UUID.randomUUID();
+        UUID unknown = UUID.randomUUID();
+        UUID key = UUID.randomUUID();
+        when(otp.provenReceiptPending("rider", pending, key)).thenReturn(true);
+        when(otp.recoverWithin(
+                        eq("rider"),
+                        any(UUID.class),
+                        eq(key),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
+                .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+        var first =
+                controller.verify(
+                        "rider",
+                        new WorkforcePhoneOtpController.Verify(pending, null, key, true),
+                        requestFrom("192.0.2.92"));
+        var second =
+                controller.verify(
+                        "rider",
+                        new WorkforcePhoneOtpController.Verify(unknown, null, key, true),
+                        requestFrom("192.0.2.93"));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(16);
+        while ((!first.hasResult() || !second.hasResult()) && System.nanoTime() < until)
+            Thread.sleep(10);
+        assertThat(first.getResult())
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e ->
+                                assertThat(e.getStatusCode())
+                                        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        assertThat(second.getResult())
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    }
+
     private MockHttpServletRequest requestFrom(String source) {
         var request = new MockHttpServletRequest();
         request.setRemoteAddr(source);

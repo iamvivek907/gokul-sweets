@@ -214,8 +214,23 @@ class WorkforcePhoneOtpIntegrationTest {
         var challenge = otp.start("rider", "9876543201", "192.0.2.81").challenge();
         otp.sendPending();
         UUID key = UUID.randomUUID();
+        // A worker that crashed before issuing a credential cannot block the challenge forever.
+        jdbc.update(
+                """
+UPDATE workforce_otp_challenges SET verification_owner=?,verification_until=clock_timestamp()-interval '1 second'
+WHERE id=?
+""",
+                UUID.randomUUID(),
+                challenge);
         String token =
                 otp.verifyWithin("rider", challenge, "123456", key, () -> true, () -> true).token();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT verification_owner IS NULL FROM workforce_otp_challenges"
+                                    + " WHERE id=?",
+                                Boolean.class,
+                                challenge))
+                .isTrue();
         jdbc.update("UPDATE rider_devices SET shift='ACTIVE' WHERE rider_id=?", rider);
         assertThat(otp.verificationCandidate("rider", challenge, key)).isTrue();
         assertThat(otp.verificationCandidate("rider", challenge, UUID.randomUUID())).isFalse();
@@ -272,7 +287,16 @@ class WorkforcePhoneOtpIntegrationTest {
         long ownerId = authorization.getCurrentStaff().getId();
         registerCurrent("rider", branch, rider, "9876543298");
         when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-overlap-receipt");
-        when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-overlap-receipt");
+        var providerEntered = new java.util.concurrent.CountDownLatch(1);
+        var providerContinue = new java.util.concurrent.CountDownLatch(1);
+        when(provider.request(eq("verifyOtp"), anyMap()))
+                .thenAnswer(
+                        call -> {
+                            providerEntered.countDown();
+                            if (!await(providerContinue))
+                                throw new IllegalStateException("Provider test timed out");
+                            return "proof-overlap-receipt";
+                        });
         when(verifier.verifiedPhone("proof-overlap-receipt")).thenReturn("+919876543298");
         UUID challenge = otp.start("rider", "9876543298", "192.0.2.98").challenge();
         otp.sendPending();
@@ -298,7 +322,30 @@ class WorkforcePhoneOtpIntegrationTest {
                                                 winnerReady.countDown();
                                                 return await(commit);
                                             }));
+            assertThat(await(providerEntered)).isTrue();
+            // A second service invocation while the provider call is still in flight must
+            // not consume an attempt or call the one-time provider a second time.
+            assertThatThrownBy(
+                            () ->
+                                    otp.verifyWithin(
+                                            "rider",
+                                            challenge,
+                                            "123456",
+                                            key,
+                                            () -> true,
+                                            () -> true))
+                    .isInstanceOf(ResponseStatusException.class);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM workforce_otp_challenges WHERE id=?",
+                                    Integer.class,
+                                    challenge))
+                    .isEqualTo(1);
+            assertThat(otp.provenReceiptPending("rider", challenge, key)).isFalse();
+            providerContinue.countDown();
             assertThat(await(winnerReady)).isTrue();
+            assertThat(otp.provenReceiptPending("rider", challenge, key)).isTrue();
+            assertThat(otp.provenReceiptPending("rider", challenge, UUID.randomUUID())).isFalse();
             var checks = new java.util.concurrent.atomic.AtomicInteger();
             var retry =
                     pool.submit(
@@ -326,6 +373,7 @@ class WorkforcePhoneOtpIntegrationTest {
                     .isEqualTo(token);
             verify(provider, times(1)).request(eq("verifyOtp"), anyMap());
         } finally {
+            providerContinue.countDown();
             commit.countDown();
             retryContinue.countDown();
             pool.shutdownNow();
