@@ -58,16 +58,25 @@ try{for(const [width,themed] of [[320,true],[390,true],[640,true],[1280,true],[3
  await page.locator('.gokul-mobile-launch[data-launch-initialized="true"]').waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>[history.state?.gokulLaunchRetry??null,history.state?.testHistoryState]),[null,'keep'],'successful launch clears only the spent retry count');
  if(width<=640){
-  await page.locator('.gokul-mobile-launch[open]').waitFor();
-  const logo=page.locator('.gokul-mobile-launch .brand-loading-wordmark');
-  assert.equal(await page.locator('.gokul-launch-food svg').count(),3,'launch cycles through food illustrations');
-  assert.match(await page.locator('.gokul-mobile-launch').evaluate(n=>getComputedStyle(n,'::after').backgroundImage),/113, 9, 44/,'launch uses the burgundy gradient');
-  assert.equal(await page.locator('.gokul-mobile-launch .brand-backdrop').getAttribute('aria-hidden'),'true');
-  assert.equal(await page.locator('.gokul-mobile-launch').evaluate(n=>n.scrollWidth<=n.clientWidth),true);
-  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/colour-launch-${width}.png`});
-  if(width===640)assert.equal(await page.locator('.launch-sweet').evaluate(n=>getComputedStyle(n).animationName),'none','reduced motion keeps a static illustration');
-  assert.equal(await logo.evaluate(n=>getComputedStyle(n).color),'rgb(255, 241, 215)');
-  if(width===640)assert.equal(await logo.locator('strong').evaluate(n=>getComputedStyle(n).animationName),'none');
+  // Read the actual open splash in one browser task; its timed close must not
+  // turn a hidden element's default colour into a false contrast regression.
+  const launch=await (await page.waitForFunction(()=>{
+   const n=document.querySelector('.gokul-mobile-launch[open]');
+   if(!n)return false;
+   const logo=n.querySelector('.brand-loading-wordmark');
+   return {food:n.querySelectorAll('.gokul-launch-food svg').length,gradient:getComputedStyle(n,'::after').backgroundImage,
+    artwork:n.querySelector('.brand-backdrop').getAttribute('aria-hidden'),fits:n.scrollWidth<=n.clientWidth,
+    sweetAnimation:getComputedStyle(n.querySelector('.launch-sweet')).animationName,
+    logoColor:getComputedStyle(logo).color,logoAnimation:getComputedStyle(logo.querySelector('strong')).animationName};
+  })).jsonValue();
+  assert.equal(launch.food,3,'launch cycles through food illustrations');
+  assert.match(launch.gradient,/113, 9, 44/,'launch uses the burgundy gradient');
+  assert.equal(launch.artwork,'true');
+  assert.equal(launch.fits,true);
+  if(width===640)assert.equal(launch.sweetAnimation,'none','reduced motion keeps a static illustration');
+  assert.equal(launch.logoColor,'rgb(255, 241, 215)');
+  if(width===640)assert.equal(launch.logoAnimation,'none');
+  if(process.env.SCREENSHOT_DIR&&await page.locator('.gokul-mobile-launch[open]').isVisible())await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/colour-launch-${width}.png`});
  }
  await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
  await page.locator('.customer-brand-loading .brand-loading-wordmark').waitFor();
