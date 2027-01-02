@@ -35,3 +35,22 @@
 @media(max-width:640px){.hero{padding:24px 20px}.orbit{right:20px;top:24px;width:42px;height:42px;box-shadow:0 0 0 5px #ffffff60}.orbit svg{width:22px;height:22px}.identity,.nameCard,.addressForm,.places,.context,.placesHeading,.message{margin-left:18px;margin-right:18px}.nameCard,.addressForm{padding:18px}.fields{grid-template-columns:1fr;gap:0}.wide{grid-column:auto}.placesHeading{align-items:flex-start}.footer{padding:18px}.placeActions{width:100%}.completion{padding:20px}.hero h2{font-size:1.5rem}}
 
 .studio .addressForm :global(.address-location-assist) button{color:#fff!important}
+
+/* Account settings are a working list, not another marketing hero. */
+:global(.future-storefront[data-customer-design=reference]) .studio {border-radius:16px;box-shadow:none;}
+:global(.future-storefront[data-customer-design=reference]) .hero {background:#fff5f6;padding:18px 20px;}
+:global(.future-storefront[data-customer-design=reference]) .hero h2 {margin:0 0 8px;font-size:22px;letter-spacing:-.02em;}
+:global(.future-storefront[data-customer-design=reference]) .hero p {margin:0 0 10px;line-height:1.45;}
+:global(.future-storefront[data-customer-design=reference]) .place {background:#fff;border:1px solid #ded4d8;border-radius:12px;padding:14px;}
+:global(.future-storefront[data-customer-design=reference]) .placeActions button {min-width:44px;}
+:global(.future-storefront[data-customer-design=reference]) .studio .footer button:active,
+:global(.future-storefront[data-customer-design=reference]) .studio .placeActions button:active {background:#f9edf0;color:#68102a;}
+@media(max-width:640px) {
+  :global(.future-storefront[data-customer-design=reference]) .hero {padding:16px;}
+  :global(.future-storefront[data-customer-design=reference]) .orbit {top:16px;right:16px;box-shadow:none;}
+  :global(.future-storefront[data-customer-design=reference]) .hero :is(h2,p) {max-width:calc(100% - 58px);}
+  :global(.future-storefront[data-customer-design=reference]) :is(.placesHeading,.context,.places,.nameCard,.addressForm,.identity,.message) {margin-inline:14px;}
+  :global(.future-storefront[data-customer-design=reference]) .placesHeading {margin-top:18px;}
+  :global(.future-storefront[data-customer-design=reference]) .placeActions {justify-content:flex-end;}
+  :global(.future-storefront[data-customer-design=reference]) .addressForm {padding:14px;}
+}

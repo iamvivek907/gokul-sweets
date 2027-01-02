@@ -6,6 +6,7 @@ import MobilePageBack from "./MobilePageBack";
 import {useEffect, useState} from "react";
 import {T} from "@/lib/language";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
+import {customerHomeDestination} from "@/lib/entryIntent";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import {usePhoneViewport} from "@/hooks/usePhoneViewport";
 import {adminFetch} from "@/services/adminApi";
@@ -38,8 +39,7 @@ export default function MobileAccountNavigation() {
 export function MobileAccountBack() {
     const {branch} = useSelectedBranch();
     const features = useStorefrontFeatures();
-    const home = features?.branchExperience ? branch ? `/branches/${branch.id}` : "/branches" : "/";
-    const homeLabel = features?.branchExperience ? branch ? "Branch home" : "All branches" : "Home";
+    const {href: home, label: homeLabel} = customerHomeDestination(features, branch?.id);
     return <nav className="mobile-account-back" aria-label="Account navigation">
         <MobilePageBack href="/menu" label="Back to menu"/>
         <Link href={home}><T text={homeLabel} /></Link>

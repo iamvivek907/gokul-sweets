@@ -21,6 +21,7 @@ import {useRouter} from "next/navigation";
 import {useCart} from "@/hooks/useCart";
 import {useSelectedBranch} from "@/hooks/useSelectedBranch";
 import {usePickupIntent,savePickupIntent} from "@/hooks/usePickupIntent";
+import {customerHomeDestination} from "@/lib/entryIntent";
 import {useStorefrontFeatures} from "@/hooks/useStorefrontFeatures";
 import CustomerIdentityPanel,{type PhoneVerificationAction,type CustomerSession} from "@/components/customer/CustomerIdentityPanel";
 import PickupAddOns from "./PickupAddOns";
@@ -304,11 +305,11 @@ export default function MobileCheckout(){
  }
  useEffect(()=>{if(!handoff)return;const timer=setTimeout(()=>{setHandoff(false);setError("The payment page is taking longer to open. Continue your existing payment to try again.");},20000);return()=>clearTimeout(timer);},[handoff]);
  if(busy||handoff)return <BrandLoading fullscreen className="mobile-checkout-loading" label="Opening secure payment…" detail="Confirming your order and connecting to secure payment. Please keep this page open." />;
- if(attemptLoaded&&cart.isEmpty&&!pending&&!attempt)return <div className="mobile-checkout mobile-empty-cart">{undoNotice}<nav className="mobile-checkout-nav" aria-label="Checkout navigation"><MobilePageBack href="/menu" label="Back to menu"/>{features?.branchExperience&&branch&&<Link href={`/branches/${branch.id}`}><T text="Branch home" /></Link>}</nav><section><EmptyMealIllustration/><h1><T text="Your cart is empty" /></h1><p><T text="Choose your favourites from the menu to start your order." /></p><Link className="mobile-empty-cart-action" href="/menu"><T text="Browse menu" /></Link></section></div>;
+ if(attemptLoaded&&cart.isEmpty&&!pending&&!attempt)return <div className="mobile-checkout mobile-empty-cart">{undoNotice}<nav className="mobile-checkout-nav" aria-label="Checkout navigation"><MobilePageBack href="/menu" label="Back to menu"/>{features?.branchExperience&&branch&&<Link href={customerHomeDestination(features, branch.id).href}><T text={customerHomeDestination(features, branch.id).label} /></Link>}</nav><section><EmptyMealIllustration/><h1><T text="Your cart is empty" /></h1><p><T text="Choose your favourites from the menu to start your order." /></p><Link className="mobile-empty-cart-action" href="/menu"><T text="Browse menu" /></Link></section></div>;
  if(attemptLoaded&&(!branch||cart.branchId!==branch.id)&&!attempt&&!pending)return <div className="mobile-checkout"><h1><T text="Your order" /></h1><p><T text="Choose the matching branch before checking out." /></p><Link href="/menu"><T text="Back to menu" /></Link></div>;
  return <div className="mobile-checkout">
   <OfferArrival ready={!!preview} amount={Number(best?.rebateAmount??0)} name={best?.name} code={best?.code} failed={!!(priceError?.key===priceKey||availabilityError?.key===availabilityKey)} disabled={!!pending||!!attempt}/>
-  <nav className="mobile-checkout-nav" aria-label="Checkout navigation"><MobilePageBack href="/menu" label="Back to menu" className="mobile-checkout-back"/>{features?.branchExperience&&branch&&<Link href={`/branches/${branch.id}`}><T text="Branch home" /></Link>}</nav>
+  <nav className="mobile-checkout-nav" aria-label="Checkout navigation"><MobilePageBack href="/menu" label="Back to menu" className="mobile-checkout-back"/>{features?.branchExperience&&branch&&<Link href={customerHomeDestination(features, branch.id).href}><T text={customerHomeDestination(features, branch.id).label} /></Link>}</nav>
   {undoNotice}
   <div className="mobile-checkout-heading"><div><p>{branch?.name??"Saved checkout"}</p><h1><T text="Your order" /></h1></div><Link href="/menu"><T text="Add more" /></Link></div>
   {(features?.futuristicStorefrontV2||features?.checkoutExperienceV2)&&!pending&&!attempt&&<ol className="ux-checkout-progress" aria-label="Checkout progress">

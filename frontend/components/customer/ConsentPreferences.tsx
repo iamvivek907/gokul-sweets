@@ -83,8 +83,8 @@ export default function ConsentPreferences() {
 
     if (!choices) return error ? <p role="alert" className="mt-6 rounded-2xl border border-[#eadfd6] bg-white p-5 text-sm text-[#9e2732]"><T text={error}/></p> : <p role="status" className="mt-6 text-sm text-[#756763]"><T text="Loading choices…"/></p>;
     return <section className="permission-surface privacy-preferences mt-8 rounded-3xl border border-[#e8d7c9] bg-white p-6 shadow-sm sm:p-8" aria-label="Privacy choices">
-        <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#a56e2e]"><T text={modern ? "Your comfort zone" : "01 · Preferences"}/></p>
-        <h2 className="mt-2 text-2xl font-semibold text-[#241715]"><T text={modern ? "Your app. Your choices." : "Optional communications and insights"}/></h2>
+        {!modern&&<p className="text-xs font-bold uppercase tracking-[0.15em] text-[#a56e2e]"><T text="01 · Preferences"/></p>}
+        <h2 className="mt-2 text-2xl font-semibold text-[#241715]"><T text="Optional communications and insights"/></h2>
         {modern && <div className="permission-summary"><span aria-hidden="true">✓</span><p><T text="Order updates stay in your inbox. Everything below is your choice."/></p></div>}
         <p className="mt-2 text-sm leading-6 text-[#756763]"><T text="These are optional. Pickup and order updates work without them. You can change your choices anytime."/></p>
         <div className="mt-6 space-y-5">

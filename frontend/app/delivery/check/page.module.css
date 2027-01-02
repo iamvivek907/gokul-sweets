@@ -277,3 +277,31 @@
 @media(max-width:360px) {
     .modern .locationOptions .actions {grid-template-columns:minmax(0,1fr);}
 }
+
+/* Calm, mobile-first address and checkout controls; leave legacy flow unchanged. */
+.modern .card {border-radius:16px;border-color:#e1d8dc;}
+.modern .card :is(.action,.mapAction,.outline) {min-height:48px;border-radius:12px;line-height:1.35;}
+.modern .card :is(input:not([type=radio]):not([type=checkbox]),select) {
+    min-height:48px;max-width:100%;font-size:16px;border-radius:12px;
+}
+.modern .savedAddressList > button {border-radius:12px;min-width:0;overflow-wrap:anywhere;}
+.modern .dateChoices {gap:10px;}
+.modern .dateChoices button[aria-pressed=true] {background:#f9edf0;color:#980c31;}
+.modern .price {border-radius:12px;background:#f8f6f7;}
+.modern .price .total:last-of-type {border-top:1px solid #d9cbd0;padding-top:12px;}
+.modern .card .outline:active:enabled {background:#f9edf0;color:#68102a;}
+
+/* The checkout highlights the confirmed destination and bill, not another setup form. */
+.modern .arrivalCard {
+    grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;
+}
+.modern .arrivalCard > :is(strong,span) {grid-column:1;min-width:0;overflow-wrap:anywhere;}
+.modern .arrivalCard > a {grid-column:2;grid-row:1 / span 3;align-self:center;max-width:100px;text-align:end;line-height:1.35;}
+.modern .card .cartActions button {border-radius:10px;}
+.modern .cartActions button[aria-label^="Remove "] {border-color:transparent;text-decoration:underline;}
+.modern .card .cartActions button:disabled {border-color:#e9e9e9;}
+.modern .price .total {line-height:1.45;}
+@media(max-width:360px) {
+    .modern .arrivalCard {grid-template-columns:minmax(0,1fr);}
+    .modern .arrivalCard > a {grid-column:1;grid-row:auto;max-width:none;justify-self:start;text-align:start;}
+}

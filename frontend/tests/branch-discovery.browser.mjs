@@ -13,19 +13,26 @@ try {
   const expires=new Date(Date.now()+14*60000).toISOString(),date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(Date.now()+86400000));
   const slot={id:1,branchId:1,slotDate:date,startTime:'18:00:00',endTime:'19:00:00',capacity:50,bookedCount:1,remainingCapacity:49,priorityCapacity:0,priorityBookedCount:0,remainingPriorityCapacity:0,priorityCharge:0,active:true};
   let quoteFailure=true,visual=true,quoteHang=width===390,updateHang=width===390,releaseQuote,releaseUpdate;
-  let branchWrites=0,savedBranch={...branch},failBranchTiles=false;
+  let branchWrites=0,savedBranch={...branch},failBranchTiles=false,failedTileRequests=0;
   let updated=false,quoteCalls=0,updateCalls=0,checkCalls=0,paymentCalls=0,version=0,conflict=false;
   const line=p=>({id:p.id,productId:p.id,productName:p.name,saleMode:'UNIT',quantity:1,weightGrams:null,unitPrice:p.price,taxRate:5,taxAmount:p.price*.05,lineTotal:p.price*1.05});
   const order=()=>({id:1,orderNumber:'GKS-SYNTHETIC',branchId:1,pickupSlotId:1,branchName:branch.name,branchAddress:branch.address,pickupDate:date,pickupStartTime:'18:00:00',pickupEndTime:'19:00:00',pickupType:'NORMAL',fulfillmentType:'PICKUP',customerName:'Test customer',maskedCustomerPhone:'******0000',orderStatus:'PENDING_PAYMENT',paymentStatus:null,items:updated?[line(main),line(addon)]:[line(main)],subtotal:updated?480:340,taxAmount:updated?24:17,priorityCharge:0,convenienceFee:5,convenienceFeeTax:0,totalAmount:updated?509:362,reservationExpiresAt:expires,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
   const headers={'Access-Control-Allow-Origin':base,'Access-Control-Allow-Credentials':'true','X-Staff-CSRF':'csrf','Access-Control-Expose-Headers':'X-Staff-CSRF'};
-  await context.route("https://tile.openstreetmap.org/**", route => failBranchTiles ? route.abort("failed") : route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'}));
+  // A reopened map may reuse decoded images even with browser HTTP routing enabled.
+  // Do not cache fixture tiles; exercise a real failed image response before retrying.
+  await context.route("https://tile.openstreetmap.org/**", route => {
+   const headers={"Cache-Control":"no-store"};
+   if(failBranchTiles){failedTileRequests++;return route.fulfill({status:503,headers,body:"Map tile unavailable"});}
+   return route.fulfill({headers,contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'});
+  });
   await context.route('**/api/**',async route=>{
    const req=route.request(),u=new URL(req.url()),p=u.pathname;let json=[];
    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS','Access-Control-Allow-Headers':'content-type,x-staff-csrf,if-match'}});
-   if(p==='/api/storefront/features')json={futuristicStorefrontV2:visual,contextualStorefrontV2:true,branchExperience:true,pickupAddOns:true,acceptedCheckoutQuote:true,checkoutExperienceV2:visual,futureOrderingDays:30,today:date};
+   if(p==='/api/storefront/features')json={customerHomeV2:visual,preHomeIntentGateway:false,futuristicStorefrontV2:visual,contextualStorefrontV2:true,branchExperience:true,pickupAddOns:true,acceptedCheckoutQuote:true,checkoutExperienceV2:visual,futureOrderingDays:30,today:date};
    else if(p==='/api/branches')json=[branch];
    else if(p==='/api/branches/1')json=branch;
    else if(p==='/api/branches/1/discovery')json={offerings:[{title:'Configured branch speciality',description:'A published description supplied by the branch.'}],overallExperience:{average:4.3,count:12},topRatedItems:[{productId:2,name:addon.name,imageUrl:null,categoryId:1,average:4.6,count:7,review:{comment:'Carefully packed and a pleasant pickup experience.',overallRating:5}}]};
+   else if(p==='/api/branches/1/discovery/reviews')json={reviews:[{comment:'A lovely meal from Gokul.',overallRating:5,displayName:'Customer'}],nextBefore:null};
    else if(p==='/api/menu')json=[{id:2,name:'Meals',description:'Meal choices',displayOrder:0,products:[main]},{id:1,name:'Sweets',description:'Sweet choices',displayOrder:1,products:[addon]},{id:3,name:'Drinks',displayOrder:2,products:[drink]}];
    else if(p==='/api/reviews/product-summaries')json=[];
    else if(p==='/api/orders/GKS-SYNTHETIC')json=order();
@@ -63,19 +70,28 @@ try {
   await page.goto(`${base}/branches/1`);await page.getByRole('heading',{name:'Configured branch speciality'}).waitFor();await page.getByText('12 published reviews · overall experience').waitFor();await page.getByText('Carefully packed and a pleasant pickup experience.').waitFor();await readable('.branch-home-hero .gokul-overline','.branch-home-hero');assert.equal(await page.getByText('Private customer').count(),0);
   if(process.env.SCREENSHOT_DIR){await mkdir(process.env.SCREENSHOT_DIR,{recursive:true});await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/branch-discovery-${width}.png`,fullPage:true});}
   await page.goto(`${base}/menu`);await page.getByRole('region',{name:'Meals menu items'}).waitFor();await page.getByRole('region',{name:'Sweets menu items'}).waitFor();if(width<=640)assert.equal(await page.getByRole('button',{name:'All',exact:true}).getAttribute('aria-pressed'),'true','initial All collection includes every category');assert.equal(await page.getByRole('region',{name:'Sweets menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),1);assert.equal(await page.getByRole('region',{name:'Meals menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),0);
+  assert.equal(await page.locator('.customer-branch-rating').count(),0,'restaurant-level ratings do not occupy menu space');
+  if(process.env.SCREENSHOT_DIR){await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/grouped-menu-${width}.png`,fullPage:true});}
+  await page.goto(`${base}/`);
   const ratingSummary=page.locator('.customer-branch-rating');
   await ratingSummary.waitFor();
-  assert.equal(await ratingSummary.getAttribute('href'),'/branches/1#branch-customer-reviews');
+  assert.equal(await ratingSummary.getAttribute('aria-haspopup'),'dialog');
   assert.match(await ratingSummary.innerText(),/4\.3/);
   assert.match(await ratingSummary.innerText(),/12/);
   assert.ok((await ratingSummary.boundingBox()).height>=44,'rating has a comfortable touch target');
   await readable('.customer-branch-rating-score','.customer-branch-rating');
   await readable('.customer-branch-rating-copy','.customer-branch-rating');
-  if(process.env.SCREENSHOT_DIR){await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/grouped-menu-${width}.png`,fullPage:true});}
+  await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});
   await ratingSummary.click();
-  await page.locator('#branch-customer-reviews').waitFor();
-  assert.equal(new URL(page.url()).hash,'#branch-customer-reviews');
-
+  const reviewSheet=page.getByRole('dialog',{name:'Customer reviews'});
+  await reviewSheet.waitFor();
+  await reviewSheet.getByText('A lovely meal from Gokul.').waitFor();
+  assert.equal(new URL(page.url()).pathname,'/','reviews must never leave the ordering Home');
+  await reviewSheet.getByRole('button',{name:'5 ★',exact:true}).click();
+  await reviewSheet.getByText('A lovely meal from Gokul.').waitFor();
+  await reviewSheet.getByRole('button',{name:'Close',exact:true}).click();
+  await reviewSheet.waitFor({state:'detached'});
+  assert.equal(new URL(page.url()).pathname,'/');
   await page.goto(`${base}/checkout/review`);await page.getByRole('heading',{name:'Save on this order'}).waitFor();await readable('.checkout-experience-head small','.checkout-experience-head');await page.getByRole('button',{name:'Find available offers'}).click();await page.getByText('Test spend saving',{exact:true}).waitFor();await page.getByRole('button',{name:'Add Test sweet',exact:true}).waitFor();
   const rail=page.getByRole('region',{name:'Suggested add-ons'});assert.equal(await rail.evaluate(node=>{const cards=Array.from(node.children).map(c=>c.getBoundingClientRect());return cards.every(c=>Math.abs(c.top-cards[0].top)<1)&&getComputedStyle(node).overflowX==='auto';}),true,'add-ons stay in a horizontal scrolling row');if(width===390){assert.equal(await rail.evaluate(node=>node.scrollWidth>node.clientWidth),true);await rail.focus();await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>document.querySelector('[aria-label="Suggested add-ons"]').scrollLeft>0);await rail.evaluate(node=>node.scrollLeft=0);}
   const addY=await page.getByRole('button',{name:'Add Test sweet',exact:true}).evaluate(node=>node.getBoundingClientRect().top+scrollY),codeY=await page.getByText('Have a creator or exclusive code?',{exact:true}).evaluate(node=>node.getBoundingClientRect().top+scrollY);assert.ok(addY<codeY,'add-ons must be next to offer cards before the code and payment controls');
@@ -156,6 +172,7 @@ try {
   failBranchTiles=true;
   await picker.getByRole("button",{name:"Review or change location on map"}).click();
   await picker.getByRole("button",{name:"Retry map"}).waitFor();
+  assert.ok(failedTileRequests>0,"retry path must exercise a failed tile response, not cached imagery");
   assert.equal(await confirmEntrance.isDisabled(),true,"unloaded imagery cannot confirm an entrance");
   failBranchTiles=false;
   await picker.getByRole("button",{name:"Retry map"}).click();

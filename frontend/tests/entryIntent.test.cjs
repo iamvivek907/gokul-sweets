@@ -26,3 +26,18 @@ test('the home route keeps the entrance when the gateway is enabled', () => {
     const arrival = fs.readFileSync(path.join(__dirname, '../components/menu/EditorialArrival.tsx'), 'utf8');
     assert.match(arrival, /href="#gokul-arrival-title" aria-current="page">(?:Home|<T text="Home" \/>)<\/a>/);
 });
+
+test('direct ordering links return to the ordering home, while legacy branch navigation stays intact', () => {
+    const cases = [
+        [{customerHomeV2:true,preHomeIntentGateway:false,branchExperience:true}, 1, '/', 'Home'],
+        [{customerHomeV2:true,preHomeIntentGateway:true,branchExperience:true}, 1, '/branches/1', 'Branch home'],
+        [{branchExperience:true}, undefined, '/branches', 'All branches'],
+        [{branchExperience:true}, 2, '/branches/2', 'Branch home'],
+        [null, 1, '/', 'Home'],
+    ];
+    for(const [features,id,href,label] of cases){
+        const result=entry.customerHomeDestination(features,id);
+        assert.equal(result.href,href);
+        assert.equal(result.label,label);
+    }
+});

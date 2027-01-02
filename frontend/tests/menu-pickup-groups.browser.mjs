@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+// Compute contrast from the rendered colours, not just the palette's expected token.
+function contrastRatio(foreground,background){
+ const luminance=rgb=>rgb.match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number).map(channel=>{const value=channel/255;return value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4;}).reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
+ const a=luminance(foreground),b=luminance(background);
+ return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+}
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??'playwright');
 const base=process.env.BROWSER_BASE??'http://127.0.0.1:3311';
 const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(Date.now()+86400000));
@@ -35,7 +41,9 @@ try{for(const family of ['Food','Sweets']){for(const width of [320,390,640]){
  await card.getByText('Half service starts at 11 AM.',{exact:false}).waitFor();
  await card.getByText('Full service starts at noon.',{exact:false}).waitFor();
  assert.equal(await card.getByRole('button',{name:'Choose options for Paratha',exact:true}).isDisabled(),true);
- assert.equal(await card.getByRole('button',{name:'Choose options for Paratha',exact:true}).evaluate(node=>getComputedStyle(node).color),'rgb(105, 115, 109)','disabled Add uses the muted disabled token');
+ const disabledAddStyle=await card.getByRole('button',{name:'Choose options for Paratha',exact:true}).evaluate(node=>({color:getComputedStyle(node).color,background:getComputedStyle(node).backgroundColor}));
+ assert.equal(disabledAddStyle.color,'rgb(81, 90, 84)','disabled Add uses the enhanced disabled text token');
+ assert.ok(contrastRatio(disabledAddStyle.color,disabledAddStyle.background)>=4.5,'disabled Add text retains at least 4.5:1 contrast');
  assert.equal(await page.locator('.mobile-portion-card').count(),1);
  assert.equal(await page.getByRole('region',{name:'Other menu items'}).count(),0);
  assert.equal(await page.locator('.gokul-menu-product-grid').first().evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length),1,'each phone family has one product column');

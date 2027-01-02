@@ -1568,6 +1568,12 @@ function DeliveryFlow() {
             setLocationState("received"); setDetailsOpen(true);
         }} />;
 
+    // Presentation only: a manually selected address with an accepted quote deserves
+    // the same compact review as a destination carried from the menu. Never use this
+    // display predicate as proof of GPS, coverage, capacity or checkout authorization.
+    const reviewedDestination = modernDelivery && !locationOnly && !scheduleOnly && showCheckout
+        && !!accepted && !priceExpired && !!selectedArrival && !pinNeedsConfirmation
+        && !alternative && message === "Delivery estimate ready.";
     const flow = <div className={`${styles.page} ${locationOnly ? styles.picker : ""} ${modernDelivery ? styles.modern : ""} ${modernDelivery && !locationOnly && !scheduleOnly ? styles.simpleCheckout : ""}`}>
 
             <div className={styles.frame}>
@@ -1599,7 +1605,7 @@ function DeliveryFlow() {
                 {!showCheckout && checkoutMessage && <p role="alert" className={styles.result}>{checkoutMessage}</p>}
                 <CheckoutRecoveryAction message={checkoutMessage} onRecovered={()=>setCheckoutMessage("")}/>
 
-                {!chooseLocationFirst && (!modernDelivery || scheduleOnly || !locationConfirmed) && <p className={styles.intro}>{scheduleOnly
+                {!chooseLocationFirst && (!modernDelivery || scheduleOnly || (!locationConfirmed && !reviewedDestination)) && <p className={styles.intro}>{scheduleOnly
                     ? "Choose when you’d like your order to arrive. The menu will show eligible items." : locationConfirmed
                     ? "We’ll check delivery times for your selected address." : "Choose where to deliver to see available times."}</p>}
                 {!features ? <div role={error ? "alert" : "status"} className={styles.card}>
@@ -1612,7 +1618,7 @@ function DeliveryFlow() {
                 </div> : recheckingAccount ? <p role="status" className={styles.result}>Checking your customer session...</p>
                     : <div className={styles.grid}>
                     {modernDelivery && !locationOnly && !scheduleOnly && cart.items.length > 0 && <section className={styles.card} aria-label="Your cart">
-                        {locationConfirmed && <div className={styles.arrivalCard}>
+                        {(locationConfirmed || reviewedDestination) && <div className={styles.arrivalCard}>
                             <strong>{displayedArrival ? accepted && !priceExpired ? "Confirmed estimate" : "Estimated arrival" : pending ? "Checking delivery…" : "Deliver to"}</strong>
                             {displayedArrival && <span>{formatArrivalWindow(displayedArrival)} IST</span>}
                             <span>{addressLine || locality}</span>
@@ -1650,7 +1656,7 @@ function DeliveryFlow() {
                     {modernDelivery && !locationOnly && !scheduleOnly && !cart.items.length && !recovery && <section className={styles.card}>
                         <h2>Your cart is empty</h2><Link className={styles.back} href="/menu">Browse menu</Link>
                     </section>}
-                    <section className={styles.card} aria-labelledby="manual-location" hidden={modernDelivery && !scheduleOnly && !locationOnly && locationConfirmed && !!selectedArrival && showCheckout && !alternative && message==="Delivery estimate ready."}>
+                    <section className={styles.card} aria-labelledby="manual-location" hidden={reviewedDestination || (modernDelivery && !scheduleOnly && !locationOnly && locationConfirmed && !!selectedArrival && showCheckout && !alternative && message==="Delivery estimate ready.")}>
                         {chooseLocationFirst && mapOpen && !modernDelivery && <div className={styles.pickerMap}>{locationMap}</div>}
                         <h2 id="manual-location">{locationConfirmed ? "Delivery details" : "Where should we deliver?"}</h2>
                         {locationConfirmed && !modernDelivery && <div className={styles.addressSummary}>
@@ -1680,6 +1686,7 @@ function DeliveryFlow() {
                             </select>
                         </>}
                         {features.deliveryAddressBoundaries && <div className={styles.locationOptions}>
+                            {modernDelivery && !devicePoint && <p className={styles.hint}>Choose the doorstep or entrance. We’ll check whether we can deliver there.</p>}
                             <div className={styles.actions}>
                                 <button type="button" className={styles.mapAction} aria-expanded={mapOpen} disabled={savingPin || pending || (mapOpen && pinNeedsConfirmation)}
                                     onClick={() => setMapOpen(!mapOpen)}>{mapOpen ? "Close map" : pinNeedsConfirmation ? "Review map pin" : "Choose on map"}</button>

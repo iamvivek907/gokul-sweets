@@ -84,7 +84,7 @@ export default function Header() {
                         <T text="Fresh sweets. Happier moments." /></p>
 
 
-                    <h1
+                    <p
                         className="
                             truncate
                             text-lg
@@ -94,7 +94,7 @@ export default function Header() {
                             sm:text-xl
                         "
                     >
-                        <T text="Gokul Sweets" /></h1>
+                        <T text="Gokul Sweets" /></p>
 
                 <LinkFeedback href="/" /></Link>}
 

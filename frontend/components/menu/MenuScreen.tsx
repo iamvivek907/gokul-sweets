@@ -47,7 +47,6 @@ import {groupMenuProducts} from "@/lib/menuGroups";
 import Link from "next/link";
 import {useSearchParams} from "next/navigation";
 import BranchMenuGallery from "@/components/menu/BranchMenuGallery";
-import BranchRatingSummary from "@/components/branch/BranchRatingSummary";
 import BranchMenuAppearance from "@/components/menu/BranchMenuAppearance";
 import NewBranchItems from "@/components/menu/NewBranchItems";
 import {useDeliveryMenuPreview} from "@/hooks/useDeliveryMenuPreview";
@@ -1405,7 +1404,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
     }
 
 
-    if (isLoading) return <section className="menu-loading-shell" aria-label={translate("Loading menu")}><h1><T text="Your branch menu"/></h1><BrandLoading compact className="customer-menu-loading" label="Loading menu" detail="Loading dishes. Your cart and pickup are saved."/><ProductSkeletonGrid/></section>;
+    if (isLoading) return <section className="menu-loading-shell" aria-label={translate("Loading menu")} aria-busy="true">{groupedMenu ? <div className="customer-menu-loading menu-inline-loading" role="status"><h1><T text="Loading menu"/></h1><p><T text="Loading dishes. Your cart is saved."/></p></div> : <><h1><T text="Your branch menu"/></h1><BrandLoading compact className="customer-menu-loading" label="Loading menu" detail="Loading dishes. Your cart and pickup are saved."/></>}<ProductSkeletonGrid/></section>;
 
     return (
         <MenuExperience branchId={branch?.id} products={allProducts} enabled={groupedMenu}>
@@ -1610,11 +1609,9 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 </header>}
 
 
-                {branchTab === "menu" && mobileFeatures?.branchExperience && (mobileFeatures.futuristicStorefrontV2 || mobileFeatures.checkoutExperienceV2) && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
                 {menuRefreshNotice&&<aside className="menu-refresh-notice" role="status"><T text={menuRefreshNotice}/><button type="button" onClick={retryMenu}><T text="Try again"/></button></aside>}
                 {groupedMenu&&!!appearance?.banners.length&&<div className="menu-leading-campaign"><MenuCampaignBanners {...campaignControls} banners={appearance.banners} categories={categories} onSelect={id => {jumpMenuCategory(id);setBrowseCategory({branchId:branch.id,id});}} compact={phoneMenu}/></div>}
                 <MenuToolbar enabled={phoneMenu}>
-                {!mobileFeatures?.smartAvailability&&(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)&&<button type="button" className="menu-pickup-help menu-standalone-help ordering-tour-replay" aria-label={translate("How to order")} onClick={()=>window.dispatchEvent(new Event(OPEN_ORDERING_TOUR))}><span aria-hidden="true">?</span><T text="How to order"/></button>}
                 {deliveryMode && deliveryPreview.complete && deliveryPreview.ids && items.some(item=>!deliveryPreview.ids?.has(item.product.id)) && <div className="menu-delivery-status" role="status">
                     <T text="Some items in your cart are unavailable for this delivery."/>{" "}
                     <Link href="/delivery/check"><T text="Review cart"/></Link>
@@ -1638,6 +1635,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                     "
                 >
 
+                    <div className="menu-search-row">
                     <MenuSearch key={branch.id} enhanced={groupedMenu} products={catalogForResults} branchId={branch.id} topOnTap={phoneMenu}
                         orderableIds={menuOrderableIds}
                         onSelectProduct={groupedMenu?goToSearchDish:undefined}
@@ -1652,6 +1650,8 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                             setSearch(value);
                         }}
                     />
+                    {!mobileFeatures?.smartAvailability&&(mobileFeatures?.futuristicStorefrontV2||mobileFeatures?.checkoutExperienceV2)&&<button type="button" className="menu-pickup-help menu-standalone-help ordering-tour-replay" aria-label={translate("How to order")} title={translate("How to order")} onClick={()=>window.dispatchEvent(new Event(OPEN_ORDERING_TOUR))}><span aria-hidden="true">?</span><span className="menu-help-label"><T text="How to order"/></span></button>}
+                    </div>
 
 
                     {groupedMenu&&!phoneMenu&&<button type="button" className="menu-saved-filter" aria-pressed={savedOnly} onClick={()=>changeMenuSelection({saved:!savedOnly})}><T text="Saved"/></button>}

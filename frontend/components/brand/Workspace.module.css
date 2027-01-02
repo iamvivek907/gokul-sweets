@@ -6,3 +6,11 @@
 :global(.future-storefront[data-customer-design=reference]) :is(.panel,.field input,.field select,.field textarea){background:#fff;border-color:#e9e3ec;color:#0c1029}
 :global(.future-storefront[data-customer-design=reference]) :is(.primary,.button){background:#8f1838;color:#fff;border-radius:12px}
 :global(.future-storefront[data-customer-design=reference]) :is(.help,.badge){color:#596579}
+
+/* Public careers CTA must participate in flow, not be an inline padded box over the paragraph. */
+:global(.future-storefront[data-customer-design=reference]) .hero .button {
+    display:inline-flex;align-items:center;justify-content:center;
+    min-height:44px;margin-top:16px;max-width:100%;white-space:normal;
+}
+:global(.future-storefront[data-customer-design=reference]) .hero .button:active {background:#68102a;color:#fff;}
+:global(.future-storefront[data-customer-design=reference]) .hero h1 {overflow-wrap:anywhere;}

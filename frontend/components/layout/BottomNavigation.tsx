@@ -1,5 +1,5 @@
 "use client";
-import {usesDirectOrderingHome} from "@/lib/entryIntent";
+import {customerHomeDestination} from "@/lib/entryIntent";
 import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useTranslation} from "@/lib/language";
 import LinkFeedback from "@/components/common/LinkFeedback";
@@ -98,7 +98,7 @@ export default function BottomNavigation() {
     const phone = usePhoneViewport();
     // Use the same phone destinations and icons throughout the enabled customer app.
     const referenceMenu = modern && phone === true;
-    const visibleItems = referenceMenu ? items.filter(item => item.icon !== "cart") : items;
+    const visibleItems = items;
     useEffect(()=>{
         if(!modern||checkoutExperienceV2&&pathname.startsWith("/checkout/"))return;
         let active=true,lastY=window.scrollY;
@@ -120,9 +120,7 @@ export default function BottomNavigation() {
     },[pathname,modern,checkoutExperienceV2]);
 
     const selectedBranch = useSelectedBranch().branch;
-    const homeHref = !usesDirectOrderingHome(features) && features?.branchExperience === true
-        ? selectedBranch ? `/branches/${selectedBranch.id}` : "/branches"
-        : "/";
+    const homeHref = customerHomeDestination(features, selectedBranch?.id).href;
 
 
     const {

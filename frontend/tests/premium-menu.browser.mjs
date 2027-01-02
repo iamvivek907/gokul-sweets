@@ -60,18 +60,18 @@ try{for(const width of [320,390,640,1024]){
  await mkdir(screenshotDir,{recursive:true});await page.screenshot({path:`${screenshotDir}/reference-empty-${width}.png`});
  const nav=page.getByRole('navigation',{name:'Primary navigation'});
  await page.waitForFunction(()=>document.querySelector('.customer-bottom-navigation')?.dataset.referenceMenu==='true');
- assert.deepEqual(await nav.locator('a').evaluateAll(nodes=>nodes.map(node=>node.dataset.navIcon)),['home','menu','orders','profile']);
+ assert.deepEqual(await nav.locator('a').evaluateAll(nodes=>nodes.map(node=>node.dataset.navIcon)),['home','menu','cart','orders','profile']);
  assert.equal(await nav.locator('[data-nav-icon=menu]').getAttribute('aria-current'),'page');
  const navBox=await nav.boundingBox();assert.equal(navBox.x,0);assert.equal(navBox.width,width);assert.equal(await nav.evaluate(node=>getComputedStyle(node).borderRadius),'0px');
  for(const link of await nav.locator('a').all()){
   assert.equal(await link.evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
-  assert.equal(await link.locator('span').first().evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await link.locator('span').first().evaluate(node=>getComputedStyle(node).backgroundColor),await link.getAttribute('aria-current')==='page'?'rgb(248, 233, 237)':'rgba(0, 0, 0, 0)');
   assert.ok((await link.boundingBox()).height>=44);
  }
  assert.equal(await nav.locator('[data-nav-icon=menu] svg rect').count(),4);
  assert.equal(await nav.locator('[data-nav-icon=orders] svg rect').count(),1);
  assert.equal(await nav.locator('[data-nav-icon=menu] svg').evaluate(node=>getComputedStyle(node).stroke),'rgb(152, 12, 49)');
- assert.equal(await nav.locator('[data-nav-icon=profile] svg').evaluate(node=>getComputedStyle(node).stroke),'rgb(100, 112, 128)');
+ assert.equal(await nav.locator('[data-nav-icon=profile] svg').evaluate(node=>getComputedStyle(node).stroke),'rgb(85, 75, 80)');
  await mkdir(screenshotDir,{recursive:true});await nav.screenshot({path:`${screenshotDir}/navigation-${width}.png`});
  const rasgulla=page.locator('#gokul-product-1');await rasgulla.getByRole('button',{name:'Add Rasgulla to cart',exact:true}).click();await rasgulla.getByRole('group',{name:'Rasgulla quantity: 1',exact:true}).waitFor();
  const dock=page.locator('.gokul-floating-cart');

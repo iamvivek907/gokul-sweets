@@ -236,8 +236,209 @@
 .future-storefront[data-customer-design=reference] .storefront-fulfilment-address > span:nth-child(2) {
     line-height:1.35;
 }
+
+/* Keep reviews in the active storefront; consistent action and reading surfaces. */
+.future-storefront[data-customer-design=reference] .customer-branch-rating {text-align:start;cursor:pointer;}
+.future-storefront .customer-reviews-summary {
+    display:flex; gap:14px; align-items:center; padding:14px;
+    border:1px solid #e6dce0; border-radius:14px; background:#fff; color:#171717;
+}
+.future-storefront .customer-reviews-score {
+    color:#166534; font-size:24px; font-weight:750; flex:none;
+}
+.future-storefront .customer-reviews-score small {font-size:13px;color:#52525b;}
+.future-storefront .customer-reviews-summary p {font-size:14px;color:#52525b;margin:3px 0 0;}
+.future-storefront .customer-reviews-filters {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;}
+.future-storefront .customer-reviews-filters button {
+    border:1px solid #8b7980; border-radius:999px; min-height:44px; min-width:44px;
+    padding:8px 12px; color:#171717; background:#fff; font-weight:650;
+}
+.future-storefront .customer-reviews-filters button[aria-pressed=true] {background:#980c31;color:#fff;border-color:#980c31;}
+.future-storefront .customer-reviews-filters button:focus-visible {outline:2px solid #980c31;outline-offset:2px;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-tabs {padding:4px;gap:4px;border-radius:14px;background:#f4f0f1;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-tabs > * {min-height:46px;border-radius:10px;font-weight:700;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-tabs > [aria-current=true] {background:#980c31;color:#fff;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-address {background:#fff;border-color:#d9cbd0;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-address > svg {color:#980c31;flex:none;}
+
+/* Ordering home and menu loading share the finished page's content edges. */
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .storefront-fulfilment {max-width:none;}
+.future-storefront[data-customer-design=reference] .menu-loading-shell {
+    max-width:1760px;padding:16px clamp(.75rem,2vw,1.5rem);
+}
+.future-storefront[data-customer-design=reference] .menu-inline-loading {
+    padding:12px 0; margin-bottom:8px; color:var(--ux-ink);
+}
+.future-storefront[data-customer-design=reference] .menu-inline-loading h1 {margin:0;font-size:22px;line-height:1.3;}
+.future-storefront[data-customer-design=reference] .menu-inline-loading p {margin:4px 0 0;color:var(--ux-muted);font-size:14px;}
+.future-storefront[data-customer-design=reference] .product-skeleton-grid > div {
+    border-radius:14px;border-color:#e6dce0;min-width:0;
+}
+.future-storefront[data-customer-design=reference] .product-skeleton-grid .animate-pulse {background:#ede9eb;max-width:100%;}
 @media(max-width:640px) {
-    .future-storefront[data-customer-design=reference] .menu-products-first > .customer-branch-rating {
-        width:calc(100% - 24px); margin-inline:auto;
+    .future-storefront[data-customer-design=reference] .product-skeleton-grid > div {flex-direction:row-reverse;min-height:124px;}
+    .future-storefront[data-customer-design=reference] .product-skeleton-grid > div > div:first-child {width:104px;min-height:124px;}
+    .future-storefront[data-customer-design=reference] .product-skeleton-grid > div > div:last-child {padding:10px;}
+}
+@media(prefers-reduced-motion:reduce) {
+    .future-storefront[data-customer-design=reference] .product-skeleton-grid .animate-pulse {animation:none;}
+}
+
+/* Account and notifications use the same reading surface and affordances as checkout. */
+.future-storefront[data-customer-design=reference] .account-cover {
+    background:#fff; border-color:#e4d9dd; border-radius:16px;
+}
+.future-storefront[data-customer-design=reference] .account-cover button {
+    display:inline-flex;align-items:center;justify-content:center;min-height:44px;
+    padding:8px 14px;border:1px solid var(--ux-outline);border-radius:10px;
+    color:var(--ux-primary)!important;background:#fff;font-size:14px;font-weight:700;
+}
+.future-storefront[data-customer-design=reference] .account-cover button:active {
+    background:var(--ux-selected);color:var(--ux-pressed)!important;
+}
+.future-storefront[data-customer-design=reference] .account-cover button:focus-visible {
+    outline:2px solid var(--ux-primary);outline-offset:2px;
+}
+.future-storefront[data-customer-design=reference][data-customer-route="/notifications"] .customer-notifications {
+    background:#fff;color:var(--ux-ink);width:100%;
+}
+.future-storefront[data-customer-design=reference] .notification-toolbar-actions :is(button,summary) {
+    min-height:44px;color:var(--ux-ink);background:white;border-color:var(--ux-outline);
+}
+.future-storefront[data-customer-design=reference] .notification-toolbar-actions button:disabled {
+    background:var(--ux-disabled);color:var(--ux-muted);opacity:1;
+}
+.future-storefront[data-customer-design=reference] .notification-view-switch button[aria-pressed=true] {
+    background:var(--ux-primary);color:white;
+}
+.future-storefront[data-customer-design=reference] .customer-notification-inbox :is(button,summary,input):focus-visible {
+    outline:2px solid var(--ux-primary);outline-offset:2px;
+}
+
+
+/* The rating belongs to the branch identity on Home, not above the food catalogue. */
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating {
+    width:auto; flex:none; gap:5px; padding:6px 9px; margin:0; min-height:44px;
+    border-radius:10px; background:#fff;
+}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-score {font-size:14px;}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-copy {font-size:12px;flex:none;}
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-arrow {font-size:18px;}
+
+/* Give browsing controls one row; leave the search overlay and tour independently accessible. */
+.menu-search-row {display:contents;}
+.future-storefront[data-customer-design=reference] .menu-search-row {
+    display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;
+}
+.future-storefront[data-customer-design=reference] .menu-search-row > .menu-search {flex:1;min-width:0;}
+.future-storefront[data-customer-design=reference] .menu-search-row > .menu-standalone-help {
+    flex:none;align-self:flex-start;margin:0;height:52px;min-height:44px;white-space:nowrap;
+}
+@media(max-width:640px) {
+    .future-storefront[data-customer-design=reference] .menu-search-row > .menu-standalone-help {
+        width:44px;padding:0;justify-content:center;font-size:20px;white-space:normal;
     }
+    .future-storefront[data-customer-design=reference] .menu-search-row .menu-help-label {
+        position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+    }
+    .future-storefront[data-customer-design=reference] .storefront-fulfilment-address {min-height:56px;padding:9px 12px;}
+    .future-storefront[data-customer-design=reference] .storefront-arrival {padding:7px 9px;}
+    .future-storefront[data-customer-design=reference] .gokul-editorial-home .storefront-fulfilment-time a {min-height:44px;}
+}
+
+/* Owner-approved premium customer pass. Preserve the flag-off design and all
+   server-confirmed availability, identity, cart and payment states. */
+.future-storefront[data-customer-design=reference] {
+    --ux-muted: #554b50;
+    --customer-muted: #554b50;
+    --customer-ink: #242024;
+    --customer-line: #e7ded9;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating,
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating {
+    width: auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center;
+    flex: 0 1 auto; flex-wrap: wrap; column-gap: 5px; row-gap: 0; justify-content: flex-start;
+    padding: 0 2px; min-height: 44px; margin: 0; background: #fff;
+    border: 0; border-radius: 6px; box-shadow: none;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-score,
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-score {color: #166534; font-size: 15px; font-weight: 750;}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-copy,
+.future-storefront[data-customer-design=reference] .gokul-editorial-home .customer-branch-rating-copy {
+    color: #554b50; text-decoration: underline; text-underline-offset: 3px; font-size: 13px; flex: 0 1 auto;
+}
+.future-storefront[data-customer-design=reference] .customer-reviews-summary {
+    padding: 8px 0 14px; border: 0; border-bottom: 1px solid #e7ded9; border-radius: 0; gap: 16px;
+}
+.future-storefront[data-customer-design=reference] .customer-reviews-score {font-size: 38px; line-height: 1; letter-spacing: -.04em;}
+.future-storefront[data-customer-design=reference] .customer-reviews-score small {font-size: 16px; color: #554b50;}
+.future-storefront[data-customer-design=reference] .customer-reviews-summary p {color: #554b50; font-size: 14px;}
+.future-storefront[data-customer-design=reference] .customer-reviews-sheet #branch-customer-reviews > div {gap: 0; grid-template-columns: minmax(0,1fr);}
+.future-storefront[data-customer-design=reference] .customer-reviews-sheet #branch-customer-reviews figure {border: 0; border-bottom: 1px solid #e7ded9; border-radius: 0; background: #fff; box-shadow: none; padding: 16px 0;}
+.future-storefront[data-customer-design=reference] .customer-reviews-sheet #branch-customer-reviews blockquote {color: #242024; font-size: 15px; line-height: 1.5;}
+.future-storefront[data-customer-design=reference] .customer-reviews-sheet #branch-customer-reviews figcaption small {color: #554b50; font-size: 12px;}
+
+/* Home is the one place with the two prominent ordering choices. Menu keeps
+   a compact shared-method summary and the alternate method in reach. */
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=home] .storefront-fulfilment-tabs {
+    background: #f7f4f1; border-color: #dacdc8; border-radius: 14px; padding: 3px;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=home] .storefront-fulfilment-tabs > * {font-size: 15px; min-height: 44px;}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=context] .storefront-fulfilment-tabs {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; background: #faf6f1;
+    border: 1px solid #e5dcd8; border-radius: 14px; padding: 2px 10px; min-height: 48px;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=context] .storefront-fulfilment-tabs > [aria-current=true] {
+    order: -2; font-weight: 750; font-size: 14px; color: #242024; background: transparent; padding: 0;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=context] .storefront-fulfilment-tabs > :is(a,button) {
+    margin-inline-start: auto; padding: 4px 8px; font-size: 13px; min-height: 44px; color: #980c31; text-decoration: underline; text-underline-offset: 3px;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment[data-fulfilment-layout=context] .storefront-fulfilment-tabs > .storefront-fulfilment-branch {
+    order: -1; display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; min-height: 0; color: #554b50;
+    font-size: 13px; font-weight: 600; text-align: start; overflow-wrap: anywhere;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-branch svg {width: 17px; height: 17px; color: #980c31; flex: none;}
+.future-storefront[data-customer-design=reference] .ux-checkout-context {
+    width: calc(100% - 32px); display: flex; align-items: center; gap: 10px;
+    margin: 10px auto 6px; padding: 9px 12px; background: #faf6f1; color: #242024; border: 1px solid #e5dcd8; border-radius: 15px;
+}
+.future-storefront[data-customer-design=reference] .ux-checkout-context-icon {display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 12px; color: #980c31; background: #fff;}
+.future-storefront[data-customer-design=reference] .ux-checkout-context-copy {display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere;}
+.future-storefront[data-customer-design=reference] .ux-checkout-context-copy small {color: #554b50; font-size: 12px; line-height: 1.4;}
+.future-storefront[data-customer-design=reference] .ux-checkout-context-copy strong {color: #242024; font-size: 14px; line-height: 1.35;}
+.future-storefront[data-customer-design=reference] .ux-checkout-context a {
+    display: flex; align-items: center; min-height: 44px; max-width: 42%; color: #980c31; font-size: 13px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px;
+}
+
+/* One search language across Home, Menu and the real suggestion dialog. */
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-input {
+    background: #f7f4f1; border-radius: 15px; box-shadow: none;
+}
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-input input {
+    background: #f7f4f1!important; color: #242024; border: 1px solid #d8cdc8!important; border-radius: 15px;
+}
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-input input:focus {border-color: #980c31!important;}
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-input:focus-within {box-shadow: 0 0 0 2px #980c31;}
+.future-storefront[data-customer-design=reference] .menu-search-premium input::placeholder,
+.future-storefront[data-customer-design=reference] .menu-search-premium :is(.menu-search-example,.menu-search-example-word,.menu-search-result-copy small) {color: #554b50; opacity: 1;}
+.future-storefront[data-customer-design=reference] .menu-search-premium :is(.menu-search-modern-icon,.menu-search-clear,.menu-search-result-arrow) {color: #980c31;}
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-suggestions > p {color: #554b50; font-size: 12px;}
+.future-storefront[data-customer-design=reference] .menu-search-premium .menu-search-result-copy small {font-size: 12px;}
+
+/* Readable navigation, cart access even when empty, and a visible active state. */
+.future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon] {--nav-ink: #554b50; color: var(--nav-ink)!important;}
+.future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon][aria-current=page] {--nav-ink: #980c31; --nav-tint: #f8e9ed;}
+.future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon=cart] > span > span {background: #980c31!important; color: #fff!important;}
+.future-storefront[data-customer-design=reference] .mobile-empty-cart .mobile-empty-cart-action,
+.future-storefront[data-customer-design=reference] .empty-cart-card a {background: #980c31!important; color: #fff!important;}
+.future-storefront[data-customer-design=reference] .mobile-empty-cart p {color: #554b50;}
+.future-storefront[data-customer-design=reference] .gokul-menu-product-card :is(.menu-product-caption,.menu-group-caption) {color: #554b50;}
+.future-storefront[data-customer-design=reference] .gokul-menu-product-card :is(button.product-card-controls,.product-card-controls>button):disabled {color: #515a54!important;}
+.future-storefront[data-customer-design=reference] .mobile-checkout-pay > button:enabled {background: var(--customer-action)!important; color: #fff!important;}
+@media(max-width:640px) {
+    .future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon] {font-size: 12px; font-weight: 600;}
+    .future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon][aria-current=page] {font-weight: 750;}
+    .future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon][aria-current=page] > span:first-child {width: 38px; border-radius: 9px; background: #f8e9ed!important;}
+    .future-storefront[data-customer-design=reference][data-customer-route] .customer-bottom-navigation a[data-nav-icon] > span:nth-child(2) {line-height: 15px;}
 }
