@@ -314,7 +314,7 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
                     role);
             jdbc.update(
                     "INSERT INTO staff_native_push_devices(session_id,platform,token) VALUES"
-                        + " (?,'ANDROID',?)",
+                            + " (?,'ANDROID',?)",
                     otherDevice,
                     "other-token-" + UUID.randomUUID());
             UUID otherAlert =
