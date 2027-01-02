@@ -1205,6 +1205,7 @@ public final class MainActivity extends Activity {
         worker.execute(
                 () -> {
                     String result = null;
+                    JSONArray resolvedIds = null;
                     String error = "Response uncertain. Refresh and retry the same decision.";
                     boolean definitiveFailure = false;
                     boolean expired = false;
@@ -1214,14 +1215,15 @@ public final class MainActivity extends Activity {
                                         .put("action", attempt.action())
                                         .put("reason", attempt.reason());
                         try {
-                            result =
+                            var response =
                                     PrivateApi.request(
                                                     path + "/decision",
                                                     "POST",
                                                     token,
                                                     body,
-                                                    attempt.id())
-                                            .getString("state");
+                                                    attempt.id());
+                            result = response.getString("state");
+                            resolvedIds = response.optJSONArray("resolvedNotificationIds");
                         } catch (PrivateApi.Rejected rejected) {
                             if (rejected.status == 401) {
                                 expired = true;
@@ -1233,15 +1235,15 @@ public final class MainActivity extends Activity {
                                         "Your decision was rejected. Check branch access and the"
                                                 + " current order state.";
                             } else {
-                                result =
-                                        PrivateApi.request(path, "GET", token, null, null)
-                                                .getString("state");
+                                var response = PrivateApi.request(path, "GET", token, null, null);
+                                result = response.getString("state");
+                                resolvedIds = response.optJSONArray("resolvedNotificationIds");
                             }
                         } catch (Exception uncertain) {
-                            var current =
-                                    PrivateApi.request(path, "GET", token, null, null)
-                                            .getString("state");
+                            var response = PrivateApi.request(path, "GET", token, null, null);
+                            var current = response.getString("state");
                             if (!"PENDING".equals(current)) result = current;
+                            resolvedIds = response.optJSONArray("resolvedNotificationIds");
                         }
                     } catch (PrivateApi.Rejected rejected) {
                         expired = rejected.status == 401;
@@ -1250,6 +1252,7 @@ public final class MainActivity extends Activity {
                     }
                     boolean sessionExpired = expired;
                     String state = result;
+                    JSONArray notificationIds = resolvedIds;
                     String feedback = error;
                     boolean rejected = definitiveFailure;
                     runOnUiThread(
@@ -1264,7 +1267,10 @@ public final class MainActivity extends Activity {
                                 if (state != null && !"PENDING".equals(state) || rejected)
                                     attempts.remove(order);
                                 refresh.setEnabled(true);
-                                if (state != null && !"PENDING".equals(state)) loadQueue();
+                                if (state != null && !"PENDING".equals(state)) {
+                                    StaffNotifications.clearResolved(this, notificationIds);
+                                    loadQueue();
+                                }
                                 else {
                                     status.setText(feedback);
                                     if (!rejected) {

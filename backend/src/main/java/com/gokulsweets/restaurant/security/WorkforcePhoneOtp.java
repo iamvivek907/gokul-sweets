@@ -42,7 +42,7 @@ public class WorkforcePhoneOtp {
     public record Challenge(UUID challenge) {}
 
     /** Registration displayed to an authenticated owner only. */
-    public record Registration(String phone) {}
+    public record Registration(String phone, long revision) {}
 
     /** Checks release configuration and the separately scoped mobile role. */
     private ConsentEnvironment environment(String role) {
@@ -107,28 +107,47 @@ public class WorkforcePhoneOtp {
                 MethodTiming.start(WorkforcePhoneOtp.class, "registration(String,long,long)");
         try {
             authorize(role, branch);
-            var values =
-                    jdbc.queryForList(
-                            """
-SELECT phone FROM workforce_otp_members WHERE role=? AND branch_id=? AND active
- AND coalesce(staff_id,rider_id)=?
-""",
-                            String.class,
-                            role,
-                            branch,
-                            account);
-            return new Registration(values.isEmpty() ? "" : values.getFirst());
+            return currentRegistration(role, branch, account);
         } finally {
             MethodTiming.finish(started, WorkforcePhoneOtp.class, "registration(String,long,long)");
+        }
+    }
+
+    /** Reads the phone and account-wide revision in a single snapshot, including other branches. */
+    private Registration currentRegistration(String role, long branch, long account) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class, "currentRegistration(String,long,long)");
+        try {
+            String table = "staff".equals(role) ? "staff_users" : "delivery_pilot_riders";
+            return jdbc
+                    .query(
+                            "SELECT coalesce(m.phone,''),u.workforce_otp_revision FROM "
+                                    + table
+                                    + " u LEFT JOIN workforce_otp_members m ON"
+                                    + " coalesce(m.staff_id,m.rider_id)=u.id AND m.role=?"
+                                    + " AND m.branch_id=? AND m.active WHERE u.id=?",
+                            (rs, row) -> new Registration(rs.getString(1), rs.getLong(2)),
+                            role,
+                            branch,
+                            account)
+                    .stream()
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        } finally {
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtp.class, "currentRegistration(String,long,long)");
         }
     }
 
     /**
      * Registers, changes or removes a phone and invalidates its old mobile credentials atomically.
      */
-    public Registration register(String role, long branch, long account, String input) {
+    public Registration register(
+            String role, long branch, long account, String input, Long expectedRevision) {
         final long started =
-                MethodTiming.start(WorkforcePhoneOtp.class, "register(String,long,long,String)");
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class, "register(String,long,long,String,Long)");
         try {
             authorize(role, branch);
             if (input == null)
@@ -138,6 +157,11 @@ SELECT phone FROM workforce_otp_members WHERE role=? AND branch_id=? AND active
             return transactions.execute(
                     status -> {
                         lockAccount(role, account);
+                        var current = currentRegistration(role, branch, account);
+                        if (expectedRevision == null || expectedRevision != current.revision())
+                            throw new ResponseStatusException(
+                                    HttpStatus.CONFLICT,
+                                    "Mobile registration changed. Reload before saving.");
                         boolean eligible =
                                 Boolean.TRUE.equals(
                                         jdbc.queryForObject(
@@ -171,7 +195,7 @@ WHERE role=? AND coalesce(staff_id,rider_id)=? AND active AND branch_id=? AND ph
                                                 role,
                                                 account,
                                                 branch,
-                                                number))) return new Registration(number);
+                                                number))) return current;
                         var old =
                                 jdbc.queryForList(
                                         """
@@ -219,11 +243,21 @@ VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                                 throw new ResponseStatusException(
                                         HttpStatus.CONFLICT, "Phone already registered");
                         }
-                        return new Registration(number);
+                        if (!old.isEmpty() || !number.isEmpty()) {
+                            String table =
+                                    "staff".equals(role) ? "staff_users" : "delivery_pilot_riders";
+                            jdbc.update(
+                                    "UPDATE "
+                                            + table
+                                            + " SET workforce_otp_revision=workforce_otp_revision+1"
+                                            + " WHERE id=?",
+                                    account);
+                        }
+                        return currentRegistration(role, branch, account);
                     });
         } finally {
             MethodTiming.finish(
-                    started, WorkforcePhoneOtp.class, "register(String,long,long,String)");
+                    started, WorkforcePhoneOtp.class, "register(String,long,long,String,Long)");
         }
     }
 

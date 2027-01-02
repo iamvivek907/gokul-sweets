@@ -17,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Isolates native push delivery from browser alerts and the kitchen station alarm. */
 @Service
@@ -27,9 +27,11 @@ public class NativeStaffPush {
     private final StaffOrderAlerts alerts;
     private final NativePushTransport transport;
     private final JdbcTemplate jdbc;
-    private final AtomicBoolean running = new AtomicBoolean();
+    private static final int WORKERS = 3;
+    private final AtomicInteger running = new AtomicInteger();
     private final ExecutorService sender =
-            Executors.newSingleThreadExecutor(
+            Executors.newFixedThreadPool(
+                    WORKERS,
                     runnable -> {
                         Thread thread = new Thread(runnable, "native-staff-push");
                         thread.setDaemon(true);
@@ -64,7 +66,7 @@ AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.perm
 """;
     private static final String ACTIVE_EVENT =
             """
-o.branch_id=s.branch_id AND ((o.order_status='CONFIRMED' AND (e.kind='NEW_ORDER' OR (a.state='PENDING' AND a.deadline>clock_timestamp() AND ((a.stage=0 AND e.kind='ACCEPTANCE_DUE') OR (a.stage=1 AND e.kind='ACCEPTANCE_BACKUP') OR (a.stage=2 AND e.kind='ACCEPTANCE_MANAGER')))))
+o.branch_id=s.branch_id AND ((o.order_status='CONFIRMED' AND ((e.kind='NEW_ORDER' AND (a.order_id IS NULL OR a.state='PENDING')) OR (a.state='PENDING' AND LEAST(a.deadline,a.next_action_at)>clock_timestamp() AND ((a.stage=0 AND e.kind='ACCEPTANCE_DUE') OR (a.stage=1 AND e.kind='ACCEPTANCE_BACKUP') OR (a.stage=2 AND e.kind='ACCEPTANCE_MANAGER')))))
 OR (e.kind='ACCEPTANCE_TIMEOUT' AND a.state='TIMED_OUT'))
 """;
 
@@ -199,18 +201,20 @@ SELECT ?,'TEST' WHERE NOT EXISTS (SELECT 1 FROM staff_native_push_outbox
             if (!sessions.available()
                     || !alerts.enabled()
                     || (!transport.configured("ANDROID") && !transport.configured("IOS"))
-                    || !running.compareAndSet(false, true)) return;
-            try {
-                sender.execute(
-                        () -> {
-                            try {
-                                dispatch();
-                            } finally {
-                                running.set(false);
-                            }
-                        });
-            } catch (java.util.concurrent.RejectedExecutionException stopped) {
-                running.set(false);
+                    || !running.compareAndSet(0, WORKERS)) return;
+            for (int i = 0; i < WORKERS; i++) {
+                try {
+                    sender.execute(
+                            () -> {
+                                try {
+                                    dispatch();
+                                } finally {
+                                    running.decrementAndGet();
+                                }
+                            });
+                } catch (java.util.concurrent.RejectedExecutionException stopped) {
+                    running.decrementAndGet();
+                }
             }
         } finally {
             MethodTiming.finish(started, NativeStaffPush.class, "schedule()");
@@ -253,7 +257,7 @@ JOIN staff_users u ON u.id=s.staff_id JOIN roles r ON r.id=u.role_id
 JOIN branches b ON b.id=s.branch_id JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=e.order_id
 WHERE e.environment=? AND ((e.created_at>=d.registered_at AND e.created_at>clock_timestamp()-interval '2 minutes')
-    OR (a.state='PENDING' AND a.deadline>clock_timestamp() AND
+    OR (a.state='PENDING' AND LEAST(a.deadline,a.next_action_at)>clock_timestamp() AND
        ((e.kind='ACCEPTANCE_DUE' AND a.stage=0) OR (e.kind='ACCEPTANCE_BACKUP' AND a.stage=1)
        OR (e.kind='ACCEPTANCE_MANAGER' AND a.stage=2))))
     AND e.kind IN ('NEW_ORDER','ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER','ACCEPTANCE_TIMEOUT')
@@ -275,15 +279,16 @@ ON CONFLICT(session_id,event_id) DO NOTHING
 UPDATE staff_native_push_outbox SET state='FAILED'
 WHERE state='QUEUED' AND ((created_at<clock_timestamp()-interval '2 minutes'
     AND kind NOT IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER'))
-    OR (failures>=3 AND next_at<=clock_timestamp()))
+    OR (failures>=3 AND next_at<=clock_timestamp() AND kind NOT IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')))
 """);
-            var deliveries =
-                    jdbc.query(
-                            """
+            for (int slot = 0; slot < 6; slot++) {
+                var deliveries =
+                        jdbc.query(
+                                """
 WITH due AS (
     SELECT n.id,d.platform,d.token,
       extract(epoch FROM CASE WHEN n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')
-        THEN LEAST(a.deadline,clock_timestamp()+interval '30 seconds')
+        THEN LEAST(a.deadline,a.next_action_at,clock_timestamp()+interval '30 seconds')
         ELSE clock_timestamp()+interval '90 seconds' END)::bigint AS expires_at
     FROM staff_native_push_outbox n
     JOIN staff_native_push_devices d ON d.session_id=n.session_id
@@ -296,32 +301,34 @@ WITH due AS (
     LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
     WHERE (n.state='QUEUED' OR (n.state='SENT'
       AND n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')))
-      AND n.next_at<=clock_timestamp() AND n.failures<3 AND
+      AND n.next_at<=clock_timestamp() AND (n.failures<3 OR n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')) AND
 """
-                                    + LIVE
-                                    + " AND (n.kind='TEST' OR ("
-                                    + StaffOrderAlerts.ELIGIBLE
-                                    + " AND "
-                                    + ACTIVE_EVENT
-                                    + """
+                                        + LIVE
+                                        + " AND (n.kind='TEST' OR ("
+                                        + StaffOrderAlerts.ELIGIBLE
+                                        + " AND "
+                                        + ACTIVE_EVENT
+                                        + """
     ))
-    ORDER BY (n.kind<>'NEW_ORDER') DESC,n.next_at
-    LIMIT 6 FOR UPDATE OF n SKIP LOCKED
+    ORDER BY (n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')) DESC,
+      CASE WHEN n.kind IN ('ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER') THEN a.next_action_at END NULLS LAST,n.next_at
+    LIMIT 1 FOR UPDATE OF n SKIP LOCKED
 )
-UPDATE staff_native_push_outbox n SET attempts=attempts+1,failures=failures+1,state='QUEUED',
-    next_at=clock_timestamp()+interval '60 seconds'
+UPDATE staff_native_push_outbox n SET attempts=attempts+1,state='QUEUED',
+    next_at=clock_timestamp()+interval '35 seconds'
 FROM due WHERE due.id=n.id RETURNING n.id,n.session_id,due.platform,due.token,n.kind,n.attempts,due.expires_at
 """,
-                            (rs, row) ->
-                                    new Delivery(
-                                            rs.getObject(1, UUID.class),
-                                            rs.getObject(2, UUID.class),
-                                            rs.getString(3),
-                                            rs.getString(4),
-                                            rs.getString(5),
-                                            rs.getInt(6),
-                                            rs.getLong(7)));
-            for (var d : deliveries) {
+                                (rs, row) ->
+                                        new Delivery(
+                                                rs.getObject(1, UUID.class),
+                                                rs.getObject(2, UUID.class),
+                                                rs.getString(3),
+                                                rs.getString(4),
+                                                rs.getString(5),
+                                                rs.getInt(6),
+                                                rs.getLong(7)));
+                if (deliveries.isEmpty()) break;
+                var d = deliveries.getFirst();
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 """
@@ -334,7 +341,7 @@ JOIN staff_native_push_outbox n ON n.session_id=s.id
 LEFT JOIN staff_order_alerts e ON e.id=n.event_id
 LEFT JOIN orders o ON o.id=e.order_id
 LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
-WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEUED' AND
+WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
 """
                                         + LIVE
                                         + " AND (n.kind='TEST' OR ("
@@ -346,7 +353,14 @@ WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEU
                                 d.session(),
                                 d.token(),
                                 d.id(),
-                                d.attempts()))) continue;
+                                d.attempts()))) {
+                    jdbc.update(
+                            "UPDATE staff_native_push_outbox SET next_at=clock_timestamp()+interval"
+                                    + " '2 seconds' WHERE id=? AND attempts=? AND state='QUEUED'",
+                            d.id(),
+                            d.attempts());
+                    continue;
+                }
                 var result =
                         transport.send(
                                 d.platform(),
@@ -364,6 +378,13 @@ WHERE d.session_id=? AND d.token=? AND n.id=? AND n.attempts=? AND n.state='QUEU
                             "UPDATE staff_native_push_outbox SET state='SENT',failures=0,"
                                     + " next_at=clock_timestamp()+interval '25 seconds' WHERE id=?"
                                     + " AND attempts=?",
+                            d.id(),
+                            d.attempts());
+                } else {
+                    jdbc.update(
+                            "UPDATE staff_native_push_outbox SET failures=failures+1,"
+                                + " next_at=clock_timestamp()+interval '5 seconds' WHERE id=? AND"
+                                + " attempts=? AND state='QUEUED'",
                             d.id(),
                             d.attempts());
                 }

@@ -17,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Rider-specific generic notification outbox; no address, order number or payout leaves the API.
@@ -29,9 +29,11 @@ public class RiderOfferPush {
     private final DeliveryTrips trips;
     private final NativePushTransport transport;
     private final JdbcTemplate jdbc;
-    private final AtomicBoolean running = new AtomicBoolean();
+    private static final int WORKERS = 3;
+    private final AtomicInteger running = new AtomicInteger();
     private final ExecutorService worker =
-            Executors.newSingleThreadExecutor(
+            Executors.newFixedThreadPool(
+                    WORKERS,
                     r -> {
                         var t = new Thread(r, "rider-offer-push");
                         t.setDaemon(true);
@@ -146,18 +148,20 @@ WHERE p.rider_id=? AND p.credential_hash=d.token_hash AND NOT d.revoked
         try {
             if (!trips.available()
                     || (!transport.configured("ANDROID") && !transport.configured("IOS"))
-                    || !running.compareAndSet(false, true)) return;
-            try {
-                worker.execute(
-                        () -> {
-                            try {
-                                dispatch();
-                            } finally {
-                                running.set(false);
-                            }
-                        });
-            } catch (RejectedExecutionException stopped) {
-                running.set(false);
+                    || !running.compareAndSet(0, WORKERS)) return;
+            for (int i = 0; i < WORKERS; i++) {
+                try {
+                    worker.execute(
+                            () -> {
+                                try {
+                                    dispatch();
+                                } finally {
+                                    running.decrementAndGet();
+                                }
+                            });
+                } catch (java.util.concurrent.RejectedExecutionException stopped) {
+                    running.decrementAndGet();
+                }
             }
         } finally {
             MethodTiming.finish(started, RiderOfferPush.class, "schedule()");
@@ -187,40 +191,42 @@ JOIN branches b ON b.id=t.branch_id WHERE
             jdbc.update(
                     """
 UPDATE rider_offer_push_outbox n SET state='FAILED' FROM delivery_trips t
-WHERE t.id=n.trip_id AND n.state IN ('QUEUED','SENT') AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp() OR (n.failures>=3 AND n.next_at<=clock_timestamp()))
+WHERE t.id=n.trip_id AND n.state IN ('QUEUED','SENT') AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp())
 """);
-            var due =
-                    jdbc.query(
-                            """
+            for (int slot = 0; slot < 6; slot++) {
+                var due =
+                        jdbc.query(
+                                """
 WITH due AS (
 SELECT n.trip_id,t.rider_id,p.platform,p.token,extract(epoch FROM t.offer_expires_at)::bigint expires_at
 FROM rider_offer_push_outbox n JOIN delivery_trips t ON t.id=n.trip_id
 JOIN rider_push_devices p ON p.rider_id=t.rider_id JOIN rider_devices d ON d.rider_id=p.rider_id
 JOIN delivery_pilot_riders r ON r.id=t.rider_id JOIN branches b ON b.id=t.branch_id
-WHERE n.state IN ('QUEUED','SENT') AND n.failures<3 AND n.next_at<=clock_timestamp() AND
+WHERE n.state IN ('QUEUED','SENT') AND n.next_at<=clock_timestamp() AND
 """
-                                    + LIVE
-                                    + """
-ORDER BY t.offer_expires_at LIMIT 6 FOR UPDATE OF n SKIP LOCKED)
-UPDATE rider_offer_push_outbox n SET attempts=attempts+1,failures=failures+1,state='QUEUED',next_at=clock_timestamp()+interval '8 seconds'
+                                        + LIVE
+                                        + """
+ORDER BY t.offer_expires_at LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+UPDATE rider_offer_push_outbox n SET attempts=attempts+1,state='QUEUED',next_at=clock_timestamp()+interval '35 seconds'
 FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platform,due.token,due.expires_at,n.attempts
 """,
-                            (rs, row) ->
-                                    new Delivery(
-                                            rs.getObject(1, UUID.class),
-                                            rs.getLong(2),
-                                            rs.getString(3),
-                                            rs.getString(4),
-                                            rs.getLong(5),
-                                            rs.getInt(6)));
-            for (var d : due) {
+                                (rs, row) ->
+                                        new Delivery(
+                                                rs.getObject(1, UUID.class),
+                                                rs.getLong(2),
+                                                rs.getString(3),
+                                                rs.getString(4),
+                                                rs.getLong(5),
+                                                rs.getInt(6)));
+                if (due.isEmpty()) break;
+                var d = due.getFirst();
                 if (!Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 """
 SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN rider_push_devices p ON p.rider_id=t.rider_id
 JOIN rider_devices d ON d.rider_id=p.rider_id JOIN delivery_pilot_riders r ON r.id=t.rider_id
 JOIN branches b ON b.id=t.branch_id JOIN rider_offer_push_outbox n ON n.trip_id=t.id
-WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED' AND
+WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
 """
                                         + LIVE
                                         + ")",
@@ -228,7 +234,14 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                                 d.trip(),
                                 d.token(),
                                 d.platform(),
-                                d.attempts()))) continue;
+                                d.attempts()))) {
+                    jdbc.update(
+                            "UPDATE rider_offer_push_outbox SET next_at=clock_timestamp()+interval"
+                                + " '2 seconds' WHERE trip_id=? AND attempts=? AND state='QUEUED'",
+                            d.trip(),
+                            d.attempts());
+                    continue;
+                }
                 var result =
                         transport.sendRider(
                                 d.platform(), d.token(), d.trip().toString(), d.expiresAt());
@@ -246,6 +259,13 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                             d.rider(),
                             d.platform(),
                             d.token());
+                if (result != NativePushTransport.Result.SENT)
+                    jdbc.update(
+                            "UPDATE rider_offer_push_outbox SET failures=failures+1,"
+                                + " next_at=clock_timestamp()+interval '4 seconds' WHERE trip_id=?"
+                                + " AND attempts=? AND state='QUEUED'",
+                            d.trip(),
+                            d.attempts());
             }
         } finally {
             MethodTiming.finish(started, RiderOfferPush.class, "dispatch()");

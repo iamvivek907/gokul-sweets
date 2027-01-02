@@ -30,6 +30,7 @@ export default function WorkforcePhoneRegistration({role, account, branches, aut
 function PhoneEditor({endpoint, authorization, blocked, onBusyChange}: {endpoint: string; authorization: string; blocked: boolean; onBusyChange?: (busy: boolean) => void}) {
     const [phone, setPhone] = useState("");
     const [saved, setSaved] = useState("");
+    const [revision, setRevision] = useState<number>();
     const [ready, setReady] = useState(false);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState("");
@@ -42,10 +43,10 @@ function PhoneEditor({endpoint, authorization, blocked, onBusyChange}: {endpoint
             try {
                 const response = await adminFetch(endpoint, authorization, {signal: controller.signal});
                 if (!response.ok) throw new Error();
-                const result = await response.json() as {phone?: unknown} | null;
-                if (!result || typeof result.phone !== "string") throw new Error("Invalid registration response");
+                const result = await response.json() as {phone?: unknown; revision?: unknown} | null;
+                if (!result || typeof result.phone !== "string" || typeof result.revision !== "number" || !Number.isSafeInteger(result.revision) || result.revision < 0) throw new Error("Invalid registration response");
                 if (!controller.signal.aborted) {
-                    setPhone(result.phone); setSaved(result.phone); setReady(true); setMessage("");
+                    setPhone(result.phone); setSaved(result.phone); setRevision(result.revision); setReady(true); setMessage("");
                 }
             } catch {if (!controller.signal.aborted) setMessage("Could not load mobile sign-in registration.");}
         })();
@@ -53,23 +54,23 @@ function PhoneEditor({endpoint, authorization, blocked, onBusyChange}: {endpoint
     }, [endpoint, authorization, retry, onBusyChange]);
     async function save(remove: boolean) {
         const controller = scope.current;
-        if (!controller || controller.signal.aborted || !ready || busy || blocked) return;
+        if (!controller || controller.signal.aborted || !ready || revision === undefined || busy || blocked) return;
         if (!remove && !/^(?:\+91)?[6-9]\d{9}$/.test(phone.trim())) {setMessage("Enter a valid Indian mobile number."); return;}
         if (remove && !window.confirm("Remove this number and revoke its OTP sign-in?")) return;
         setBusy(true); onBusyChange?.(true); setMessage("");
         try {
             const response = await adminFetch(endpoint, authorization, {method: "PUT", headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({phone: remove ? "" : phone.trim()}), signal: controller.signal});
+                body: JSON.stringify({phone: remove ? "" : phone.trim(), expectedRevision: revision}), signal: controller.signal});
             if (!response.ok) {
                 if (!controller.signal.aborted) {
-                    if (response.status !== 409) setReady(false);
-                    setMessage(response.status === 409 ? "Phone already registered or account not eligible." : "Could not confirm registration. Reload before retrying.");
+                    setReady(false);
+                    setMessage(response.status === 409 ? "Registration changed, phone already registered, or account not eligible. Reload before retrying." : "Could not confirm registration. Reload before retrying.");
                 }
                 return;
             }
-            const result = await response.json() as {phone?: unknown} | null;
-            if (!result || typeof result.phone !== "string") throw new Error("Invalid registration response");
-            if (!controller.signal.aborted) {setPhone(result.phone); setSaved(result.phone); setMessage(remove ? "Mobile sign-in removed." : "Mobile sign-in registered.");}
+            const result = await response.json() as {phone?: unknown; revision?: unknown} | null;
+            if (!result || typeof result.phone !== "string" || typeof result.revision !== "number" || !Number.isSafeInteger(result.revision) || result.revision < 0) throw new Error("Invalid registration response");
+            if (!controller.signal.aborted) {setPhone(result.phone); setSaved(result.phone); setRevision(result.revision); setMessage(remove ? "Mobile sign-in removed." : "Mobile sign-in registered.");}
         } catch {if (!controller.signal.aborted) {setReady(false);setMessage("Could not confirm registration. Reload before retrying.");}}
         finally {if (!controller.signal.aborted) {setBusy(false);onBusyChange?.(false);}}
     }

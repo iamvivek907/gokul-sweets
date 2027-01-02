@@ -31,6 +31,25 @@ public final class StaffNotifications extends FirebaseMessagingService {
         manager.createNotificationChannel(escalations);
     }
 
+    private static final String RESOLVED = "gokul-resolved-notifications";
+    static synchronized void clearResolved(Context context, org.json.JSONArray ids) {
+        if (ids == null) return;
+        var manager = context.getSystemService(NotificationManager.class);
+        var resolved = context.getSharedPreferences(RESOLVED, Context.MODE_PRIVATE);
+        var edit = resolved.edit();
+        long now = System.currentTimeMillis();
+        for (var entry : resolved.getAll().entrySet())
+            if (entry.getValue() instanceof Long value && value <= now) edit.remove(entry.getKey());
+        for (int i = 0; i < ids.length(); i++) {
+            try {
+                String id = UUID.fromString(ids.getString(i)).toString();
+                edit.putLong(id, now + 120_000L);
+                manager.cancel(id, 1);
+            } catch (Exception ignored) { /* Invalid notification identifiers are ignored. */ }
+        }
+        edit.apply();
+    }
+
     @Override
     public void onMessageReceived(RemoteMessage message) {
         var values = message.getData();
@@ -41,6 +60,7 @@ public final class StaffNotifications extends FirebaseMessagingService {
             if (new in.gokulsweets.mobile.core.DeviceCredential(this).read().isEmpty()) return;
             var seen = getSharedPreferences("gokul-notification-dedupe", MODE_PRIVATE);
             long now = System.currentTimeMillis();
+            if (getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L) > now) return;
             long remaining = in.gokulsweets.mobile.core.NotificationTiming.remainingMillis(
                     Long.parseLong(values.get("expiresAt")), message.getSentTime(), message.getTtl(), now);
             if (remaining <= 0) return;
@@ -63,12 +83,15 @@ public final class StaffNotifications extends FirebaseMessagingService {
             var intent = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
             var openQueue = PendingIntent.getActivity(this, 0, intent,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            synchronized (StaffNotifications.class) {
+            if (getSharedPreferences(RESOLVED, MODE_PRIVATE).getLong(id, 0L) > System.currentTimeMillis()) return;
             manager.notify(id, 1, new Notification.Builder(this, channel)
                     .setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setContentTitle(ESCALATIONS.equals(channel) ? "Gokul order escalation" : "Gokul Staff alert")
                     .setContentText("Open Gokul Staff to check the queue.")
                     .setContentIntent(openQueue).setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setOnlyAlertOnce(false).setAutoCancel(true).setTimeoutAfter(remaining).build());
+            }
         } catch (IllegalArgumentException | NullPointerException ignored) {
             // Ignore malformed provider payloads.
         }

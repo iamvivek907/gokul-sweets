@@ -146,7 +146,21 @@ ORDER BY u.full_name,u.id
      * @param handler recorded decision maker
      */
     public record Decision(
-            String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
+            String orderNumber,
+            String state,
+            OffsetDateTime deadline,
+            int stage,
+            String handler,
+            List<UUID> resolvedNotificationIds) {
+        public Decision(
+                String orderNumber,
+                String state,
+                OffsetDateTime deadline,
+                int stage,
+                String handler) {
+            this(orderNumber, state, deadline, stage, handler, List.of());
+        }
+    }
 
     /** Label and quantity shown to branch staff before accepting or packing an order. */
     public record DeviceItem(String name, int quantity) {}
@@ -580,7 +594,9 @@ WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
                 MethodTiming.start(
                         OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
         try {
-            return decide(number, requestKey, command, devices.verify(bearer), bearer);
+            var device = devices.verify(bearer);
+            return withResolvedNotifications(
+                    device, decide(number, requestKey, command, device, bearer));
         } finally {
             MethodTiming.finish(
                     started, OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
@@ -594,22 +610,59 @@ WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
                 MethodTiming.start(OrderAcceptance.class, "deviceDecision(String,String)");
         try {
             var device = devices.verify(bearer);
-            return jdbc
-                    .query(
-                            """
-                            SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
-                            FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
-                            LEFT JOIN staff_users u ON u.id=a.handler_id
-                            WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
-                            """,
-                            (rs, row) -> decision(rs),
-                            device.branchId(),
-                            number)
-                    .stream()
-                    .findFirst()
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            var result =
+                    jdbc
+                            .query(
+                                    """
+SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+LEFT JOIN staff_users u ON u.id=a.handler_id
+WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
+""",
+                                    (rs, row) -> decision(rs),
+                                    device.branchId(),
+                                    number)
+                            .stream()
+                            .findFirst()
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            return withResolvedNotifications(device, result);
         } finally {
             MethodTiming.finish(started, OrderAcceptance.class, "deviceDecision(String,String)");
+        }
+    }
+
+    /** Only the authenticated device's opaque alert IDs, never another device or order. */
+    private Decision withResolvedNotifications(StaffDeviceSessions.Device device, Decision result) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class,
+                        "withResolvedNotifications(StaffDeviceSessions.Device,Decision)");
+        try {
+            if ("PENDING".equals(result.state())) return result;
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT n.id FROM staff_native_push_outbox n
+JOIN staff_order_alerts e ON e.id=n.event_id
+JOIN orders o ON o.id=e.order_id
+WHERE n.session_id=? AND o.branch_id=? AND e.branch_id=o.branch_id AND o.order_number=?
+""",
+                            UUID.class,
+                            device.id(),
+                            device.branchId(),
+                            result.orderNumber());
+            return new Decision(
+                    result.orderNumber(),
+                    result.state(),
+                    result.deadline(),
+                    result.stage(),
+                    result.handler(),
+                    ids);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "withResolvedNotifications(StaffDeviceSessions.Device,Decision)");
         }
     }
 

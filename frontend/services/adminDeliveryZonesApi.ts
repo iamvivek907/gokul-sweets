@@ -47,8 +47,8 @@ export async function listEligibleDeliveryProducts(branchId: number, auth: strin
 }
 
 
-export async function removeDeliveryZone(branchId: number, auth: string, zoneId: number) {
-    const response = await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/${zoneId}`, auth, {method: "DELETE"});
+export async function removeDeliveryZone(branchId: number, auth: string, zoneId: number, expectedRevision: number) {
+    const response = await adminFetch(`/api/admin/branches/${branchId}/delivery-zones/${zoneId}?expectedRevision=${expectedRevision}`, auth, {method: "DELETE"});
     // A stale zone may have been archived by another administrator. The caller
     // confirms this against the current list rather than treating every 404 as success.
     if (response.status === 404) return false;

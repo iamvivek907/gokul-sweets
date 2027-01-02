@@ -192,9 +192,15 @@ ON CONFLICT(rider_id) DO UPDATE SET revoked=true,shift='OFF_DUTY',latitude=NULL,
                     rider,
                     hash(java.util.UUID.randomUUID().toString()));
             jdbc.update("DELETE FROM rider_push_devices WHERE rider_id=?", rider);
-            jdbc.update(
-                    "UPDATE workforce_otp_members SET active=false WHERE rider_id=? AND active",
-                    rider);
+            if (jdbc.update(
+                            "UPDATE workforce_otp_members SET active=false WHERE rider_id=? AND"
+                                    + " active",
+                            rider)
+                    > 0)
+                jdbc.update(
+                        "UPDATE delivery_pilot_riders SET"
+                                + " workforce_otp_revision=workforce_otp_revision+1 WHERE id=?",
+                        rider);
             if (suspend)
                 jdbc.update("UPDATE delivery_pilot_riders SET active=false WHERE id=?", rider);
         } finally {

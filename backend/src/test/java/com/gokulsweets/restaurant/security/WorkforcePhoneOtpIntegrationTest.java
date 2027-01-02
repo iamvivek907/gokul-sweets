@@ -111,7 +111,7 @@ class WorkforcePhoneOtpIntegrationTest {
                         Long.class,
                         branch);
         owner();
-        otp.register("rider", branch, rider, "9876543204");
+        registerCurrent("rider", branch, rider, "9876543204");
         when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-proxy");
         var settings =
                 new MockEnvironment()
@@ -147,7 +147,7 @@ class WorkforcePhoneOtpIntegrationTest {
         verify(provider, never()).request(eq("sendOtp"), anyMap());
         assertThatThrownBy(() -> otp.verify("rider", unknown.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
-        otp.register("rider", branch, rider, "9876543201");
+        registerCurrent("rider", branch, rider, "9876543201");
         when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-rider");
         when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-rider");
         when(verifier.verifiedPhone("proof-rider")).thenReturn("+919876543202");
@@ -163,11 +163,11 @@ class WorkforcePhoneOtpIntegrationTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> otp.register("rider", branch, rider, null))
+        assertThatThrownBy(() -> registerCurrent("rider", branch, rider, null))
                 .isInstanceOf(ResponseStatusException.class);
-        otp.register("rider", branch, rider, "+919876543201");
+        registerCurrent("rider", branch, rider, "+919876543201");
         assertThat(riderDevices.workspace(bearer).riderId()).isEqualTo(rider);
-        otp.register("rider", branch, rider, "");
+        registerCurrent("rider", branch, rider, "");
         assertThatThrownBy(() -> riderDevices.workspace(bearer))
                 .isInstanceOf(ResponseStatusException.class);
     }
@@ -181,7 +181,7 @@ class WorkforcePhoneOtpIntegrationTest {
                 staff,
                 branch);
         owner();
-        otp.register("staff", branch, staff, "9876543202");
+        registerCurrent("staff", branch, staff, "9876543202");
         when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-staff");
         when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-staff");
         when(verifier.verifiedPhone("proof-staff")).thenReturn("+919876543202");
@@ -189,7 +189,7 @@ class WorkforcePhoneOtpIntegrationTest {
         String token = otp.verify("staff", challenge.challenge(), "123456").token();
         assertThat(staffDevices.verify("Bearer " + token).branchId()).isEqualTo(branch);
         assertThat(staffDevices.renew("Bearer " + token).staffId()).isEqualTo(staff);
-        otp.register("staff", branch, staff, "+919876543202");
+        registerCurrent("staff", branch, staff, "+919876543202");
         assertThat(staffDevices.verify("Bearer " + token).staffId()).isEqualTo(staff);
         assertThat(
                         jdbc.queryForObject(
@@ -204,6 +204,36 @@ class WorkforcePhoneOtpIntegrationTest {
                 staff);
         assertThatThrownBy(() -> staffDevices.verify("Bearer " + token))
                 .isInstanceOf(ResponseStatusException.class);
+    }
+
+    private WorkforcePhoneOtp.Registration registerCurrent(
+            String role, long branch, long account, String number) {
+        return otp.register(
+                role, branch, account, number, otp.registration(role, branch, account).revision());
+    }
+
+    @Test
+    void stalePhoneRemovalCannotRevokeNewRegistration() {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Versioned rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        var old = registerCurrent("rider", branch, rider, "9876543205");
+        var updated = otp.register("rider", branch, rider, "9876543206", old.revision());
+        assertThatThrownBy(() -> otp.register("rider", branch, rider, "", old.revision()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("changed");
+        assertThatThrownBy(() -> otp.register("rider", branch, rider, "9876543205", old.revision()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("changed");
+        assertThat(otp.registration("rider", branch, rider)).isEqualTo(updated);
+        var removed = otp.register("rider", branch, rider, "", updated.revision());
+        assertThat(removed.phone()).isEmpty();
+        assertThat(removed.revision()).isGreaterThan(updated.revision());
     }
 
     private long branch() {

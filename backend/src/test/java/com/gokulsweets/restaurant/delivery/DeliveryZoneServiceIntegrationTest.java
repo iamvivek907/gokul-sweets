@@ -229,15 +229,32 @@ RETURNING id
 """,
                         Long.class,
                         zone.id());
-        assertThatThrownBy(() -> service.archive(branch, zone.id()))
+        assertThatThrownBy(() -> service.archive(branch, zone.id(), zone.revision()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("upcoming reservations");
         assertThat(service.list(branch)).hasSize(1);
         jdbc.update("UPDATE delivery_capacity_windows SET reserved_count=0 WHERE id=?", window);
-        assertThatThrownBy(() -> service.archive(branch + 1, zone.id()))
+        assertThatThrownBy(() -> service.archive(branch + 1, zone.id(), zone.revision()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("Zone not found");
-        service.archive(branch, zone.id());
+        var current =
+                service.edit(
+                        branch,
+                        zone.id(),
+                        new DeliveryZoneService.Configuration(
+                                "Duplicate",
+                                "274406",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(19, 0),
+                                true,
+                                false,
+                                List.of(),
+                                zone.revision()));
+        assertThatThrownBy(() -> service.archive(branch, zone.id(), zone.revision()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("changed");
+        assertThat(service.list(branch)).containsExactly(current);
+        service.archive(branch, zone.id(), current.revision());
         assertThat(service.list(branch)).isEmpty();
         assertThat(
                         jdbc.queryForObject(

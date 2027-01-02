@@ -19,7 +19,7 @@ let resetAttempts = 0;
 let staffReads = 0;
 let created = false;
 let reset = false;
-let registeredMobile = "";
+let registeredMobile = "", registrationRevision = 0;
 let malformedRegistration = true;
 let loseRegistrationResponse = false;
 let registrationWrites = 0;
@@ -50,14 +50,16 @@ await context.route("**/api/**", async route => {
         return respond(200, created ? [owner, {...manager, active: !managerChanged}] : [owner]);
     }
     if (path === "/api/admin/branches/1/workforce-otp/staff/8") {
-        if (method === "GET") return respond(200, malformedRegistration ? [] : {phone: registeredMobile});
+        if (method === "GET") return respond(200, malformedRegistration ? [] : {phone: registeredMobile, revision: registrationRevision});
         if (method === "PUT") {
             assert.equal(request.headers()["x-staff-csrf"], csrf);
+            assert.equal(request.postDataJSON().expectedRevision, registrationRevision);
             const value = request.postDataJSON().phone;
+            registrationRevision++;
             registrationWrites++;
             registeredMobile = value ? "+91" + value : "";
             if (loseRegistrationResponse) return route.abort("failed");
-            return respond(200, {phone: registeredMobile});
+            return respond(200, {phone: registeredMobile, revision: registrationRevision});
         }
     }
     const isCreate = path === "/api/admin/staff" && method === "POST";

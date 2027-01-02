@@ -1814,6 +1814,26 @@ FROM delivery_capacity_windows WHERE id=? RETURNING id
                                 Integer.class,
                                 offer))
                 .isEqualTo(1);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT next_at<=clock_timestamp()+interval '12 seconds' FROM"
+                                        + " rider_offer_push_outbox WHERE trip_id=?",
+                                Boolean.class,
+                                offer))
+                .isTrue();
+        // A live lease must not be reclaimed before its deadline.
+        jdbc.update(
+                "UPDATE rider_offer_push_outbox SET"
+                        + " state='QUEUED',next_at=clock_timestamp()+interval '35 seconds' WHERE"
+                        + " trip_id=?",
+                offer);
+        riderPush.dispatch();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                Integer.class,
+                                offer))
+                .isEqualTo(1);
         // A successful provider delivery becomes eligible for the next reminder only when due.
         jdbc.update(
                 "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"

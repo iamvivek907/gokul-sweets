@@ -29,7 +29,7 @@ public class WorkforcePhoneOtpController {
     public record Verify(UUID challenge, String otp) {}
 
     /** Empty phone removes the registration and revokes its credentials. */
-    public record Register(String phone) {}
+    public record Register(String phone, Long expectedRevision) {}
 
     /** Sends a bounded SMS challenge for a registered role. */
     @PostMapping("/api/mobile/v1/{role:staff|rider}/otp/start")
@@ -121,7 +121,13 @@ public class WorkforcePhoneOtpController {
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(otp.register(role, branch, account, input.phone()));
+                    .body(
+                            otp.register(
+                                    role,
+                                    branch,
+                                    account,
+                                    input.phone(),
+                                    input.expectedRevision()));
         } finally {
             MethodTiming.finish(
                     started,

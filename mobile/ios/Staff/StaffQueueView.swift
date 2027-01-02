@@ -530,6 +530,8 @@ struct StaffQueueView: View {
                 }
                 guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                 if result.state != "PENDING" {
+                    await push.clearResolved(result.resolvedNotificationIds ?? [])
+                    guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                     attempts.removeValue(forKey: order)
                     if let queue {
                         self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries)
@@ -642,6 +644,7 @@ private struct StaffQueue: Decodable {
         let state: String
         let deadline: String
         let handler: String?
+        let resolvedNotificationIds: [String]?
 
         var id: String { orderNumber }
 

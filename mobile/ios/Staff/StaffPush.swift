@@ -5,6 +5,20 @@ import UserNotifications
 @MainActor
 final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var registeredToken: String?
+    private var resolved: [String: Date] = [:]
+
+    func clearResolved(_ ids: [String]) async {
+        let now = Date()
+        resolved = resolved.filter { $0.value > now }
+        let valid = Set(ids.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+        for id in valid { resolved[id] = now.addingTimeInterval(120) }
+        let center = UNUserNotificationCenter.current()
+        let notifications = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: notifications.filter {
+            guard let id = $0.request.content.userInfo["id"] as? String else { return false }
+            return valid.contains(id.lowercased())
+        }.map { $0.request.identifier })
+    }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -30,6 +44,8 @@ final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
         guard !DeviceAccess.read().isEmpty,
               let expiry = notification.request.content.userInfo["expiresAt"] as? NSNumber,
               expiry.doubleValue > Date().timeIntervalSince1970 else { return [] }
+        if let id = notification.request.content.userInfo["id"] as? String,
+           let until = resolved[id.lowercased()], until > Date() { return [] }
         return [.banner, .list, .sound]
     }
 

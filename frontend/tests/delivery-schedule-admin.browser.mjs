@@ -19,7 +19,7 @@ const browser = await chromium.launch({headless: true});
 try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: "block"});
     let saves = 0;
-    let owner = false, riderPhone = "", riderRevoked = false;
+    let owner = false, riderPhone = "", riderRevoked = false, riderRevision = 0;
     let savedSchedule = null;
     let recoverCalls = 0;
     let removeCalls = 0;
@@ -79,6 +79,7 @@ try {
         }
         if ((path === branch + "/delivery-zones/12" || path === branch + "/delivery-zones/13") && request.method() === "DELETE") {
             removeCalls++;
+            assert.ok(new URL(request.url()).searchParams.has("expectedRevision"));
             if (removeConflict) return route.fulfill({headers, status:409, json:{message:"Zone has reservations."}});
             if (remoteRemoval) return route.fulfill({headers,status:404,json:{message:"Zone not found."}});
             return route.fulfill({headers,status:204});
@@ -87,12 +88,14 @@ try {
         if (path === branch + "/delivery-dispatch/rider-devices") return json([{riderId:1,name:"Test rider",active:true,presence:riderRevoked?"REVOKED":"ACTIVE",zones:[]}]);
         if (path === branch + "/workforce-otp/rider/1") {
             if (request.method() === "PUT") {
+                assert.equal(request.postDataJSON().expectedRevision, riderRevision);
                 riderPhone = "+91" + request.postDataJSON().phone;
+                riderRevision++;
             }
-            return json({phone:riderPhone});
+            return json({phone:riderPhone,revision:riderRevision});
         }
         if (path === branch + "/delivery-dispatch/rider-devices/1" && request.method()==="DELETE") {
-            riderPhone=""; riderRevoked=true;
+            riderPhone=""; riderRevoked=true; riderRevision++;
             return route.fulfill({headers,status:204});
         }
         if (path === branch + "/delivery-dispatch/riders") return json([{id:1, displayName:"Test rider",active:true}]);

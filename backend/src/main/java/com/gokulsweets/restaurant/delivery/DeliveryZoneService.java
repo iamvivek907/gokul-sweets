@@ -263,20 +263,24 @@ RETURNING id
      * Serialize with topology rollout, zone edits, window generation and reservations.
      */
     @Transactional
-    public void archive(long branchId, long zoneId) {
-        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long)");
+    public void archive(long branchId, long zoneId, Long expectedRevision) {
+        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long,Long)");
         try {
             if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var zones =
                     jdbc.queryForList(
-                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND"
+                            "SELECT revision FROM delivery_zones WHERE branch_id=? AND id=? AND"
                                     + " archived_at IS NULL FOR NO KEY UPDATE",
                             Long.class,
                             branchId,
                             zoneId);
             if (zones.isEmpty())
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
+            if (expectedRevision == null || !zones.getFirst().equals(expectedRevision))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Delivery zone settings changed. Refresh before removing.");
             // The topology schema is optional; baseline delivery must work without it.
             if (Boolean.TRUE.equals(
                             jdbc.queryForObject(
@@ -341,7 +345,7 @@ UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_pau
                     branchId,
                     zoneId);
         } finally {
-            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long)");
+            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long,Long)");
         }
     }
 
