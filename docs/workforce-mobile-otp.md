@@ -7,7 +7,10 @@ customer authentication is unchanged.
 ## DEV rollout
 
 1. Create a separate MSG91 OTP widget for workforce mobile sign-in supporting
-   the server sendOtp and verifyOtp API. Do not disable CAPTCHA or other abuse
+   the server sendOtp and verifyOtp API. MSG91 does not support CAPTCHA or
+   invisible verification in its server-side Widget API. Turn both OFF on the
+   separate workforce widget only; use SMS, the approved template, and
+   provider rate limits. Do not disable CAPTCHA or other abuse
    controls on the existing public customer widget. Verify the workforce
    widget's SMS template, send limits, resend cooldown and expiry.
 2. Set `GOKUL_WORKFORCE_OTP_WIDGET_ID` to the real workforce widget identifier
@@ -71,3 +74,12 @@ expired proof and show its remaining validity.
   a search is active. Adding a new dish later requires updating the zone.
   Up to 5,000 dishes may be saved together; customer availability, hours,
   stock, travel limits and other checkout rules remain enforced.
+
+## Troubleshoot SMS delivery
+
+If registered staff and riders cannot receive SMS, inspect the workforce widget
+(not the customer widget) in MSG91. Confirm CAPTCHA and invisible verification
+are off, SMS is enabled, the template is approved and the server auth key is
+authorized. Set the separate widget ID on the DEV backend, redeploy and try a
+registered number. Inspect the redacted provider failure category in the backend
+logs; never copy OTPs, auth keys or raw provider responses into logs or tickets.

@@ -199,11 +199,12 @@ function Storefront({features}: {features: StorefrontFeatures}) {
                 <span><T text={deliveryLocation ? "Change delivery address" : "Use a saved address or choose on the map"}/></span></span>
             <span aria-hidden="true">›</span><LinkFeedback />
         </Link>}
-        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span>{deliveryLocation ? <T text="Prepared by"/> : <><T text="Collect from"/> · {branch.name}</>}</span><BranchSelector compact destination="stay"/></div>
+        {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span>{(deliveryLocation || deliveryPreferred) ? <T text="Prepared by"/> : <><T text="Collect from"/> · {branch.name}</>}</span><BranchSelector compact destination="stay"/></div>
             : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
         {compactHome && features.branchExperience && branch && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
+            <span className={styles.searchGlyph} aria-hidden="true"/>
             <input id="home-menu-search" type="search" name="q" maxLength={100} autoComplete="off"
                    placeholder={translate("Search sweets, snacks and meals")} enterKeyHint="search" />
             <button type="submit"><T text="Search"/></button>

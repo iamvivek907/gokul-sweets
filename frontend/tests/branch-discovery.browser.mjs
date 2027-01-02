@@ -26,6 +26,7 @@ try {
    else if(p==='/api/branches')json=[branch];
    else if(p==='/api/branches/1')json=branch;
    else if(p==='/api/branches/1/discovery')json={offerings:[{title:'Configured branch speciality',description:'A published description supplied by the branch.'}],overallExperience:{average:4.3,count:12},topRatedItems:[{productId:2,name:addon.name,imageUrl:null,categoryId:1,average:4.6,count:7,review:{comment:'Carefully packed and a pleasant pickup experience.',overallRating:5}}]};
+   else if(p==='/api/branches/1/discovery/reviews')json={reviews:[{comment:'A lovely meal from Gokul.',overallRating:5,displayName:'Customer'}],nextBefore:null};
    else if(p==='/api/menu')json=[{id:2,name:'Meals',description:'Meal choices',displayOrder:0,products:[main]},{id:1,name:'Sweets',description:'Sweet choices',displayOrder:1,products:[addon]},{id:3,name:'Drinks',displayOrder:2,products:[drink]}];
    else if(p==='/api/reviews/product-summaries')json=[];
    else if(p==='/api/orders/GKS-SYNTHETIC')json=order();
@@ -65,7 +66,7 @@ try {
   await page.goto(`${base}/menu`);await page.getByRole('region',{name:'Meals menu items'}).waitFor();await page.getByRole('region',{name:'Sweets menu items'}).waitFor();if(width<=640)assert.equal(await page.getByRole('button',{name:'All',exact:true}).getAttribute('aria-pressed'),'true','initial All collection includes every category');assert.equal(await page.getByRole('region',{name:'Sweets menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),1);assert.equal(await page.getByRole('region',{name:'Meals menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),0);
   const ratingSummary=page.locator('.customer-branch-rating');
   await ratingSummary.waitFor();
-  assert.equal(await ratingSummary.getAttribute('href'),'/branches/1#branch-customer-reviews');
+  assert.equal(await ratingSummary.getAttribute('aria-haspopup'),'dialog');
   assert.match(await ratingSummary.innerText(),/4\.3/);
   assert.match(await ratingSummary.innerText(),/12/);
   assert.ok((await ratingSummary.boundingBox()).height>=44,'rating has a comfortable touch target');
@@ -73,8 +74,15 @@ try {
   await readable('.customer-branch-rating-copy','.customer-branch-rating');
   if(process.env.SCREENSHOT_DIR){await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/grouped-menu-${width}.png`,fullPage:true});}
   await ratingSummary.click();
-  await page.locator('#branch-customer-reviews').waitFor();
-  assert.equal(new URL(page.url()).hash,'#branch-customer-reviews');
+  const reviewSheet=page.getByRole('dialog',{name:'Customer reviews'});
+  await reviewSheet.waitFor();
+  await reviewSheet.getByText('A lovely meal from Gokul.').waitFor();
+  assert.equal(new URL(page.url()).pathname,'/menu','ratings must never leave ordering menu');
+  await reviewSheet.getByRole('button',{name:'5 ★',exact:true}).click();
+  await reviewSheet.getByText('A lovely meal from Gokul.').waitFor();
+  await reviewSheet.getByRole('button',{name:'Close',exact:true}).click();
+  await reviewSheet.waitFor({state:'detached'});
+  assert.equal(new URL(page.url()).pathname,'/menu');
 
   await page.goto(`${base}/checkout/review`);await page.getByRole('heading',{name:'Save on this order'}).waitFor();await readable('.checkout-experience-head small','.checkout-experience-head');await page.getByRole('button',{name:'Find available offers'}).click();await page.getByText('Test spend saving',{exact:true}).waitFor();await page.getByRole('button',{name:'Add Test sweet',exact:true}).waitFor();
   const rail=page.getByRole('region',{name:'Suggested add-ons'});assert.equal(await rail.evaluate(node=>{const cards=Array.from(node.children).map(c=>c.getBoundingClientRect());return cards.every(c=>Math.abs(c.top-cards[0].top)<1)&&getComputedStyle(node).overflowX==='auto';}),true,'add-ons stay in a horizontal scrolling row');if(width===390){assert.equal(await rail.evaluate(node=>node.scrollWidth>node.clientWidth),true);await rail.focus();await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>document.querySelector('[aria-label="Suggested add-ons"]').scrollLeft>0);await rail.evaluate(node=>node.scrollLeft=0);}

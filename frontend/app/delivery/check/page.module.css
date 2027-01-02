@@ -277,3 +277,16 @@
 @media(max-width:360px) {
     .modern .locationOptions .actions {grid-template-columns:minmax(0,1fr);}
 }
+
+/* Calm, mobile-first address and checkout controls; leave legacy flow unchanged. */
+.modern .card {border-radius:16px;border-color:#e1d8dc;}
+.modern .card :is(.action,.mapAction,.outline) {min-height:48px;border-radius:12px;line-height:1.35;}
+.modern .card :is(input:not([type=radio]):not([type=checkbox]),select) {
+    min-height:48px;max-width:100%;font-size:16px;border-radius:12px;
+}
+.modern .savedAddressList > button {border-radius:12px;min-width:0;overflow-wrap:anywhere;}
+.modern .dateChoices {gap:10px;}
+.modern .dateChoices button[aria-pressed=true] {background:#f9edf0;color:#980c31;}
+.modern .price {border-radius:12px;background:#f8f6f7;}
+.modern .price .total:last-of-type {border-top:1px solid #d9cbd0;padding-top:12px;}
+.modern .card .outline:active:enabled {background:#f9edf0;color:#68102a;}
