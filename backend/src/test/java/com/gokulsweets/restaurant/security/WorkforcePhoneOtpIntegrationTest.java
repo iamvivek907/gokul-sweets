@@ -230,13 +230,125 @@ class WorkforcePhoneOtpIntegrationTest {
                                 String.class,
                                 rider))
                 .isEqualTo("ACTIVE");
+        jdbc.update(
+                "UPDATE workforce_otp_challenges SET expires_at=clock_timestamp()-interval '1"
+                        + " second' WHERE id=?",
+                challenge);
+        assertThat(otp.receiptCandidate("rider", challenge, key)).isTrue();
+        assertThat(otp.receiptCandidate("rider", challenge, UUID.randomUUID())).isFalse();
+        assertThat(otp.recoverWithin("rider", challenge, key, () -> true, () -> true).token())
+                .isEqualTo(token);
         verify(provider, times(1)).request(eq("verifyOtp"), anyMap());
+        jdbc.update(
+                "UPDATE workforce_otp_challenges SET recovery_until=clock_timestamp()-interval '1"
+                        + " second' WHERE id=?",
+                challenge);
+        assertThat(otp.receiptCandidate("rider", challenge, key)).isFalse();
+        assertThatThrownBy(() -> otp.recoverWithin("rider", challenge, key, () -> true, () -> true))
+                .isInstanceOf(ResponseStatusException.class);
+        jdbc.update(
+                "UPDATE workforce_otp_challenges SET recovery_until=clock_timestamp()+interval '1"
+                        + " minute' WHERE id=?",
+                challenge);
         jdbc.update("UPDATE rider_devices SET revoked=true WHERE rider_id=?", rider);
         assertThatThrownBy(
                         () ->
                                 otp.verifyWithin(
                                         "rider", challenge, "123456", key, () -> true, () -> true))
                 .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void overlappingRetryRecoversReceiptAfterWinningTransactionConsumesChallenge()
+            throws Exception {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Concurrent receipt rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        long ownerId = authorization.getCurrentStaff().getId();
+        registerCurrent("rider", branch, rider, "9876543298");
+        when(provider.request(eq("sendOtp"), anyMap())).thenReturn("req-overlap-receipt");
+        when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-overlap-receipt");
+        when(verifier.verifiedPhone("proof-overlap-receipt")).thenReturn("+919876543298");
+        UUID challenge = otp.start("rider", "9876543298", "192.0.2.98").challenge();
+        otp.sendPending();
+        UUID key = UUID.randomUUID();
+        org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+        org.springframework.test.context.transaction.TestTransaction.end();
+        var winnerReady = new java.util.concurrent.CountDownLatch(1);
+        var retryRead = new java.util.concurrent.CountDownLatch(1);
+        var commit = new java.util.concurrent.CountDownLatch(1);
+        var retryContinue = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var winner =
+                    pool.submit(
+                            () ->
+                                    otp.verifyWithin(
+                                            "rider",
+                                            challenge,
+                                            "123456",
+                                            key,
+                                            () -> true,
+                                            () -> {
+                                                winnerReady.countDown();
+                                                return await(commit);
+                                            }));
+            assertThat(await(winnerReady)).isTrue();
+            var checks = new java.util.concurrent.atomic.AtomicInteger();
+            var retry =
+                    pool.submit(
+                            () ->
+                                    otp.verifyWithin(
+                                            "rider",
+                                            challenge,
+                                            "123456",
+                                            key,
+                                            () -> {
+                                                // The third active check occurs after the receipt
+                                                // read and before the UPDATE.
+                                                if (checks.incrementAndGet() == 3) {
+                                                    retryRead.countDown();
+                                                    return await(retryContinue);
+                                                }
+                                                return true;
+                                            },
+                                            () -> true));
+            assertThat(await(retryRead)).isTrue();
+            commit.countDown();
+            String token = winner.get(10, java.util.concurrent.TimeUnit.SECONDS).token();
+            retryContinue.countDown();
+            assertThat(retry.get(10, java.util.concurrent.TimeUnit.SECONDS).token())
+                    .isEqualTo(token);
+            verify(provider, times(1)).request(eq("verifyOtp"), anyMap());
+        } finally {
+            commit.countDown();
+            retryContinue.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            jdbc.update("DELETE FROM workforce_otp_challenges WHERE id=?", challenge);
+            jdbc.update("DELETE FROM rider_devices WHERE rider_id=?", rider);
+            jdbc.update("DELETE FROM workforce_otp_members WHERE rider_id=?", rider);
+            jdbc.update("DELETE FROM delivery_pilot_riders WHERE id=?", rider);
+            jdbc.update("DELETE FROM branches WHERE id=?", branch);
+            jdbc.update("DELETE FROM staff_users WHERE id=?", ownerId);
+            jdbc.update(
+                    "DELETE FROM verified_identity_proof_claims WHERE proof_digest=decode(?,'hex')",
+                    StaffSessionService.hash("proof-overlap-receipt"));
+        }
+    }
+
+    private static boolean await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            return latch.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     @Test

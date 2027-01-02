@@ -14,6 +14,8 @@ struct PhoneOtpSignIn: View {
     @State private var request: Task<Void, Never>?
     @State private var resendAfter = Date.distantPast
     @State private var expiresAt = Date.distantPast
+    @State private var recoveryUntil = Date.distantPast
+    @State private var preferReceipt = false
     @State private var feedback = "Use the mobile number registered by your supervisor."
 
     var body: some View {
@@ -24,16 +26,18 @@ struct PhoneOtpSignIn: View {
                         .keyboardType(.phonePad)
                         .textContentType(.telephoneNumber)
                         .disabled(challenge != nil || request != nil)
-                    if challenge != nil {
-                        TextField("SMS verification code", text: $code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .disabled(request != nil)
-                    }
                     TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let expired = challenge != nil && context.date >= expiresAt
+                        let mode = PhoneOtpRecovery.mode(hasChallenge: challenge != nil, now: context.date,
+                            otpUntil: expiresAt, receiptUntil: recoveryUntil, preferReceipt: preferReceipt)
+                        if mode == .verify || mode == .expired {
+                            TextField("SMS verification code", text: $code)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .disabled(request != nil || mode == .expired)
+                        }
+                        let expired = mode == .expired
                         let wait = max(0, Int(ceil(resendAfter.timeIntervalSince(context.date))))
-                        Button(challenge == nil ? "Send SMS code" : "Verify and sign in") { submit() }
+                        Button(challenge == nil ? "Send SMS code" : mode == .receipt ? "Recover sign-in" : "Verify and sign in") { submit() }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                             .disabled(request != nil || expired || (challenge == nil && wait > 0))
@@ -42,12 +46,16 @@ struct PhoneOtpSignIn: View {
                             Button(wait > 0 ? "Resend in \(wait)s" : "Resend SMS code") {
                                 challenge = nil
                                 recoveryKey = ""
+                                recoveryUntil = .distantPast
+                                preferReceipt = false
                                 code = ""
                                 submit()
                             }.disabled(request != nil || wait > 0)
                             Button("Change mobile number") {
                                 challenge = nil
                                 recoveryKey = ""
+                                recoveryUntil = .distantPast
+                                preferReceipt = false
                                 code = ""
                                 feedback = "Request a new SMS code."
                             }.disabled(request != nil)
@@ -70,6 +78,7 @@ struct PhoneOtpSignIn: View {
         .onDisappear { request?.cancel(); code = "" }
         .onChange(of: phase) { newPhase in
             if newPhase != .active {
+                if request != nil && challenge != nil { preferReceipt = true }
                 request?.cancel()
                 request = nil
                 code = ""
@@ -82,20 +91,30 @@ struct PhoneOtpSignIn: View {
         guard request == nil else { return }
         let prior = challenge
         let priorRecovery = recoveryKey
-        guard prior == nil ? Date() >= resendAfter : Date() < expiresAt else { return }
+        let now = Date()
+        let mode = PhoneOtpRecovery.mode(hasChallenge: prior != nil, now: now,
+            otpUntil: expiresAt, receiptUntil: recoveryUntil, preferReceipt: preferReceipt)
+        let receipt = mode == .receipt
+        guard prior == nil ? now >= resendAfter : mode != .expired else { return }
         let value = (prior == nil ? phone : code).trimmingCharacters(in: .whitespacesAndNewlines)
         let pattern = prior == nil ? "^(?:\\+91)?[6-9][0-9]{9}$" : "^[0-9]{4,8}$"
-        guard value.range(of: pattern, options: .regularExpression) != nil else {
+        guard receipt || value.range(of: pattern, options: .regularExpression) != nil else {
             feedback = prior == nil ? "Enter a valid Indian mobile number." : "Enter the SMS code."
             return
         }
-        feedback = prior == nil ? "Requesting SMS…" : "Verifying…"
+        if mode == .verify { recoveryUntil = PhoneOtpRecovery.recoveryUntil(now) }
+        feedback = receipt ? "Recovering sign-in…" : prior == nil ? "Requesting SMS…" : "Verifying…"
+        var body: [String: String] = ["phone": value]
+        if let prior {
+            body = ["challenge": prior, "recoveryKey": priorRecovery]
+            if !receipt { body["otp"] = value }
+        }
         request = Task {
             defer { if !Task.isCancelled { request = nil } }
             do {
                 let data = try await DeviceAPI.request(
                     role + (prior == nil ? "/otp/start" : "/otp/verify"),
-                    method: "POST", body: prior.map { ["challenge": $0, "otp": value, "recoveryKey": priorRecovery] } ?? ["phone": value])
+                    method: "POST", body: body, recoveryOnly: receipt)
                 guard !Task.isCancelled, phase == .active else { return }
                 if prior == nil {
                     struct Result: Decodable { let challenge: String }
@@ -109,8 +128,9 @@ struct PhoneOtpSignIn: View {
                 } else {
                     struct Result: Decodable { let token: String }
                     let result = try JSONDecoder().decode(Result.self, from: data)
-                    guard result.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
-                          DeviceAccess.read().isEmpty else { return }
+                    guard result.token.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil
+                    else { throw URLError(.cannotParseResponse) }
+                    guard DeviceAccess.read().isEmpty else { return }
                     code = ""
                     onSuccess(result.token)
                     dismiss()
@@ -118,14 +138,18 @@ struct PhoneOtpSignIn: View {
             } catch {
                 guard !Task.isCancelled, phase == .active else { return }
                 if let failure = error as? DeviceAPI.Failure {
+                    if prior != nil { preferReceipt = failure.status >= 500 }
                     switch failure.status {
                     case 404: feedback = "Phone sign-in is not enabled. Use device sign-in or ask your supervisor."
                     case 429: feedback = "Too many requests. Wait before trying again."
-                    case 503: feedback = "Sign-in may have completed. Enter the same code to retry."
-                    case 400, 401, 403: feedback = "Code invalid or expired, or number not registered. Request a new code if needed."
+                    case 503: feedback = "Sign-in may have completed. Recover sign-in to try again."
+                    case 400, 401, 403: feedback = receipt ? "No completed sign-in found yet. Retry or request a new code." : "Code invalid or expired, or number not registered. Request a new code if needed."
                     default: feedback = "Could not complete verification. Try again."
                     }
-                } else { feedback = "Connection interrupted. Try again or request a new code." }
+                } else {
+                    if prior != nil { preferReceipt = true }
+                    feedback = "Connection interrupted. Try again or request a new code."
+                }
                 code = ""
             }
         }

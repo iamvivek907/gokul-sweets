@@ -500,6 +500,86 @@ AND ((NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
         }
     }
 
+    /** Only a committed receipt can enter the worker for a receipt-only retry. */
+    boolean receiptCandidate(String role, UUID challenge, UUID recoveryKey) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "receiptCandidate(String,UUID,UUID)");
+        try {
+            var env = environment(role);
+            if (challenge == null || recoveryKey == null) return false;
+            String hash =
+                    StaffSessionService.hash(recoveryToken(role, env, challenge, recoveryKey));
+            return Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            """
+SELECT EXISTS(SELECT 1 FROM workforce_otp_challenges c JOIN workforce_otp_members m ON c.member_id=m.id
+WHERE c.id=? AND c.environment=? AND m.role=? AND m.active AND c.consumed
+AND c.recovery_token_hash=? AND c.recovery_until>clock_timestamp())
+""",
+                            Boolean.class,
+                            challenge,
+                            env.name(),
+                            role,
+                            hash));
+        } finally {
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtp.class, "receiptCandidate(String,UUID,UUID)");
+        }
+    }
+
+    /** Receipt-only recovery never validates an expired OTP or contacts the SMS provider. */
+    ApprovedDeviceLogin.Session recoverWithin(
+            String role,
+            UUID challenge,
+            UUID recoveryKey,
+            BooleanSupplier active,
+            BooleanSupplier beginCommit) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class,
+                        "recoverWithin(String,UUID,UUID,BooleanSupplier,BooleanSupplier)");
+        try {
+            if (!active.getAsBoolean() || challenge == null || recoveryKey == null)
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            var env = environment(role);
+            String token = recoveryToken(role, env, challenge, recoveryKey);
+            var recovered = recoverIfAvailable(role, env, challenge, token, active, beginCommit);
+            if (recovered == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return recovered;
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "recoverWithin(String,UUID,UUID,BooleanSupplier,BooleanSupplier)");
+        }
+    }
+
+    /** Re-reads a receipt after a competing request wins; never rotates the existing lease. */
+    private ApprovedDeviceLogin.Session recoverIfAvailable(
+            String role,
+            ConsentEnvironment env,
+            UUID challenge,
+            String token,
+            BooleanSupplier active,
+            BooleanSupplier beginCommit) {
+        final long started =
+                MethodTiming.start(
+                        WorkforcePhoneOtp.class,
+                        "recoverIfAvailable(String,ConsentEnvironment,UUID,String,BooleanSupplier,BooleanSupplier)");
+        try {
+            if (token == null || !active.getAsBoolean() || !recover(role, env, challenge, token))
+                return null;
+            if (!beginCommit.getAsBoolean())
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return new ApprovedDeviceLogin.Session(token);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    WorkforcePhoneOtp.class,
+                    "recoverIfAvailable(String,ConsentEnvironment,UUID,String,BooleanSupplier,BooleanSupplier)");
+        }
+    }
+
     /** Synchronous service entry for verification callers with no external response deadline. */
     public ApprovedDeviceLogin.Session verify(String role, UUID challenge, String otp) {
         final long started =
@@ -547,11 +627,9 @@ AND ((NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             String recovery =
                     recoveryKey == null ? null : recoveryToken(role, env, challenge, recoveryKey);
-            if (recovery != null && recover(role, env, challenge, recovery)) {
-                if (!beginCommit.getAsBoolean())
-                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-                return new ApprovedDeviceLogin.Session(recovery);
-            }
+            var recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+            if (recovered != null) return recovered;
+            if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var attempts =
                     jdbc.query(
                             """
@@ -567,13 +645,21 @@ RETURNING c.provider_request,m.phone,m.id
                             challenge,
                             role,
                             env.name());
-            if (attempts.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if (attempts.isEmpty()) {
+                // PostgreSQL rechecks the UPDATE predicate after a competing transaction commits.
+                // A fresh read now sees the winning receipt, even if the first read did not.
+                recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+                if (recovered != null) return recovered;
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
             if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var attempt = attempts.getFirst();
             String proof;
             try {
                 proof = provider.request("verifyOtp", Map.of("reqId", attempt[0], "otp", otp));
             } catch (ResponseStatusException unavailable) {
+                recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+                if (recovered != null) return recovered;
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             }
             if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
@@ -581,10 +667,15 @@ RETURNING c.provider_request,m.phone,m.id
             try {
                 verified = verifier.verifiedPhone(proof);
             } catch (IllegalStateException e) {
+                recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+                if (recovered != null) return recovered;
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             }
-            if (!attempt[1].equals(verified))
+            if (!attempt[1].equals(verified)) {
+                recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+                if (recovered != null) return recovered;
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
             return transactions.execute(
                     status ->
                             issue(
@@ -633,6 +724,11 @@ RETURNING c.provider_request,m.phone,m.id
             if (member == null || !member.id().equals(registration))
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             if (!active.getAsBoolean()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            // A concurrent verifier can have completed while this request was calling the provider
+            // or waiting for the roster lock. Recover under that lock before touching proof or
+            // lease.
+            var recovered = recoverIfAvailable(role, env, challenge, recovery, active, beginCommit);
+            if (recovered != null) return recovered;
             int consumed =
                     jdbc.update(
                             """

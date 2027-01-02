@@ -27,3 +27,25 @@ public class NotificationTimingTest {
 JAVA
 javac -d "$work" "$root/core/src/main/java/in/gokulsweets/mobile/core/NotificationTiming.java" "$work/NotificationTimingTest.java"
 java -cp "$work" NotificationTimingTest
+cat > "$work/PhoneOtpRecoveryTest.java" <<'JAVA'
+import in.gokulsweets.mobile.core.PhoneOtpRecovery;
+import static in.gokulsweets.mobile.core.PhoneOtpRecovery.Mode.*;
+public class PhoneOtpRecoveryTest {
+    private static void check(PhoneOtpRecovery.Mode expected, PhoneOtpRecovery.Mode actual) {
+        if (expected != actual) throw new AssertionError(expected + " != " + actual);
+    }
+    public static void main(String[] args) {
+        long expiry = 300_000;
+        long receipt = PhoneOtpRecovery.recoveryUntil(299_000);
+        check(VERIFY, PhoneOtpRecovery.mode(true, 299_000, expiry, 0, false));
+        check(EXPIRED, PhoneOtpRecovery.mode(true, expiry, expiry, 0, false));
+        check(RECEIPT, PhoneOtpRecovery.mode(true, 299_500, expiry, receipt, true));
+        check(RECEIPT, PhoneOtpRecovery.mode(true, expiry, expiry, receipt, false));
+        check(RECEIPT, PhoneOtpRecovery.mode(true, receipt - 1, expiry, receipt, false));
+        check(EXPIRED, PhoneOtpRecovery.mode(true, receipt, expiry, receipt, true));
+        check(START, PhoneOtpRecovery.mode(false, expiry, expiry, receipt, true));
+    }
+}
+JAVA
+javac -d "$work" "$root/core/src/main/java/in/gokulsweets/mobile/core/PhoneOtpRecovery.java" "$work/PhoneOtpRecoveryTest.java"
+java -cp "$work" PhoneOtpRecoveryTest

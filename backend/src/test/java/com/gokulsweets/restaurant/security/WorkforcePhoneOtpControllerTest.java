@@ -240,6 +240,52 @@ class WorkforcePhoneOtpControllerTest {
                                 .body(new ApprovedDeviceLogin.Session("committed-token")));
     }
 
+    @Test
+    void receiptOnlyRequestDoesNotEnterOtpVerificationPath() throws Exception {
+        UUID challenge = UUID.randomUUID();
+        UUID key = UUID.randomUUID();
+        when(otp.receiptCandidate("rider", challenge, key)).thenReturn(true);
+        when(otp.recoverWithin(
+                        eq("rider"),
+                        eq(challenge),
+                        eq(key),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class)))
+                .thenAnswer(
+                        call -> {
+                            BooleanSupplier begin = call.getArgument(4);
+                            assertThat(begin.getAsBoolean()).isTrue();
+                            return new ApprovedDeviceLogin.Session("recovered-session");
+                        });
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var request =
+                mvc.perform(
+                                post("/api/mobile/v1/rider/otp/verify")
+                                        .secure(true)
+                                        .contentType("application/json")
+                                        .content(
+                                                "{\"challenge\":\""
+                                                        + challenge
+                                                        + "\",\"recoveryKey\":\""
+                                                        + key
+                                                        + "\",\"recoveryOnly\":true}"))
+                        .andExpect(request().asyncStarted())
+                        .andReturn();
+        assertThat(request.getAsyncResult(3000)).isInstanceOf(ResponseEntity.class);
+        mvc.perform(asyncDispatch(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").value("recovered-session"));
+        verify(otp, never()).verificationCandidate(anyString(), any(UUID.class), any(UUID.class));
+        verify(otp, never())
+                .verifyWithin(
+                        anyString(),
+                        any(UUID.class),
+                        anyString(),
+                        any(UUID.class),
+                        any(BooleanSupplier.class),
+                        any(BooleanSupplier.class));
+    }
+
     private MockHttpServletRequest requestFrom(String source) {
         var request = new MockHttpServletRequest();
         request.setRemoteAddr(source);

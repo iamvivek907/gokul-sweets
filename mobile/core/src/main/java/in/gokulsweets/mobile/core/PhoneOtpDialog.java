@@ -63,6 +63,8 @@ public final class PhoneOtpDialog {
         String[] recoveryKey = {""};
         long[] resendAt = {0};
         long[] expiresAt = {0};
+        long[] recoveryUntil = {0};
+        boolean[] preferReceipt = {false};
         boolean[] pending = {false};
         var timer = new android.os.Handler(android.os.Looper.getMainLooper());
         Runnable tick = new Runnable() {
@@ -73,15 +75,23 @@ public final class PhoneOtpDialog {
                 boolean verifying = !challenge[0].isEmpty();
                 resend.setEnabled(!pending[0] && wait == 0);
                 resend.setText(wait > 0 ? "Resend in " + wait + "s" : "Resend SMS code");
-                submit.setEnabled(!pending[0] && (verifying ? now < expiresAt[0] : wait == 0));
-                if (verifying && now >= expiresAt[0] && !pending[0])
-                    status.setText("Code expired. Request a new SMS code.");
+                var mode = PhoneOtpRecovery.mode(verifying, now, expiresAt[0], recoveryUntil[0], preferReceipt[0]);
+                submit.setEnabled(!pending[0] && (verifying ? mode != PhoneOtpRecovery.Mode.EXPIRED : wait == 0));
+                if (verifying && !pending[0]) {
+                    boolean receipt = mode == PhoneOtpRecovery.Mode.RECEIPT;
+                    submit.setText(receipt ? "Recover sign-in" : "Verify and sign in");
+                    code.setVisibility(receipt ? android.view.View.GONE : android.view.View.VISIBLE);
+                    if (mode == PhoneOtpRecovery.Mode.EXPIRED)
+                        status.setText("Code expired. Request a new SMS code.");
+                }
                 timer.postDelayed(this, 1000);
             }
         };
         Runnable reset = () -> {
             challenge[0] = "";
             recoveryKey[0] = "";
+            recoveryUntil[0] = 0;
+            preferReceipt[0] = false;
             code.setText("");
             code.setVisibility(android.view.View.GONE);
             resend.setVisibility(android.view.View.GONE);
@@ -109,41 +119,51 @@ public final class PhoneOtpDialog {
             if (!current.getAsBoolean() || pending[0]) return;
             boolean verifying = !challenge[0].isEmpty();
             long now = android.os.SystemClock.elapsedRealtime();
-            if (verifying ? now >= expiresAt[0] : now < resendAt[0]) return;
+            var mode = PhoneOtpRecovery.mode(verifying, now, expiresAt[0], recoveryUntil[0], preferReceipt[0]);
+            boolean receipt = mode == PhoneOtpRecovery.Mode.RECEIPT;
+            if (verifying ? mode == PhoneOtpRecovery.Mode.EXPIRED : now < resendAt[0]) return;
             String value = (verifying ? code : phone).getText().toString().trim();
-            if (verifying ? !value.matches("[0-9]{4,8}") : !value.matches("(?:\\+91)?[6-9][0-9]{9}")) {
+            if (!receipt && (verifying ? !value.matches("[0-9]{4,8}") : !value.matches("(?:\\+91)?[6-9][0-9]{9}"))) {
                 (verifying ? code : phone).setError(verifying ? "Enter the SMS code" : "Enter a valid Indian mobile number");
                 return;
             }
+            if (verifying && !receipt) recoveryUntil[0] = PhoneOtpRecovery.recoveryUntil(now);
             pending[0] = true;
             submit.setEnabled(false);
             resend.setEnabled(false);
             change.setEnabled(false);
             phone.setEnabled(false);
             code.setEnabled(false);
-            status.setText(verifying ? "Verifying…" : "Requesting SMS…");
+            status.setText(receipt ? "Recovering sign-in…" : verifying ? "Verifying…" : "Requesting SMS…");
             String prior = challenge[0];
             String priorRecovery = recoveryKey[0];
             worker.execute(() -> {
                 String answer = "";
                 String message = "Could not complete verification. Try again.";
+                boolean uncertain = false;
                 try {
                     var body = new JSONObject();
-                    if (verifying) body.put("challenge", prior).put("otp", value).put("recoveryKey", priorRecovery);
+                    if (verifying) {
+                        body.put("challenge", prior).put("recoveryKey", priorRecovery);
+                        if (receipt) body.put("recoveryOnly", true);
+                        else body.put("otp", value);
+                    }
                     else body.put("phone", value);
                     var result = PrivateApi.request(role + "/otp/" + (verifying ? "verify" : "start"), "POST", null, body, null);
                     answer = result.getString(verifying ? "token" : "challenge");
-                    if (verifying && !answer.matches("[A-Za-z0-9_-]{43}")) answer = "";
+                    if (verifying && !answer.matches("[A-Za-z0-9_-]{43}")) { answer = ""; uncertain = true; }
                     if (!verifying && !answer.matches("[0-9a-f-]{36}")) answer = "";
                 } catch (PrivateApi.Rejected rejected) {
+                    uncertain = rejected.status >= 500;
                     message = switch (rejected.status) {
                         case 404 -> "Phone sign-in is not enabled. Use device sign-in or ask your supervisor.";
                         case 429 -> "Too many requests. Wait before trying again.";
-                        case 503 -> "Sign-in may have completed. Enter the same code to retry.";
-                        case 400, 401, 403 -> "Code invalid or expired, or number is not registered. Start again if needed.";
+                        case 503 -> "Sign-in may have completed. Recover sign-in to try again.";
+                        case 400, 401, 403 -> receipt ? "No completed sign-in found yet. Retry or request a new code." : "Code invalid or expired, or number is not registered. Start again if needed.";
                         default -> message;
                     };
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) { uncertain = true; }
+                boolean ambiguous = uncertain;
                 String result = answer;
                 String feedback = message;
                 activity.runOnUiThread(() -> {
@@ -159,7 +179,14 @@ public final class PhoneOtpDialog {
                     code.setEnabled(true);
                     if (result.isEmpty()) {
                         status.setText(feedback);
-                        if (verifying) code.setText("");
+                        if (verifying) {
+                            code.setText("");
+                            preferReceipt[0] = ambiguous;
+                            var next = PhoneOtpRecovery.mode(true, android.os.SystemClock.elapsedRealtime(), expiresAt[0], recoveryUntil[0], preferReceipt[0]);
+                            submit.setText(next == PhoneOtpRecovery.Mode.RECEIPT ? "Recover sign-in" : "Verify and sign in");
+                            submit.setEnabled(next != PhoneOtpRecovery.Mode.EXPIRED);
+                            code.setVisibility(next == PhoneOtpRecovery.Mode.RECEIPT ? android.view.View.GONE : android.view.View.VISIBLE);
+                        }
                         return;
                     }
                     if (verifying) {

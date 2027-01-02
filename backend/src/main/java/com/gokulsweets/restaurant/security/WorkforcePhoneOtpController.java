@@ -102,9 +102,13 @@ public class WorkforcePhoneOtpController {
     public record Start(String phone) {}
 
     /** One short-lived challenge and the user's numeric OTP. */
-    public record Verify(UUID challenge, String otp, UUID recoveryKey) {
+    public record Verify(UUID challenge, String otp, UUID recoveryKey, boolean recoveryOnly) {
         public Verify(UUID challenge, String otp) {
-            this(challenge, otp, null);
+            this(challenge, otp, null, false);
+        }
+
+        public Verify(UUID challenge, String otp, UUID recoveryKey) {
+            this(challenge, otp, recoveryKey, false);
         }
     }
 
@@ -157,8 +161,9 @@ public class WorkforcePhoneOtpController {
                 otp.limitVerification(role, source);
                 if (input == null
                         || input.challenge() == null
-                        || input.otp() == null
-                        || !input.otp().matches("[0-9]{4,8}")
+                        || (input.recoveryOnly()
+                                ? input.recoveryKey() == null || input.otp() != null
+                                : input.otp() == null || !input.otp().matches("[0-9]{4,8}"))
                         || (input.recoveryKey() != null
                                 && (input.recoveryKey().version() != 4
                                         || input.recoveryKey().variant() != 2)))
@@ -197,29 +202,40 @@ public class WorkforcePhoneOtpController {
                 try {
                     // This inexpensive database check does not consume an attempt. The worker
                     // rechecks eligibility atomically before any provider request.
-                    if (otp.verificationCandidate(role, input.challenge(), input.recoveryKey())) {
+                    if (input.recoveryOnly()
+                            ? otp.receiptCandidate(role, input.challenge(), input.recoveryKey())
+                            : otp.verificationCandidate(
+                                    role, input.challenge(), input.recoveryKey())) {
                         verificationWorkers.execute(
                                 () -> {
                                     try {
                                         if (result.isSetOrExpired()
                                                 || System.nanoTime() >= deadline) return;
+                                        java.util.function.BooleanSupplier active =
+                                                () ->
+                                                        phase.get() == 0
+                                                                && !result.isSetOrExpired()
+                                                                && System.nanoTime() < deadline;
+                                        java.util.function.BooleanSupplier beginCommit =
+                                                () ->
+                                                        !result.isSetOrExpired()
+                                                                && System.nanoTime() < deadline
+                                                                && phase.compareAndSet(0, 1);
                                         var session =
-                                                otp.verifyWithin(
-                                                        role,
-                                                        input.challenge(),
-                                                        input.otp(),
-                                                        input.recoveryKey(),
-                                                        () ->
-                                                                phase.get() == 0
-                                                                        && !result.isSetOrExpired()
-                                                                        && System.nanoTime()
-                                                                                < deadline,
-                                                        () ->
-                                                                !result.isSetOrExpired()
-                                                                        && System.nanoTime()
-                                                                                < deadline
-                                                                        && phase.compareAndSet(
-                                                                                0, 1));
+                                                input.recoveryOnly()
+                                                        ? otp.recoverWithin(
+                                                                role,
+                                                                input.challenge(),
+                                                                input.recoveryKey(),
+                                                                active,
+                                                                beginCommit)
+                                                        : otp.verifyWithin(
+                                                                role,
+                                                                input.challenge(),
+                                                                input.otp(),
+                                                                input.recoveryKey(),
+                                                                active,
+                                                                beginCommit);
                                         if (result.setResult(
                                                 ResponseEntity.ok()
                                                         .cacheControl(CacheControl.noStore())
