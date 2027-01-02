@@ -177,28 +177,39 @@ public final class MainActivity extends Activity {
         phoneLogin.setText("Sign in with mobile number");
         WorkspaceStyle.button(phoneLogin, WorkspaceStyle.RIDER, true);
         WorkspaceStyle.add(loginPanel, phoneLogin, 12);
-        phoneLogin.setOnClickListener(view -> {
-            if (signingIn || !foreground || !vault.read().isEmpty()) return;
-            signingIn = true;
-            refreshButton.setEnabled(false);
-            in.gokulsweets.mobile.core.PhoneOtpDialog.show(
-                    this, "rider", WorkspaceStyle.RIDER, worker,
-                    () -> foreground && signingIn && vault.read().isEmpty(),
-                    token -> {
-                        vault.save(token);
-                        password.setText("");
-                        status.setTextColor(WorkspaceStyle.MUTED);
-                        renderAccess();
-                        signingIn = false;
-                        refresh(null);
-                    },
-                    () -> {
-                        signingIn = false;
-                        refreshButton.setEnabled(true);
-                    });
-        });
-        WorkspaceStyle.add(loginPanel, WorkspaceStyle.text(this,
-                "Or use your approved device credentials", 14, WorkspaceStyle.MUTED, false), 12);
+        phoneLogin.setOnClickListener(
+                view -> {
+                    if (signingIn || !foreground || !vault.read().isEmpty()) return;
+                    signingIn = true;
+                    refreshButton.setEnabled(false);
+                    in.gokulsweets.mobile.core.PhoneOtpDialog.show(
+                            this,
+                            "rider",
+                            WorkspaceStyle.RIDER,
+                            worker,
+                            () -> foreground && signingIn && vault.read().isEmpty(),
+                            token -> {
+                                vault.save(token);
+                                password.setText("");
+                                status.setTextColor(WorkspaceStyle.MUTED);
+                                renderAccess();
+                                signingIn = false;
+                                refresh(null);
+                            },
+                            () -> {
+                                signingIn = false;
+                                refreshButton.setEnabled(true);
+                            });
+                });
+        WorkspaceStyle.add(
+                loginPanel,
+                WorkspaceStyle.text(
+                        this,
+                        "Or use your approved device credentials",
+                        14,
+                        WorkspaceStyle.MUTED,
+                        false),
+                12);
         username = new EditText(this);
         username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -236,10 +247,12 @@ public final class MainActivity extends Activity {
         availabilitySwitch = new android.widget.Switch(this);
         availabilitySwitch.setContentDescription("Receive new offers");
         int[][] switchStates = {{android.R.attr.state_checked}, {}};
-        availabilitySwitch.setThumbTintList(new android.content.res.ColorStateList(
-                switchStates, new int[]{WorkspaceStyle.RIDER, 0xff6b756e}));
-        availabilitySwitch.setTrackTintList(new android.content.res.ColorStateList(
-                switchStates, new int[]{0xffa9cfbd, 0xffd9e2dc}));
+        availabilitySwitch.setThumbTintList(
+                new android.content.res.ColorStateList(
+                        switchStates, new int[] {WorkspaceStyle.RIDER, 0xff6b756e}));
+        availabilitySwitch.setTrackTintList(
+                new android.content.res.ColorStateList(
+                        switchStates, new int[] {0xffa9cfbd, 0xffd9e2dc}));
         availabilitySwitch.setMinHeight(WorkspaceStyle.dp(this, 48));
         availabilitySwitch.setOnClickListener(
                 view -> {
@@ -295,11 +308,15 @@ public final class MainActivity extends Activity {
         tripCards = new LinearLayout(this);
         tripCards.setOrientation(LinearLayout.VERTICAL);
         today.addView(tripCards);
-        findAvailable = action(today, "Find available deliveries", () -> {
-            if (busy || !onShift || !gpsReady || pendingShiftStop != null) return;
-            findAvailable.setEnabled(false);
-            tripAction(vault.read(), "rider/trips/find-available", null);
-        });
+        findAvailable =
+                action(
+                        today,
+                        "Find available deliveries",
+                        () -> {
+                            if (busy || !onShift || !gpsReady || pendingShiftStop != null) return;
+                            findAvailable.setEnabled(false);
+                            tripAction(vault.read(), "rider/trips/find-available", null);
+                        });
         action(today, "Refresh trips", () -> refresh(null));
 
         earnings = new LinearLayout(this);
@@ -401,8 +418,14 @@ public final class MainActivity extends Activity {
                                 if (token.isEmpty()) {
                                     status.setTextColor(WorkspaceStyle.STAFF);
                                     status.setText(message);
-                                    status.post(() -> status.requestRectangleOnScreen(
-                                            new android.graphics.Rect(0, 0, status.getWidth(), status.getHeight())));
+                                    status.post(
+                                            () ->
+                                                    status.requestRectangleOnScreen(
+                                                            new android.graphics.Rect(
+                                                                    0,
+                                                                    0,
+                                                                    status.getWidth(),
+                                                                    status.getHeight())));
                                     return;
                                 }
                                 vault.save(token);
@@ -454,8 +477,14 @@ public final class MainActivity extends Activity {
         else text = "Offline";
         availabilityLabel.setText(text);
         if (findAvailable != null)
-            findAvailable.setEnabled(!busy && availabilityKnown && onShift && gpsReady && !pausing
-                    && !getPreferences(MODE_PRIVATE).getBoolean(TRIP_UPDATE_PENDING, false));
+            findAvailable.setEnabled(
+                    !busy
+                            && availabilityKnown
+                            && onShift
+                            && gpsReady
+                            && !pausing
+                            && !getPreferences(MODE_PRIVATE)
+                                    .getBoolean(TRIP_UPDATE_PENDING, false));
         availabilityHint.setText(
                 "Online".equals(text)
                         ? "Receiving new offers"
@@ -545,6 +574,29 @@ public final class MainActivity extends Activity {
                             serverTime = tripResponse.optLong("serverTimeMillis");
                             tripRows = tripResponse.optJSONArray("trips");
                             resolvedOffers = tripResponse.optJSONArray("resolvedNotificationIds");
+                            if (tripRows != null && resolvedOffers != null) {
+                                var resolved = new java.util.HashSet<String>();
+                                for (int i = 0; i < resolvedOffers.length(); i++) {
+                                    resolved.add(
+                                            resolvedOffers
+                                                    .optString(i)
+                                                    .toLowerCase(java.util.Locale.ROOT));
+                                }
+                                var active = new org.json.JSONArray();
+                                for (int i = 0; i < tripRows.length(); i++) {
+                                    var trip = tripRows.optJSONObject(i);
+                                    if (trip != null
+                                            && !("OFFERED".equals(trip.optString("state"))
+                                                    && resolved.contains(
+                                                            trip.optString("id")
+                                                                    .toLowerCase(
+                                                                            java.util.Locale
+                                                                                    .ROOT)))) {
+                                        active.put(trip);
+                                    }
+                                }
+                                tripRows = active;
+                            }
                         } catch (PrivateApi.Rejected error) {
                             if (error.status == 401 || error.status == 403) throw error;
                             // Older compatible APIs may omit grouped trips.
@@ -648,8 +700,7 @@ public final class MainActivity extends Activity {
                                     if (currentTrips != null) {
                                         RiderNotifications.clearResolved(this, resolvedIds);
                                         renderTrips(currentTrips, token);
-                                    }
-                                    else {
+                                    } else {
                                         availabilityKnown = false;
                                         renderAvailability();
                                         displayedTrips = null;
@@ -664,11 +715,16 @@ public final class MainActivity extends Activity {
                                     status.setText(
                                             currentTrips == null
                                                     ? "Trip list unavailable. Refresh to check."
-                                                    : needsUpdate ? "A newer Gokul Rider build is available." : "");
+                                                    : needsUpdate
+                                                            ? "A newer Gokul Rider build is"
+                                                                  + " available."
+                                                            : "");
                                     var assignments = workspace.optJSONArray("jobs");
                                     StringBuilder detail = new StringBuilder();
                                     if (assignments == null || assignments.length() == 0)
-                                        detail.append("No active deliveries. New offers appear here when you’re online.");
+                                        detail.append(
+                                                "No active deliveries. New offers appear here when"
+                                                    + " you’re online.");
                                     else
                                         for (int index = 0; index < assignments.length(); index++) {
                                             var order = assignments.optJSONObject(index);
@@ -733,7 +789,10 @@ public final class MainActivity extends Activity {
                         task -> {
                             if (!token.equals(vault.read()) || isDestroyed()) return;
                             if (!task.isSuccessful()) {
-                                if (report) alertHealth.setText("Could not register with Firebase. Check your connection and retry.");
+                                if (report)
+                                    alertHealth.setText(
+                                            "Could not register with Firebase. Check your"
+                                                + " connection and retry.");
                                 return;
                             }
                             worker.execute(
@@ -761,7 +820,15 @@ public final class MainActivity extends Activity {
                                                                                     + " shift and"
                                                                                     + " location"
                                                                                     + " current."
-                                                                            : "Alerts are registered on this phone. Ask your supervisor to finish server setup. Keep the app open.");
+                                                                            : "Alerts are"
+                                                                                  + " registered on"
+                                                                                  + " this phone."
+                                                                                  + " Ask your"
+                                                                                  + " supervisor to"
+                                                                                  + " finish server"
+                                                                                  + " setup. Keep"
+                                                                                  + " the app"
+                                                                                  + " open.");
                                                     });
                                         } catch (Exception ignored) {
                                             runOnUiThread(
@@ -769,8 +836,8 @@ public final class MainActivity extends Activity {
                                                         if (token.equals(vault.read()))
                                                             alertHealth.setText(
                                                                     "Delivery alerts could not be"
-                                                                            + " registered. Retry or"
-                                                                            + " keep the app open.");
+                                                                        + " registered. Retry or"
+                                                                        + " keep the app open.");
                                                     });
                                         }
                                     });
@@ -993,7 +1060,10 @@ public final class MainActivity extends Activity {
             }
             if ("ACCEPTED".equals(state)) {
                 action(card, "Enter branch pickup code", () -> enterBranchPickupCode(token, id));
-                action(card, "Staff using older app? Show your code", () -> showPickupCode(token, id));
+                action(
+                        card,
+                        "Staff using older app? Show your code",
+                        () -> showPickupCode(token, id));
             }
             if ("IN_PROGRESS".equals(state)) {
                 var forecast = new TextView(this);
@@ -1044,7 +1114,8 @@ public final class MainActivity extends Activity {
                                 stopPanel,
                                 WorkspaceStyle.text(
                                         this,
-                                        "Preferred arrival: " + preferredArrival.substring(0, 5)
+                                        "Preferred arrival: "
+                                                + preferredArrival.substring(0, 5)
                                                 + " IST (not guaranteed)",
                                         14,
                                         WorkspaceStyle.INK,
@@ -1152,23 +1223,32 @@ public final class MainActivity extends Activity {
         code.setHint("6-digit code from shop staff");
         code.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         code.setSaveEnabled(false);
-        code.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
-        pickupCodeDialog = new android.app.AlertDialog.Builder(this)
-                .setTitle("Confirm branch pickup")
-                .setMessage("Enter the code from staff after checking the packages.")
-                .setView(code).setNegativeButton("Cancel", null)
-                .setPositiveButton("Confirm", ( dialog, which) -> {
-                    String entered = code.getText().toString();
-                    code.setText("");
-                    if (!entered.matches("[0-9]{6}")) {
-                        status.setText("Enter the six-digit branch pickup code.");
-                        return;
-                    }
-                    try {
-                        tripRequest(token, "rider/trips/" + trip + "/confirm-pickup",
-                                new JSONObject().put("code", entered));
-                    } catch (Exception ignored) {}
-                }).show();
+        code.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
+        pickupCodeDialog =
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("Confirm branch pickup")
+                        .setMessage("Enter the code from staff after checking the packages.")
+                        .setView(code)
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton(
+                                "Confirm",
+                                (dialog, which) -> {
+                                    String entered = code.getText().toString();
+                                    code.setText("");
+                                    if (!entered.matches("[0-9]{6}")) {
+                                        status.setText("Enter the six-digit branch pickup code.");
+                                        return;
+                                    }
+                                    try {
+                                        tripRequest(
+                                                token,
+                                                "rider/trips/" + trip + "/confirm-pickup",
+                                                new JSONObject().put("code", entered));
+                                    } catch (Exception ignored) {
+                                    }
+                                })
+                        .show();
     }
 
     private void showPickupCode(String token, String trip) {
@@ -1191,9 +1271,12 @@ public final class MainActivity extends Activity {
                                         null);
                         locked = result.isNull("code");
                         if (!locked) code = result.getString("code");
-                        var expiration = java.time.OffsetDateTime.parse(result.getString("expiresAt"));
+                        var expiration =
+                                java.time.OffsetDateTime.parse(result.getString("expiresAt"));
                         deadline = expiration.toInstant().toEpochMilli();
-                        expiry = expiration.atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
+                        expiry =
+                                expiration
+                                        .atZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata"))
                                         .format(
                                                 java.time.format.DateTimeFormatter.ofPattern(
                                                         "h:mm a", java.util.Locale.ENGLISH));
@@ -1237,19 +1320,39 @@ public final class MainActivity extends Activity {
                                                 .setPositiveButton("Done", null)
                                                 .show();
                                 var dialog = pickupCodeDialog;
-                                Runnable expire = new Runnable() {
-                                    @Override public void run() {
-                                        if (!dialog.isShowing() || !token.equals(vault.read()) || !foreground) return;
-                                        long seconds = (expiresAt - System.currentTimeMillis() + 999) / 1000;
-                                        if (seconds <= 0) {
-                                            dialog.setMessage("Pickup code expired. Close this screen and request a new code.");
-                                            return;
-                                        }
-                                        if (!showLocked) dialog.setMessage(shownCode + "\nShow this code to branch staff. Expires in "
-                                                + (seconds / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", seconds % 60));
-                                        timer.postDelayed(this, 1000);
-                                    }
-                                };
+                                Runnable expire =
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                if (!dialog.isShowing()
+                                                        || !token.equals(vault.read())
+                                                        || !foreground) return;
+                                                long seconds =
+                                                        (expiresAt
+                                                                        - System.currentTimeMillis()
+                                                                        + 999)
+                                                                / 1000;
+                                                if (seconds <= 0) {
+                                                    dialog.setMessage(
+                                                            "Pickup code expired. Close this screen"
+                                                                + " and request a new code.");
+                                                    return;
+                                                }
+                                                if (!showLocked)
+                                                    dialog.setMessage(
+                                                            shownCode
+                                                                    + "\n"
+                                                                    + "Show this code to branch"
+                                                                    + " staff. Expires in "
+                                                                    + (seconds / 60)
+                                                                    + ":"
+                                                                    + String.format(
+                                                                            java.util.Locale.ROOT,
+                                                                            "%02d",
+                                                                            seconds % 60));
+                                                timer.postDelayed(this, 1000);
+                                            }
+                                        };
                                 expire.run();
                             });
                 });
@@ -1285,12 +1388,17 @@ public final class MainActivity extends Activity {
                                                     && (e.status == 400 || e.status == 409))
                                             ? "Delivery not confirmed. Check the code and delivery"
                                                     + " window, or contact your supervisor."
-                                            : path.endsWith("/confirm-pickup") && (e.status == 400 || e.status == 409)
-                                                    ? "Pickup not confirmed. Check the code from shop staff."
-                                            : path.endsWith("/find-available") && e.status == 409
-                                                    ? "No eligible delivery offer right now. Try again shortly."
-                                                    : "Decision rejected. Check the refreshed trip before"
-                                                            + " trying again.";
+                                            : path.endsWith("/confirm-pickup")
+                                                            && (e.status == 400 || e.status == 409)
+                                                    ? "Pickup not confirmed. Check the code from"
+                                                          + " shop staff."
+                                                    : path.endsWith("/find-available")
+                                                                    && e.status == 409
+                                                            ? "No eligible delivery offer right"
+                                                                  + " now. Try again shortly."
+                                                            : "Decision rejected. Check the"
+                                                                  + " refreshed trip before trying"
+                                                                  + " again.";
                         }
                     } catch (Exception ignored) {
                         unconfirmed = true;
@@ -1305,9 +1413,12 @@ public final class MainActivity extends Activity {
                                         || generation != sessionGeneration
                                         || !token.equals(vault.read())) return;
                                 if (feedback.isEmpty() && path.endsWith("/decision")) {
-                                    String id = path.substring("rider/trips/".length(),
-                                            path.length() - "/decision".length());
-                                    RiderNotifications.clearResolved(this, new org.json.JSONArray().put(id));
+                                    String id =
+                                            path.substring(
+                                                    "rider/trips/".length(),
+                                                    path.length() - "/decision".length());
+                                    RiderNotifications.clearResolved(
+                                            this, new org.json.JSONArray().put(id));
                                 }
                                 markTripUpdatePending(pending);
                                 tripRecovery.setText(feedback);

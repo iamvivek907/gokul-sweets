@@ -10,7 +10,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -282,11 +281,7 @@ public class DeliveryTripController {
         try {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(
-                            new RiderTrips(
-                                    trips.riderTrips(bearer),
-                                    Instant.now().toEpochMilli(),
-                                    trips.resolvedOfferNotificationIds(bearer)));
+                    .body(trips.riderSnapshot(bearer));
         } finally {
             MethodTiming.finish(started, DeliveryTripController.class, "rider(String)");
         }

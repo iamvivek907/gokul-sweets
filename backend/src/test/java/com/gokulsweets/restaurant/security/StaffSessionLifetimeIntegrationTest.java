@@ -1802,6 +1802,64 @@ FROM delivery_capacity_windows WHERE id=? RETURNING id
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    void delayedInvalidPushCannotRemoveRenewedRegistration() {
+        var fixture = tripFixture(1);
+        String token = "provider-token-" + UUID.randomUUID();
+        riderPush.register(fixture.token(), "ANDROID", token);
+        UUID oldGeneration =
+                jdbc.queryForObject(
+                        "SELECT registration_generation FROM rider_push_devices WHERE rider_id=?",
+                        UUID.class,
+                        fixture.rider());
+        UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
+        var transport =
+                com.gokulsweets.restaurant.staff.notification.RiderPushTestTransport.invalid(
+                        token, offer, () -> riderPush.register(fixture.token(), "ANDROID", token));
+        var worker =
+                new com.gokulsweets.restaurant.staff.notification.RiderOfferPush(
+                        riderDevices, deliveryTrips, transport, jdbc);
+        worker.dispatch();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT registration_generation FROM rider_push_devices WHERE"
+                                        + " rider_id=?",
+                                UUID.class,
+                                fixture.rider()))
+                .isNotEqualTo(oldGeneration);
+        assertThat(riderPush.health(fixture.token()).registered()).isTrue();
+        // A response for the current generation still removes an invalid token.
+        jdbc.update(
+                "UPDATE rider_offer_push_outbox SET next_at=clock_timestamp() WHERE trip_id=?",
+                offer);
+        com.gokulsweets.restaurant.staff.notification.RiderPushTestTransport.currentInvalid(
+                transport, token, offer);
+        worker.dispatch();
+        assertThat(riderPush.health(fixture.token()).registered()).isFalse();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void riderSnapshotNeverDisplaysExpiredOfferAsActionable() {
+        var fixture = tripFixture(1);
+        UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
+        jdbc.update(
+                "INSERT INTO rider_offer_push_outbox(trip_id) VALUES (?) ON CONFLICT DO NOTHING",
+                offer);
+        var active = tripController.rider(fixture.token()).getBody();
+        assertThat(active.trips()).extracting(DeliveryTrips.TripView::id).contains(offer);
+        assertThat(active.resolvedNotificationIds()).doesNotContain(offer);
+        jdbc.update(
+                "UPDATE delivery_trips SET offer_expires_at=clock_timestamp()-interval '1 second'"
+                        + " WHERE id=?",
+                offer);
+        var expired = tripController.rider(fixture.token()).getBody();
+        assertThat(expired.trips()).extracting(DeliveryTrips.TripView::id).doesNotContain(offer);
+        assertThat(expired.resolvedNotificationIds()).contains(offer);
+        assertThat(expired.serverTimeMillis()).isGreaterThanOrEqualTo(active.serverTimeMillis());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
     void riderPushRegistrationIsPrivateAndRevokedOnReapproval() {
         Object originalAccount = ReflectionTestUtils.getField(nativeTransport, "fcmAccount");
         Object originalApple = ReflectionTestUtils.getField(nativeTransport, "apnsKey");

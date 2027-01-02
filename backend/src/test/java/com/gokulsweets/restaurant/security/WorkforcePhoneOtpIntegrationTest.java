@@ -16,6 +16,7 @@ import com.gokulsweets.restaurant.delivery.RiderDevices;
 import com.gokulsweets.restaurant.staff.Role;
 import com.gokulsweets.restaurant.staff.StaffUser;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -74,6 +75,11 @@ class WorkforcePhoneOtpIntegrationTest {
                         provider);
     }
 
+    @AfterEach
+    void close() {
+        otp.closeSender();
+    }
+
     @Test
     void untrustedPlaintextRequestsDoNotSendOrVerifySms() {
         var controller =
@@ -130,6 +136,7 @@ class WorkforcePhoneOtpIntegrationTest {
                                         request)
                                 .getBody())
                 .isNotNull();
+        otp.sendPending();
         verify(provider).request(eq("sendOtp"), anyMap());
     }
 
@@ -152,6 +159,7 @@ class WorkforcePhoneOtpIntegrationTest {
         when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-rider");
         when(verifier.verifiedPhone("proof-rider")).thenReturn("+919876543202");
         var challenge = otp.start("rider", "9876543201", "192.0.2.81");
+        otp.sendPending();
         assertThatThrownBy(() -> otp.verify("staff", challenge.challenge(), "123456"))
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
@@ -186,6 +194,7 @@ class WorkforcePhoneOtpIntegrationTest {
         when(provider.request(eq("verifyOtp"), anyMap())).thenReturn("proof-staff");
         when(verifier.verifiedPhone("proof-staff")).thenReturn("+919876543202");
         var challenge = otp.start("staff", "9876543202", "192.0.2.82");
+        otp.sendPending();
         String token = otp.verify("staff", challenge.challenge(), "123456").token();
         assertThat(staffDevices.verify("Bearer " + token).branchId()).isEqualTo(branch);
         assertThat(staffDevices.renew("Bearer " + token).staffId()).isEqualTo(staff);
@@ -204,6 +213,81 @@ class WorkforcePhoneOtpIntegrationTest {
                 staff);
         assertThatThrownBy(() -> staffDevices.verify("Bearer " + token))
                 .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void providerOutageAndUnknownPhoneHaveTheSamePublicOutcome() {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Privacy rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        registerCurrent("rider", branch, rider, "9876543207");
+        when(provider.request(eq("sendOtp"), anyMap()))
+                .thenThrow(
+                        new ResponseStatusException(
+                                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE));
+        var known = otp.start("rider", "9876543207", "192.0.2.84");
+        var unknown = otp.start("rider", "9876543208", "192.0.2.84");
+        verify(provider, never()).request(eq("sendOtp"), anyMap());
+        otp.sendPending();
+        otp.sendPending();
+        verify(provider).request(eq("sendOtp"), anyMap());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM workforce_otp_challenges WHERE id IN (?,?)"
+                                        + " AND provider_request IS NULL",
+                                Long.class,
+                                known.challenge(),
+                                unknown.challenge()))
+                .isEqualTo(2);
+        for (var challenge : java.util.List.of(known, unknown)) {
+            assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
+                    .isInstanceOfSatisfying(
+                            ResponseStatusException.class,
+                            error ->
+                                    assertThat(error.getStatusCode())
+                                            .isEqualTo(
+                                                    org.springframework.http.HttpStatus
+                                                            .UNAUTHORIZED));
+        }
+        verify(provider, never()).request(eq("verifyOtp"), anyMap());
+    }
+
+    @Test
+    void providerVerificationOutageDoesNotRevealRegistration() {
+        long branch = branch();
+        long rider =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Verification rider') RETURNING id",
+                        Long.class,
+                        branch);
+        owner();
+        registerCurrent("rider", branch, rider, "9876543209");
+        when(provider.request(eq("sendOtp"), anyMap())).thenReturn("request-privacy");
+        when(provider.request(eq("verifyOtp"), anyMap()))
+                .thenThrow(
+                        new ResponseStatusException(
+                                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE));
+        var challenge = otp.start("rider", "9876543209", "192.0.2.85");
+        otp.sendPending();
+        assertThatThrownBy(() -> otp.verify("rider", challenge.challenge(), "123456"))
+                .isInstanceOfSatisfying(
+                        ResponseStatusException.class,
+                        error ->
+                                assertThat(error.getStatusCode())
+                                        .isEqualTo(
+                                                org.springframework.http.HttpStatus.UNAUTHORIZED));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT attempts FROM workforce_otp_challenges WHERE id=?",
+                                Integer.class,
+                                challenge.challenge()))
+                .isEqualTo(1);
     }
 
     private WorkforcePhoneOtp.Registration registerCurrent(

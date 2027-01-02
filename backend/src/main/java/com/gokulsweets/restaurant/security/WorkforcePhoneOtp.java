@@ -5,6 +5,8 @@ import com.gokulsweets.restaurant.customer.identity.IdentityExchangeRateLimiter;
 import com.gokulsweets.restaurant.customer.identity.Msg91WidgetProofVerifier;
 import com.gokulsweets.restaurant.observability.MethodTiming;
 
+import jakarta.annotation.PreDestroy;
+
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.core.env.Environment;
@@ -20,6 +22,9 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Registered workforce SMS authentication with scoped, non-browser mobile leases. */
 @Service
@@ -34,6 +39,19 @@ public class WorkforcePhoneOtp {
     private final Msg91WidgetProofVerifier verifier;
     private final WorkforceOtpProvider provider;
     private final SecureRandom random = new SecureRandom();
+    private final AtomicBoolean sending = new AtomicBoolean();
+    private final ExecutorService sender = Executors.newSingleThreadExecutor();
+
+    /** Terminates the independent SMS worker during application shutdown. */
+    @PreDestroy
+    void closeSender() {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "closeSender()");
+        try {
+            sender.shutdownNow();
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "closeSender()");
+        }
+    }
 
     /** Private registration identity; the phone is server-authoritative. */
     private record Member(UUID id, String role, long account, long branch, String phone) {}
@@ -328,20 +346,109 @@ WHERE m.active AND m.role=? AND m.phone=? AND b.active
             }
             UUID id = UUID.randomUUID();
             Member member = member(role, number);
-            if (member == null) return new Challenge(id);
-            String request = provider.request("sendOtp", Map.of("identifier", number.substring(1)));
             jdbc.update(
                     """
 INSERT INTO workforce_otp_challenges(id,member_id,provider_request,environment,expires_at)
-VALUES (?,?,?,?,clock_timestamp()+interval '5 minutes')
+VALUES (?,?,NULL,?,clock_timestamp()+interval '5 minutes')
 """,
                     id,
-                    member.id(),
-                    request,
+                    member == null ? null : member.id(),
                     env.name());
             return new Challenge(id);
         } finally {
             MethodTiming.finish(started, WorkforcePhoneOtp.class, "start(String,String,String)");
+        }
+    }
+
+    /** Schedule provider work independently of the public start response and other workers. */
+    @Scheduled(fixedDelayString = "${gokul.workforce-otp.send-interval-ms:1000}")
+    public void scheduleSend() {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "scheduleSend()");
+        try {
+            if (!settings.getProperty("gokul.workforce-otp.enabled", Boolean.class, false)
+                    || !sending.compareAndSet(false, true)) return;
+            try {
+                sender.execute(
+                        () -> {
+                            try {
+                                sendPending();
+                            } finally {
+                                sending.set(false);
+                            }
+                        });
+            } catch (java.util.concurrent.RejectedExecutionException stopped) {
+                sending.set(false);
+            }
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "scheduleSend()");
+        }
+    }
+
+    /** Claim once across replicas; never retry an ambiguous SMS send automatically. */
+    void sendPending() {
+        final long started = MethodTiming.start(WorkforcePhoneOtp.class, "sendPending()");
+        try {
+            var pending =
+                    jdbc.query(
+                            """
+WITH due AS (
+ SELECT c.id,m.id member_id,m.role,m.phone,c.environment FROM workforce_otp_challenges c
+ JOIN workforce_otp_members m ON m.id=c.member_id AND m.active
+ WHERE c.provider_request IS NULL AND c.send_claimed_at IS NULL AND NOT c.consumed
+ AND c.expires_at>clock_timestamp() AND c.environment=?
+ ORDER BY c.expires_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+)
+UPDATE workforce_otp_challenges c SET send_claimed_at=clock_timestamp()
+FROM due WHERE c.id=due.id RETURNING c.id,due.member_id,due.role,due.phone,due.environment
+""",
+                            (rs, row) ->
+                                    new String[] {
+                                        rs.getString(1),
+                                        rs.getString(2),
+                                        rs.getString(3),
+                                        rs.getString(4),
+                                        rs.getString(5)
+                                    },
+                            settings.getProperty("gokul.environment-isolation.environment", ""));
+            if (pending.isEmpty()) return;
+            var item = pending.getFirst();
+            try {
+                if (!environment(item[2]).name().equals(item[4])) return;
+                var current = member(item[2], item[3]);
+                if (current == null || !current.id().toString().equals(item[1])) return;
+                String request =
+                        provider.request("sendOtp", Map.of("identifier", item[3].substring(1)));
+                jdbc.update(
+                        """
+UPDATE workforce_otp_challenges SET provider_request=?
+WHERE id=? AND member_id=? AND NOT consumed AND expires_at>clock_timestamp()
+""",
+                        request,
+                        UUID.fromString(item[0]),
+                        UUID.fromString(item[1]));
+            } catch (ResponseStatusException unavailable) {
+                // No provider result or membership information is returned to the caller.
+                org.slf4j.LoggerFactory.getLogger(WorkforcePhoneOtp.class)
+                        .warn("Workforce OTP send unavailable");
+            }
+        } finally {
+            MethodTiming.finish(started, WorkforcePhoneOtp.class, "sendPending()");
+        }
+    }
+
+    /** Bounds verification work independently from SMS request limits. */
+    public void limitVerification(String role, String source) {
+        final long started =
+                MethodTiming.start(WorkforcePhoneOtp.class, "limitVerification(String,String)");
+        try {
+            try {
+                limits.checkWorkforceVerification(environment(role), source, Instant.now());
+            } catch (IdentityExchangeRateLimiter.Limited e) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+            }
+        } finally {
+            MethodTiming.finish(
+                    started, WorkforcePhoneOtp.class, "limitVerification(String,String)");
         }
     }
 
@@ -358,7 +465,7 @@ VALUES (?,?,?,?,clock_timestamp()+interval '5 minutes')
                             """
 UPDATE workforce_otp_challenges c SET attempts=attempts+1
 FROM workforce_otp_members m WHERE c.id=? AND c.member_id=m.id AND m.role=? AND m.active
- AND c.environment=? AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5
+ AND c.environment=? AND c.provider_request IS NOT NULL AND NOT c.consumed AND c.expires_at>clock_timestamp() AND c.attempts<5
 RETURNING c.provider_request,m.phone,m.id
 """,
                             (rs, row) ->
@@ -370,7 +477,12 @@ RETURNING c.provider_request,m.phone,m.id
                             env.name());
             if (attempts.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             var attempt = attempts.getFirst();
-            String proof = provider.request("verifyOtp", Map.of("reqId", attempt[0], "otp", otp));
+            String proof;
+            try {
+                proof = provider.request("verifyOtp", Map.of("reqId", attempt[0], "otp", otp));
+            } catch (ResponseStatusException unavailable) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
             String verified;
             try {
                 verified = verifier.verifiedPhone(proof);

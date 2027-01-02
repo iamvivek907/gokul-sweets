@@ -182,6 +182,25 @@ public class IdentityExchangeRateLimiter {
         }
     }
 
+    /** Separate source quota for verification, including dummy and unknown challenges. */
+    public void checkWorkforceVerification(
+            ConsentEnvironment environment, String source, Instant now) {
+        final long started =
+                MethodTiming.start(
+                        IdentityExchangeRateLimiter.class,
+                        "checkWorkforceVerification(ConsentEnvironment,String,Instant)");
+        try {
+            if (source == null || !source.matches("[0-9a-fA-F:.]{3,45}"))
+                throw new IllegalArgumentException("Invalid authentication request");
+            check(environment, "WORKFORCE_VERIFY", source, now, Duration.ofMinutes(15), 100);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    IdentityExchangeRateLimiter.class,
+                    "checkWorkforceVerification(ConsentEnvironment,String,Instant)");
+        }
+    }
+
     /**
      * Returns check information for identity exchange rate limiter.
      *

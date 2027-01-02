@@ -45,7 +45,13 @@ public class RiderOfferPush {
 
     /** Leased offer and provider destination. */
     private record Delivery(
-            UUID trip, long rider, String platform, String token, long expiresAt, int attempts) {}
+            UUID trip,
+            long rider,
+            String platform,
+            String token,
+            UUID generation,
+            long expiresAt,
+            int attempts) {}
 
     private static final String LIVE =
             """
@@ -90,12 +96,13 @@ AND r.active AND b.active AND r.branch_id=t.branch_id AND t.state='OFFERED' AND 
                     rider.riderId());
             jdbc.update(
                     """
-INSERT INTO rider_push_devices(rider_id,credential_hash,platform,token)
-SELECT rider_id,token_hash,?,? FROM rider_devices WHERE rider_id=?
-ON CONFLICT(rider_id) DO UPDATE SET credential_hash=excluded.credential_hash,platform=excluded.platform,token=excluded.token
+INSERT INTO rider_push_devices(rider_id,credential_hash,platform,token,registration_generation)
+SELECT rider_id,token_hash,?,?,? FROM rider_devices WHERE rider_id=?
+ON CONFLICT(rider_id) DO UPDATE SET credential_hash=excluded.credential_hash,platform=excluded.platform,token=excluded.token,registration_generation=excluded.registration_generation
 """,
                     platform,
                     token,
+                    UUID.randomUUID(),
                     rider.riderId());
         } finally {
             MethodTiming.finish(started, RiderOfferPush.class, "register(String,String,String)");
@@ -231,7 +238,7 @@ WHERE t.id=n.trip_id AND n.state IN ('QUEUED','SENT') AND (t.state<>'OFFERED' OR
                         jdbc.query(
                                 """
 WITH due AS (
-SELECT n.trip_id,t.rider_id,p.platform,p.token,extract(epoch FROM t.offer_expires_at)::bigint expires_at
+SELECT n.trip_id,t.rider_id,p.platform,p.token,p.registration_generation,extract(epoch FROM t.offer_expires_at)::bigint expires_at
 FROM rider_offer_push_outbox n JOIN delivery_trips t ON t.id=n.trip_id
 JOIN rider_push_devices p ON p.rider_id=t.rider_id JOIN rider_devices d ON d.rider_id=p.rider_id
 JOIN delivery_pilot_riders r ON r.id=t.rider_id JOIN branches b ON b.id=t.branch_id
@@ -241,7 +248,7 @@ WHERE n.state IN ('QUEUED','SENT') AND n.next_at<=clock_timestamp() AND ((p.plat
                                         + """
 ORDER BY t.offer_expires_at LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
 UPDATE rider_offer_push_outbox n SET attempts=attempts+1,state='QUEUED',next_at=clock_timestamp()+interval '35 seconds'
-FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platform,due.token,due.expires_at,n.attempts
+FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platform,due.token,due.registration_generation,due.expires_at,n.attempts
 """,
                                 (rs, row) ->
                                         new Delivery(
@@ -249,8 +256,9 @@ FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platfo
                                                 rs.getLong(2),
                                                 rs.getString(3),
                                                 rs.getString(4),
-                                                rs.getLong(5),
-                                                rs.getInt(6)),
+                                                rs.getObject(5, UUID.class),
+                                                rs.getLong(6),
+                                                rs.getInt(7)),
                                 android,
                                 ios);
                 if (due.isEmpty()) break;
@@ -261,7 +269,7 @@ FROM due WHERE n.trip_id=due.trip_id RETURNING n.trip_id,due.rider_id,due.platfo
 SELECT EXISTS(SELECT 1 FROM delivery_trips t JOIN rider_push_devices p ON p.rider_id=t.rider_id
 JOIN rider_devices d ON d.rider_id=p.rider_id JOIN delivery_pilot_riders r ON r.id=t.rider_id
 JOIN branches b ON b.id=t.branch_id JOIN rider_offer_push_outbox n ON n.trip_id=t.id
-WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
+WHERE t.id=? AND p.token=? AND p.platform=? AND p.registration_generation=? AND n.attempts=? AND n.state='QUEUED' AND n.next_at>clock_timestamp() AND
 """
                                         + LIVE
                                         + ")",
@@ -269,6 +277,7 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                                 d.trip(),
                                 d.token(),
                                 d.platform(),
+                                d.generation(),
                                 d.attempts()))) {
                     jdbc.update(
                             "UPDATE rider_offer_push_outbox SET next_at=clock_timestamp()+interval"
@@ -290,11 +299,12 @@ WHERE t.id=? AND p.token=? AND p.platform=? AND n.attempts=? AND n.state='QUEUED
                 else if (result == NativePushTransport.Result.INVALID)
                     jdbc.update(
                             "DELETE FROM rider_push_devices WHERE rider_id=? AND platform=? AND"
-                                    + " token=? AND EXISTS (SELECT 1 FROM rider_offer_push_outbox n"
-                                    + " WHERE n.trip_id=? AND n.attempts=?)",
+                                + " token=? AND registration_generation=? AND EXISTS (SELECT 1 FROM"
+                                + " rider_offer_push_outbox n WHERE n.trip_id=? AND n.attempts=?)",
                             d.rider(),
                             d.platform(),
                             d.token(),
+                            d.generation(),
                             d.trip(),
                             d.attempts());
                 if (result != NativePushTransport.Result.SENT)

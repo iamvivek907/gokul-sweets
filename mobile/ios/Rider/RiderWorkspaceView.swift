@@ -469,7 +469,8 @@ struct RiderWorkspaceView: View {
                let live=try? JSONDecoder().decode(TripList.self,from:tripData),
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
                 tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
-                trips = live.trips
+                let resolved = Set((live.resolvedNotificationIds ?? []).map { $0.lowercased() })
+                trips = live.trips.filter { $0.state != "OFFERED" || !resolved.contains($0.id.lowercased()) }
                 tripSnapshotAvailable = true
                 await push.clearResolved(live.resolvedNotificationIds ?? [])
                 guard !Task.isCancelled, phase == .active, revision == requestRevision, entered == DeviceAccess.read() else { return }

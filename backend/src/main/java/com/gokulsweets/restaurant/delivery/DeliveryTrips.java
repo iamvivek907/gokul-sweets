@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -1262,7 +1263,7 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         final long started = MethodTiming.start(DeliveryTrips.class, "board(long)");
         try {
             authorize(branch, false);
-            return views(branch, null);
+            return views(branch, null, Instant.now());
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "board(long)");
         }
@@ -1274,9 +1275,28 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         try {
             requireEnabled();
             var rider = devices.workspace(bearer);
-            return views(rider.branchId(), rider.riderId());
+            return views(rider.branchId(), rider.riderId(), Instant.now());
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "riderTrips(String)");
+        }
+    }
+
+    /** One database snapshot and one reference clock for every part of the rider response. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public DeliveryTripController.RiderTrips riderSnapshot(String bearer) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "riderSnapshot(String)");
+        try {
+            requireEnabled();
+            var rider = devices.workspace(bearer);
+            Instant asOf =
+                    jdbc.queryForObject("SELECT clock_timestamp()", java.sql.Timestamp.class)
+                            .toInstant();
+            return new DeliveryTripController.RiderTrips(
+                    views(rider.branchId(), rider.riderId(), asOf),
+                    asOf.toEpochMilli(),
+                    resolvedOffers(rider.branchId(), rider.riderId(), asOf));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "riderSnapshot(String)");
         }
     }
 
@@ -1290,36 +1310,48 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         try {
             requireEnabled();
             var rider = devices.workspace(bearer);
-            return jdbc.queryForList(
-                    """
-SELECT t.id FROM delivery_trips t JOIN rider_offer_push_outbox n ON n.trip_id=t.id
-WHERE t.rider_id=? AND t.branch_id=? AND (t.state<>'OFFERED' OR t.offer_expires_at<=clock_timestamp())
-ORDER BY t.offer_expires_at DESC,t.id LIMIT 1000
-""",
-                    UUID.class,
-                    rider.riderId(),
-                    rider.branchId());
+            return resolvedOffers(rider.branchId(), rider.riderId(), Instant.now());
         } finally {
             MethodTiming.finish(
                     started, DeliveryTrips.class, "resolvedOfferNotificationIds(String)");
         }
     }
 
+    /** Reads resolved alerts scoped to the same rider and reference clock. */
+    private List<UUID> resolvedOffers(long branch, long rider, Instant asOf) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "resolvedOffers(long,long,Instant)");
+        try {
+            return jdbc.queryForList(
+                    """
+SELECT t.id FROM delivery_trips t JOIN rider_offer_push_outbox n ON n.trip_id=t.id
+WHERE t.rider_id=? AND t.branch_id=? AND (t.state<>'OFFERED' OR t.offer_expires_at<=?)
+ORDER BY t.offer_expires_at DESC,t.id LIMIT 1000
+""",
+                    UUID.class,
+                    rider,
+                    branch,
+                    java.sql.Timestamp.from(asOf));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "resolvedOffers(long,long,Instant)");
+        }
+    }
+
     /** Loads active trip summaries and per-stop destinations within the verified scope. */
-    private List<TripView> views(long branch, Long rider) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long)");
+    private List<TripView> views(long branch, Long rider, Instant asOf) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long,Instant)");
         try {
             return jdbc.query(
                     """
 SELECT t.id,t.rider_id,r.display_name,t.state,extract(epoch FROM t.depart_at)::bigint,extract(epoch FROM t.return_at)::bigint,
 t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of,
-coalesce(t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
-    AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.shift='ACTIVE'
-    AND NOT d.revoked AND d.expires_at>clock_timestamp(),false)
+coalesce(t.forecast_road_based AND t.forecast_at>?::timestamptz-interval '2 minutes'
+    AND d.location_at>?::timestamptz-interval '2 minutes' AND d.shift='ACTIVE'
+    AND NOT d.revoked AND d.expires_at>?,false)
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
 LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
 WHERE t.branch_id=? AND (?::bigint IS NULL OR t.rider_id=?) AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
-AND (t.state<>'OFFERED' OR t.offer_expires_at>clock_timestamp())
+AND (t.state<>'OFFERED' OR t.offer_expires_at>?)
 ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
               WHEN t.state='ACCEPTED' THEN 1 ELSE 2 END,t.depart_at,t.id LIMIT 50
 """,
@@ -1375,12 +1407,16 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                             branch),
                                     rs.getObject(11, UUID.class),
                                     rs.getBoolean(12)),
+                    java.sql.Timestamp.from(asOf),
+                    java.sql.Timestamp.from(asOf),
+                    java.sql.Timestamp.from(asOf),
                     branch,
                     rider,
                     rider,
+                    java.sql.Timestamp.from(asOf),
                     rider);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "views(long,Long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "views(long,Long,Instant)");
         }
     }
 
@@ -2150,7 +2186,7 @@ VALUES (?,?,?,?,?,?)
         final long started = MethodTiming.start(DeliveryTrips.class, "staffBoard(long)");
         try {
             requireEnabled();
-            return views(branch, null).stream()
+            return views(branch, null, Instant.now()).stream()
                     .map(
                             t ->
                                     new TripView(

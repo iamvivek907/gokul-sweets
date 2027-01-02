@@ -21,6 +21,10 @@ import java.util.UUID;
 public class WorkforcePhoneOtpController {
     private final WorkforcePhoneOtp otp;
     private final IdentityClientConnection connections;
+    private final java.util.concurrent.Semaphore verifySlots =
+            new java.util.concurrent.Semaphore(16);
+    // Two provider calls have five-second timeouts each; failures use one public deadline.
+    private static final long FAILURE_NANOS = java.time.Duration.ofSeconds(11).toNanos();
 
     /** Phone supplied only to request an SMS; provider verifies the identity. */
     public record Start(String phone) {}
@@ -60,10 +64,24 @@ public class WorkforcePhoneOtpController {
                         WorkforcePhoneOtpController.class,
                         "verify(String,Verify,HttpServletRequest)");
         try {
-            secureSource(request);
-            return ResponseEntity.ok()
-                    .cacheControl(CacheControl.noStore())
-                    .body(otp.verify(role, input.challenge(), input.otp()));
+            String source = secureSource(request);
+            otp.limitVerification(role, source);
+            if (!verifySlots.tryAcquire())
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+            long deadline = System.nanoTime() + FAILURE_NANOS;
+            try {
+                return ResponseEntity.ok()
+                        .cacheControl(CacheControl.noStore())
+                        .body(otp.verify(role, input.challenge(), input.otp()));
+            } catch (ResponseStatusException failure) {
+                if (failure.getStatusCode() != HttpStatus.UNAUTHORIZED) throw failure;
+                while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(deadline - System.nanoTime());
+                }
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            } finally {
+                verifySlots.release();
+            }
         } finally {
             MethodTiming.finish(
                     started,
