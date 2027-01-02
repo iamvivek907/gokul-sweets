@@ -61,6 +61,7 @@ class StaffOrderAlertsIntegrationTest {
     @Autowired StaffAlertDispatcher dispatcher;
     @Autowired StaffPushSubscriptions subscriptions;
     @Autowired StaffDeviceSessions devices;
+    @Autowired com.gokulsweets.restaurant.order.acceptance.OrderAcceptance acceptance;
     @MockitoSpyBean StaffSessionService sessions;
     @Autowired org.springframework.security.crypto.password.PasswordEncoder passwords;
     @Autowired PlatformTransactionManager manager;
@@ -209,7 +210,7 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
                 role);
         NativePushTransport nativeTransport = mock(NativePushTransport.class);
         when(nativeTransport.configured("ANDROID")).thenReturn(true);
-        when(nativeTransport.send(anyString(), anyString(), anyString(), anyString()))
+        when(nativeTransport.send(anyString(), anyString(), anyString(), anyString(), anyLong()))
                 .thenReturn(NativePushTransport.Result.SENT);
         var nativePush = new NativeStaffPush(devices, alerts, nativeTransport, jdbc);
         try {
@@ -223,7 +224,7 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
             nativePush.dispatch();
             nativePush.dispatch();
             verify(nativeTransport, times(1))
-                    .send(eq("ANDROID"), anyString(), anyString(), eq("NEW_ORDER"));
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("NEW_ORDER"), anyLong());
             assertThat(
                             jdbc.queryForObject(
                                     "SELECT state FROM staff_native_push_outbox WHERE session_id=?"
@@ -231,13 +232,186 @@ VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
                                     String.class,
                                     id))
                     .isEqualTo("SENT");
+            jdbc.update(
+                    """
+INSERT INTO paid_order_acceptance
+    (order_id,branch_id,opened_at,deadline,next_action_at,duty_lead_id,backup_id,manager_id)
+VALUES (?,?,now(),now()+interval '3 minutes',now()+interval '1 minute',?,?,?)
+""",
+                    order,
+                    branch,
+                    staff,
+                    staff,
+                    staff);
+            jdbc.update(
+                    """
+INSERT INTO staff_order_alerts(environment,event_key,order_id,branch_id,kind,required_permission,title,message,target_staff_id)
+VALUES (?,'acceptance-test:' || ?::text,?,?,'ACCEPTANCE_DUE','ORDER_VIEW','Respond','Respond',?)
+""",
+                    alerts.scope(),
+                    order,
+                    order,
+                    branch,
+                    staff);
+            when(nativeTransport.send(
+                            eq("ANDROID"),
+                            anyString(),
+                            anyString(),
+                            eq("ACCEPTANCE_DUE"),
+                            anyLong()))
+                    .thenReturn(NativePushTransport.Result.RETRY, NativePushTransport.Result.SENT);
+            nativePush.dispatch();
+            nativePush.dispatch();
+            verify(nativeTransport, times(1))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT failures=1 AND next_at>clock_timestamp() AND"
+                                        + " next_at<=clock_timestamp()+interval '5 seconds' FROM"
+                                        + " staff_native_push_outbox WHERE session_id=? AND"
+                                        + " kind='ACCEPTANCE_DUE'",
+                                    Boolean.class,
+                                    id))
+                    .isTrue();
+            // Pending orders cannot return resolved alert IDs.
+            assertThat(acceptance.deviceDecision(bearer, number).resolvedNotificationIds())
+                    .isEmpty();
+            assertThat(
+                            acceptance
+                                    .deviceQueue(bearer, 0, "", null, "pending")
+                                    .resolvedNotificationIds())
+                    .isEmpty();
+            jdbc.update(
+                    "UPDATE staff_native_push_outbox SET next_at=clock_timestamp() WHERE"
+                            + " session_id=? AND kind='ACCEPTANCE_DUE'",
+                    id);
+            nativePush.dispatch();
+            verify(nativeTransport, times(2))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT failures FROM staff_native_push_outbox WHERE"
+                                            + " session_id=? AND kind='ACCEPTANCE_DUE'",
+                                    Integer.class,
+                                    id))
+                    .isZero();
+            // Even another device on the same branch cannot receive these notification IDs.
+            UUID otherDevice = UUID.randomUUID();
+            byte[] otherBytes = new byte[32];
+            new java.security.SecureRandom().nextBytes(otherBytes);
+            String otherToken =
+                    java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(otherBytes);
+            String otherBearer = "Bearer " + otherToken;
+            jdbc.update(
+                    """
+INSERT INTO staff_device_sessions(id,token_hash,staff_id,parent_session_hash,branch_id,role_id,expires_at)
+VALUES (?,?,?,?,?,?,clock_timestamp()+interval '1 hour')
+""",
+                    otherDevice,
+                    StaffSessionService.hash(otherToken),
+                    staff,
+                    StaffSessionService.hash(cookie),
+                    branch,
+                    role);
+            jdbc.update(
+                    "INSERT INTO staff_native_push_devices(session_id,platform,token) VALUES"
+                            + " (?,'IOS',?)",
+                    otherDevice,
+                    java.util.UUID.randomUUID().toString().replace("-", ""));
+            nativePush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT count(*) FROM staff_native_push_outbox WHERE"
+                                            + " session_id=?",
+                                    Long.class,
+                                    otherDevice))
+                    .isZero();
+            UUID otherAlert =
+                    jdbc.queryForObject(
+                            """
+INSERT INTO staff_native_push_outbox(session_id,event_id,kind)
+SELECT ?,e.id,e.kind FROM staff_order_alerts e WHERE e.order_id=? AND e.kind='ACCEPTANCE_DUE'
+RETURNING id
+""",
+                            UUID.class,
+                            otherDevice,
+                            order);
+            nativePush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM staff_native_push_outbox WHERE id=?",
+                                    Integer.class,
+                                    otherAlert))
+                    .isZero();
+            assertThat(
+                            acceptance
+                                    .deviceQueue(otherBearer, 0, "", null, "pending")
+                                    .resolvedNotificationIds())
+                    .isEmpty();
+
+            jdbc.update(
+                    "UPDATE paid_order_acceptance SET state='ACCEPTED' WHERE order_id=?", order);
+            jdbc.update(
+                    "UPDATE staff_native_push_outbox SET next_at=clock_timestamp() WHERE"
+                            + " session_id=? AND kind='ACCEPTANCE_DUE'",
+                    id);
+            nativePush.dispatch();
+            verify(nativeTransport, times(2))
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("ACCEPTANCE_DUE"), anyLong());
+            var resolved = acceptance.deviceDecision(bearer, number).resolvedNotificationIds();
+            assertThat(resolved)
+                    .containsExactlyInAnyOrderElementsOf(
+                            jdbc.queryForList(
+                                    "SELECT id FROM staff_native_push_outbox WHERE session_id=? AND"
+                                            + " kind IN ('ACCEPTANCE_DUE','NEW_ORDER')",
+                                    UUID.class,
+                                    id));
+            assertThat(resolved).doesNotContain(otherAlert);
+            assertThat(
+                            acceptance
+                                    .deviceQueue(bearer, 0, "does-not-match", null, "pending")
+                                    .resolvedNotificationIds())
+                    .containsExactlyInAnyOrderElementsOf(resolved);
+            assertThat(
+                            acceptance
+                                    .deviceQueue(otherBearer, 0, "", null, "pending")
+                                    .resolvedNotificationIds())
+                    .containsExactly(otherAlert);
+            // A newly generated timeout notification remains actionable for the supervisor.
+            jdbc.update(
+                    "UPDATE paid_order_acceptance SET state='TIMED_OUT' WHERE order_id=?", order);
+            jdbc.update(
+                    """
+INSERT INTO staff_order_alerts(environment,event_key,order_id,branch_id,kind,required_permission,title,message,target_staff_id)
+VALUES (?,'timeout-test:' || ?::text,?,?,'ACCEPTANCE_TIMEOUT','ORDER_VIEW','Timed out','Timed out',?)
+""",
+                    alerts.scope(),
+                    order,
+                    order,
+                    branch,
+                    staff);
+            UUID timeout =
+                    jdbc.queryForObject(
+                            """
+INSERT INTO staff_native_push_outbox(session_id,event_id,kind)
+SELECT ?,e.id,e.kind FROM staff_order_alerts e WHERE e.order_id=? AND e.kind='ACCEPTANCE_TIMEOUT' RETURNING id
+""",
+                            UUID.class,
+                            id,
+                            order);
+            assertThat(
+                            acceptance
+                                    .deviceQueue(bearer, 0, "", null, "pending")
+                                    .resolvedNotificationIds())
+                    .containsAll(resolved)
+                    .doesNotContain(timeout);
             nativePush.test(bearer);
             nativePush.dispatch();
             assertThat(nativePush.health(bearer).testState()).isEqualTo("SENT");
             devices.signOut(bearer);
             nativePush.dispatch();
             verify(nativeTransport, times(1))
-                    .send(eq("ANDROID"), anyString(), anyString(), eq("TEST"));
+                    .send(eq("ANDROID"), anyString(), anyString(), eq("TEST"), anyLong());
         } finally {
             nativePush.close();
         }

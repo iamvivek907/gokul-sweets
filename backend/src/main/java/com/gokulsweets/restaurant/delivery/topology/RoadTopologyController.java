@@ -78,11 +78,17 @@ public class RoadTopologyController {
                     "tiers",
                     jdbc.queryForList(
                             """
-SELECT slot.tier,coalesce(t.enabled,true) AS enabled,coalesce(t.fee,0) AS fee,coalesce(t.min_order,0) AS minimum
+SELECT slot.tier,coalesce(t.enabled,true) AS enabled,coalesce(t.fee,0) AS fee,
+       coalesce(t.min_order,0) AS minimum,z.id AS zone_id
 FROM generate_series(1,3) AS slot(tier)
-LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier ORDER BY slot.tier
+LEFT JOIN branch_zone_tiers t ON t.branch_id=? AND t.tier=slot.tier
+LEFT JOIN LATERAL (
+ SELECT id FROM branch_zones WHERE version_id=?::uuid AND tier=slot.tier ORDER BY id LIMIT 1
+) z ON true
+ORDER BY slot.tier
 """,
-                            branch));
+                            branch,
+                            value.get("published_id")));
             var surcharge = DeliveryEconomicsService.branchSurcharge(jdbc, branch);
             String costStatus = economics.configurationStatus(surcharge);
             boolean pilot = "PILOT".equals(value.get("mode"));

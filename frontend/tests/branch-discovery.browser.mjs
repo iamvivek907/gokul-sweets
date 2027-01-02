@@ -63,7 +63,19 @@ try {
   await page.goto(`${base}/branches/1`);await page.getByRole('heading',{name:'Configured branch speciality'}).waitFor();await page.getByText('12 published reviews · overall experience').waitFor();await page.getByText('Carefully packed and a pleasant pickup experience.').waitFor();await readable('.branch-home-hero .gokul-overline','.branch-home-hero');assert.equal(await page.getByText('Private customer').count(),0);
   if(process.env.SCREENSHOT_DIR){await mkdir(process.env.SCREENSHOT_DIR,{recursive:true});await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/branch-discovery-${width}.png`,fullPage:true});}
   await page.goto(`${base}/menu`);await page.getByRole('region',{name:'Meals menu items'}).waitFor();await page.getByRole('region',{name:'Sweets menu items'}).waitFor();if(width<=640)assert.equal(await page.getByRole('button',{name:'All',exact:true}).getAttribute('aria-pressed'),'true','initial All collection includes every category');assert.equal(await page.getByRole('region',{name:'Sweets menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),1);assert.equal(await page.getByRole('region',{name:'Meals menu items'}).locator('.gokul-product-card').getByText('Test sweet',{exact:true}).count(),0);
+  const ratingSummary=page.locator('.customer-branch-rating');
+  await ratingSummary.waitFor();
+  assert.equal(await ratingSummary.getAttribute('href'),'/branches/1#branch-customer-reviews');
+  assert.match(await ratingSummary.innerText(),/4\.3/);
+  assert.match(await ratingSummary.innerText(),/12/);
+  assert.ok((await ratingSummary.boundingBox()).height>=44,'rating has a comfortable touch target');
+  await readable('.customer-branch-rating-score','.customer-branch-rating');
+  await readable('.customer-branch-rating-copy','.customer-branch-rating');
   if(process.env.SCREENSHOT_DIR){await page.locator('.gokul-mobile-launch').waitFor({state:'hidden'});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/grouped-menu-${width}.png`,fullPage:true});}
+  await ratingSummary.click();
+  await page.locator('#branch-customer-reviews').waitFor();
+  assert.equal(new URL(page.url()).hash,'#branch-customer-reviews');
+
   await page.goto(`${base}/checkout/review`);await page.getByRole('heading',{name:'Save on this order'}).waitFor();await readable('.checkout-experience-head small','.checkout-experience-head');await page.getByRole('button',{name:'Find available offers'}).click();await page.getByText('Test spend saving',{exact:true}).waitFor();await page.getByRole('button',{name:'Add Test sweet',exact:true}).waitFor();
   const rail=page.getByRole('region',{name:'Suggested add-ons'});assert.equal(await rail.evaluate(node=>{const cards=Array.from(node.children).map(c=>c.getBoundingClientRect());return cards.every(c=>Math.abs(c.top-cards[0].top)<1)&&getComputedStyle(node).overflowX==='auto';}),true,'add-ons stay in a horizontal scrolling row');if(width===390){assert.equal(await rail.evaluate(node=>node.scrollWidth>node.clientWidth),true);await rail.focus();await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>document.querySelector('[aria-label="Suggested add-ons"]').scrollLeft>0);await rail.evaluate(node=>node.scrollLeft=0);}
   const addY=await page.getByRole('button',{name:'Add Test sweet',exact:true}).evaluate(node=>node.getBoundingClientRect().top+scrollY),codeY=await page.getByText('Have a creator or exclusive code?',{exact:true}).evaluate(node=>node.getBoundingClientRect().top+scrollY);assert.ok(addY<codeY,'add-ons must be next to offer cards before the code and payment controls');

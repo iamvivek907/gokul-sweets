@@ -66,7 +66,7 @@ public final class WorkspaceStyle {
 
     public static void field(EditText field, int accent) {
         var normal = shape(field.getContext(), Color.WHITE, 12, 0xff8b7f89);
-        var focused = shape(field.getContext(), Color.WHITE, 12, accent);
+        var focused = shape(field.getContext(), Color.WHITE, 12, accent, 2);
         var background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_focused}, focused);
         background.addState(new int[] {}, normal);
@@ -83,7 +83,7 @@ public final class WorkspaceStyle {
         var context = button.getContext();
         var states = new StateListDrawable();
         int container = primary ? accent : (accent & 0x00ffffff) | 0x0d000000;
-        int outline = primary ? 0 : (accent & 0x00ffffff) | 0x40000000;
+        int outline = primary ? 0 : accent;
         states.addState(
                 new int[] {-android.R.attr.state_enabled}, shape(context, 0xffe8e2df, 15, 0));
         states.addState(
@@ -99,8 +99,8 @@ public final class WorkspaceStyle {
                         new int[] {MUTED, primary ? Color.WHITE : accent}));
         button.setAllCaps(false);
         button.setTextSize(primary ? 15 : 14);
-        button.setMinHeight(dp(context, 48));
-        button.setMinimumHeight(dp(context, 48));
+        button.setMinHeight(dp(context, 52));
+        button.setMinimumHeight(dp(context, 52));
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
         int inset = dp(context, 12);
@@ -122,11 +122,13 @@ public final class WorkspaceStyle {
         button.setElevation(0);
         button.setAllCaps(false);
         button.setStateListAnimator(null);
-        button.setMinHeight(dp(context, 48));
-        button.setMinimumHeight(dp(context, 48));
+        button.setMinHeight(dp(context, 52));
+        button.setMinimumHeight(dp(context, 52));
         button.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        button.setTextColor(accent);
+        button.setTextColor(new ColorStateList(
+                new int[][] {new int[] {-android.R.attr.state_enabled}, new int[] {}},
+                new int[] {MUTED, accent}));
         button.setTextSize(14);
     }
 
@@ -171,10 +173,14 @@ public final class WorkspaceStyle {
     }
 
     private static GradientDrawable shape(Context context, int color, int radius, int stroke) {
+        return shape(context, color, radius, stroke, 1);
+    }
+
+    private static GradientDrawable shape(Context context, int color, int radius, int stroke, int width) {
         var background = new GradientDrawable();
         background.setColor(color);
         background.setCornerRadius(dp(context, radius));
-        if (stroke != 0) background.setStroke(dp(context, 1), stroke);
+        if (stroke != 0) background.setStroke(dp(context, width), stroke);
         return background;
     }
 }

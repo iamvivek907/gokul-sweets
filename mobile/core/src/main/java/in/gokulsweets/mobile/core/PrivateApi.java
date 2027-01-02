@@ -52,7 +52,7 @@ public final class PrivateApi {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(5_000);
-            connection.setReadTimeout(5_000);
+            connection.setReadTimeout(path.contains("/otp/") ? 20_000 : 5_000);
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);

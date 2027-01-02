@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -145,6 +146,9 @@ public class DeliveryTrips {
             java.util.stream.IntStream.range(0, 64)
                     .mapToObj(ignored -> new java.util.concurrent.locks.ReentrantLock())
                     .toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+
+    // Per-stripe monotonic cooldown bounds explicit routing requests without retaining rider IDs.
+    private final long[] nextPullNanos = new long[dispatchLocks.length];
 
     /** Internal immutable planning state. */
     private record RiderRow(long id, Double lat, Double lon, Long returnAt, double earnings) {}
@@ -349,9 +353,80 @@ SELECT EXISTS (SELECT 1 FROM delivery_branch_offer_rollout WHERE branch_id=? AND
         }
     }
 
+    /**
+     * A rider can request a fresh offer when the automatic queue is empty. The existing optimizer
+     * and reservation transaction still decide whether the work is feasible. Do not accept on the
+     * rider's behalf: a reviewed offer has the usual expiry and consent.
+     */
+    public boolean findAvailableOffer(String bearer) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "findAvailableOffer(String)");
+        try {
+            requireEnabled();
+            var rider = devices.workspace(bearer);
+            long branch = rider.branchId();
+            if (!automatic || !automatedAtBranch(branch))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Self-service offers are not enabled for this branch.");
+            if (!"ACTIVE".equals(rider.shift()) || !"FRESH".equals(rider.locationStatus()))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT, "Go online with a fresh location to find deliveries.");
+            int stripe = Math.floorMod(Long.hashCode(branch), dispatchLocks.length);
+            var lock = dispatchLocks[stripe];
+            // Never queue an unbounded number of expensive route computations behind the scheduler.
+            if (!lock.tryLock()) return false;
+            try {
+                // Existing work is already visible in the workspace; do not reroute it.
+                if (Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE rider_id=? AND"
+                                        + " state IN ('OFFERED','ACCEPTED'))",
+                                Boolean.class,
+                                rider.riderId()))) return false;
+                long now = System.nanoTime();
+                if (nextPullNanos[stripe] != 0 && now - nextPullNanos[stripe] < 0) return false;
+                nextPullNanos[stripe] = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+                // Look only at the caller's own eligible work. Limit each explicit request.
+                for (int offset = 0; offset < 180; offset += 60) {
+                    var page = plan(branch, null, offset, rider.riderId());
+                    if (!page.proposal().canOffer()) return false;
+                    if (!page.proposal().plan().trips().isEmpty()) {
+                        var offered =
+                                transactions.execute(
+                                        status ->
+                                                reserve(
+                                                        branch,
+                                                        page.proposal().plan().trips(),
+                                                        null,
+                                                        page.positions(),
+                                                        true,
+                                                        bearer));
+                        return offered != null && !offered.isEmpty();
+                    }
+                    if (!page.scanMore()) return false;
+                }
+                return false;
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "findAvailableOffer(String)");
+        }
+    }
+
     /** Produces a rolling planning horizon with conservative readiness and live availability. */
     private PlanningPage plan(long branch, UUID replacement, int offset) {
         final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID,int)");
+        try {
+            return plan(branch, replacement, offset, null);
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID,int)");
+        }
+    }
+
+    /** For a rider-initiated request, restrict both the routing input and eligible candidates. */
+    private PlanningPage plan(long branch, UUID replacement, int offset, Long requestedRider) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "plan(long,UUID,int,Long)");
         try {
             long now = Instant.now().getEpochSecond();
             var origin =
@@ -447,6 +522,7 @@ FROM delivery_pilot_riders r JOIN rider_devices d ON d.rider_id=r.id
 WHERE r.branch_id=? AND r.active AND NOT d.revoked AND d.expires_at>clock_timestamp()
 AND d.shift='ACTIVE' AND d.last_seen>clock_timestamp()-interval '2 minutes'
 AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.location_accuracy IS NOT NULL
+AND (?::bigint IS NULL OR r.id=?)
 AND (?::uuid IS NULL OR r.id=(SELECT rider_id FROM delivery_trips WHERE id=?::uuid AND state='ACCEPTED'))
 AND NOT EXISTS(SELECT 1 FROM delivery_trips t WHERE t.rider_id=r.id AND t.state IN ('OFFERED','ACCEPTED') AND t.id IS DISTINCT FROM ?::uuid)
 AND NOT EXISTS(SELECT 1 FROM delivery_pilot_assignments a WHERE a.rider_id=r.id AND a.trip_id IS NULL AND a.state IN ('ASSIGNED','DISPATCHED'))
@@ -460,13 +536,15 @@ ORDER BY r.id LIMIT 20
                                             rs.getObject(4, Long.class),
                                             rs.getDouble(5)),
                             branch,
+                            requestedRider,
+                            requestedRider,
                             replacement,
                             replacement,
                             replacement);
             // Predict only short discretionary waits, and never extend the absolute ready-hold
             // limit.
             List<Long> deferred = new ArrayList<>();
-            if (predictive && replacement == null) {
+            if (predictive && replacement == null && requestedRider == null) {
                 var retained = new ArrayList<Candidate>();
                 for (var order : orders) {
                     boolean alone =
@@ -631,7 +709,7 @@ AND NOT ((t.pending_revision OR t.state IN ('DECLINED','EXPIRED')) AND EXISTS(
                     fetched == 60 && !available.isEmpty(),
                     Map.copyOf(positions));
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID,int)");
+            MethodTiming.finish(started, DeliveryTrips.class, "plan(long,UUID,int,Long)");
         }
     }
 
@@ -803,6 +881,28 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                         DeliveryTrips.class,
                         "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
         try {
+            return reserve(branch, plans, original, positions, scheduled, null);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    DeliveryTrips.class,
+                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
+        }
+    }
+
+    /** Revalidates a requesting rider under the reservation locks before persisting a new offer. */
+    private List<UUID> reserve(
+            long branch,
+            List<TripOptimizer.Trip> plans,
+            UUID original,
+            Map<Long, PickupPosition> positions,
+            boolean scheduled,
+            String riderBearer) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class,
+                        "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean,String)");
+        try {
             List<UUID> offered = new ArrayList<>();
             // Serialize optimizers on the branch; order and rider locks protect manual and
             // cross-branch actions.
@@ -826,6 +926,16 @@ AND depart_at>clock_timestamp()+interval '60 seconds' FOR UPDATE
                         "SELECT id FROM delivery_pilot_riders WHERE id=? FOR UPDATE",
                         Long.class,
                         rider);
+            // The phone may have signed out, been replaced or gone off duty during routing.
+            // Verify its current credential while holding the roster locks used by enrollment.
+            if (riderBearer != null) {
+                var current = devices.workspace(riderBearer);
+                if (current.branchId() != branch
+                        || !"ACTIVE".equals(current.shift())
+                        || !"FRESH".equals(current.locationStatus())
+                        || plans.stream().anyMatch(plan -> plan.riderId() != current.riderId()))
+                    return List.of();
+            }
             for (var plan : plans) {
                 if (jdbc.queryForList(
                                 "SELECT id FROM delivery_pilot_riders WHERE id=? AND branch_id=?"
@@ -940,7 +1050,7 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
             MethodTiming.finish(
                     started,
                     DeliveryTrips.class,
-                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean)");
+                    "reserve(long,List<TripOptimizer.Trip>,UUID,Map<Long,PickupPosition>,boolean,String)");
         }
     }
 
@@ -985,6 +1095,65 @@ VALUES (?,?,?,to_timestamp(?),NOT EXISTS(SELECT 1 FROM delivery_trip_stops WHERE
                 MethodTiming.start(
                         DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
         try {
+            return lockHandover(branch, trip, manifest, false, null);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+        }
+    }
+
+    /** Validates staff labels without moving custody, then issues the staff-only pickup proof. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public DeliveryTripPickupCodes.PickupCode issueStaffPickup(
+            long branch, UUID trip, PickupManifest manifest) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+        try {
+            if (manifest == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            if (lockHandover(branch, trip, manifest, true, null).isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Trip already dispatched.");
+            return pickupCodes.issueStaff(trip);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "issueStaffPickup(long,UUID,PickupManifest)");
+        }
+    }
+
+    /**
+     * Revalidates the current rider inside the order/rider/trip lock sequence before consuming
+     * proof.
+     */
+    List<StopView> lockRiderPickup(String bearer, UUID trip, String code) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+        try {
+            var rider = devices.workspace(bearer);
+            if (!Boolean.TRUE.equals(
+                    jdbc.queryForObject(
+                            "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND rider_id=?"
+                                    + " AND branch_id=?)",
+                            Boolean.class,
+                            trip,
+                            rider.riderId(),
+                            rider.branchId())))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            var manifest = new PickupManifest(code, List.of());
+            return lockHandover(rider.branchId(), trip, manifest, false, bearer);
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "lockRiderPickup(String,UUID,String)");
+        }
+    }
+
+    /** Shared transactional validation for both handover directions. */
+    private List<StopView> lockHandover(
+            long branch, UUID trip, PickupManifest manifest, boolean issuing, String riderBearer) {
+        final long started =
+                MethodTiming.start(
+                        DeliveryTrips.class,
+                        "lockHandover(long,UUID,PickupManifest,boolean,String)");
+        try {
             requireEnabled();
             var ids =
                     jdbc.queryForList(
@@ -1013,6 +1182,19 @@ WHERE t.id=? AND t.branch_id=? FOR UPDATE OF r
                             String.class,
                             trip,
                             branch);
+            if (riderBearer != null) {
+                var rider = devices.workspace(riderBearer);
+                if (rider.branchId() != branch
+                        || !Boolean.TRUE.equals(
+                                jdbc.queryForObject(
+                                        "SELECT EXISTS(SELECT 1 FROM delivery_trips WHERE id=? AND"
+                                                + " rider_id=? AND branch_id=?)",
+                                        Boolean.class,
+                                        trip,
+                                        rider.riderId(),
+                                        branch)))
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            }
             if (states.isEmpty()
                     || !List.of("ACCEPTED", "IN_PROGRESS", "COMPLETED").contains(states.getFirst()))
                 throw new ResponseStatusException(
@@ -1050,7 +1232,9 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
                     || stops.stream().anyMatch(s -> !"READY_FOR_DELIVERY".equals(s.state())))
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT, "All trip stops must be ready.");
-            if (manifest != null) {
+            if (riderBearer != null) {
+                pickupCodes.consume(trip, manifest.code(), true);
+            } else if (manifest != null) {
                 var expected =
                         stops.stream()
                                 .map(StopView::orderNumber)
@@ -1062,13 +1246,15 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
                             HttpStatus.CONFLICT,
                             "Check the labels on every package for this rider.");
                 }
-                pickupCodes.consume(trip, manifest.code());
+                if (!issuing) pickupCodes.consume(trip, manifest.code());
             }
-            cancelPendingRevision(trip);
+            if (!issuing) cancelPendingRevision(trip);
             return stops;
         } finally {
             MethodTiming.finish(
-                    started, DeliveryTrips.class, "lockVerifiedDispatch(long,UUID,PickupManifest)");
+                    started,
+                    DeliveryTrips.class,
+                    "lockHandover(long,UUID,PickupManifest,boolean,String)");
         }
     }
 
@@ -1077,7 +1263,7 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         final long started = MethodTiming.start(DeliveryTrips.class, "board(long)");
         try {
             authorize(branch, false);
-            return views(branch, null);
+            return views(branch, null, Instant.now());
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "board(long)");
         }
@@ -1089,27 +1275,83 @@ FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id WHERE s.trip_id=? AN
         try {
             requireEnabled();
             var rider = devices.workspace(bearer);
-            return views(rider.branchId(), rider.riderId());
+            return views(rider.branchId(), rider.riderId(), Instant.now());
         } finally {
             MethodTiming.finish(started, DeliveryTrips.class, "riderTrips(String)");
         }
     }
 
+    /** One database snapshot and one reference clock for every part of the rider response. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public DeliveryTripController.RiderTrips riderSnapshot(String bearer) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "riderSnapshot(String)");
+        try {
+            requireEnabled();
+            var rider = devices.workspace(bearer);
+            Instant asOf =
+                    jdbc.queryForObject("SELECT clock_timestamp()", java.sql.Timestamp.class)
+                            .toInstant();
+            return new DeliveryTripController.RiderTrips(
+                    views(rider.branchId(), rider.riderId(), asOf),
+                    asOf.toEpochMilli(),
+                    resolvedOffers(rider.branchId(), rider.riderId(), asOf));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "riderSnapshot(String)");
+        }
+    }
+
+    /**
+     * Returns only the authenticated rider's resolved offer alerts, independently of trip
+     * pagination.
+     */
+    public List<UUID> resolvedOfferNotificationIds(String bearer) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "resolvedOfferNotificationIds(String)");
+        try {
+            requireEnabled();
+            var rider = devices.workspace(bearer);
+            return resolvedOffers(rider.branchId(), rider.riderId(), Instant.now());
+        } finally {
+            MethodTiming.finish(
+                    started, DeliveryTrips.class, "resolvedOfferNotificationIds(String)");
+        }
+    }
+
+    /** Reads resolved alerts scoped to the same rider and reference clock. */
+    private List<UUID> resolvedOffers(long branch, long rider, Instant asOf) {
+        final long started =
+                MethodTiming.start(DeliveryTrips.class, "resolvedOffers(long,long,Instant)");
+        try {
+            return jdbc.queryForList(
+                    """
+SELECT t.id FROM delivery_trips t JOIN rider_offer_push_outbox n ON n.trip_id=t.id
+WHERE t.rider_id=? AND t.branch_id=? AND (t.state<>'OFFERED' OR t.offer_expires_at<=?)
+ORDER BY t.offer_expires_at DESC,t.id LIMIT 1000
+""",
+                    UUID.class,
+                    rider,
+                    branch,
+                    java.sql.Timestamp.from(asOf));
+        } finally {
+            MethodTiming.finish(started, DeliveryTrips.class, "resolvedOffers(long,long,Instant)");
+        }
+    }
+
     /** Loads active trip summaries and per-stop destinations within the verified scope. */
-    private List<TripView> views(long branch, Long rider) {
-        final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long)");
+    private List<TripView> views(long branch, Long rider, Instant asOf) {
+        final long started = MethodTiming.start(DeliveryTrips.class, "views(long,Long,Instant)");
         try {
             return jdbc.query(
                     """
 SELECT t.id,t.rider_id,r.display_name,t.state,extract(epoch FROM t.depart_at)::bigint,extract(epoch FROM t.return_at)::bigint,
 t.distance_metres,t.estimated_cost,t.estimated_payout,extract(epoch FROM t.offer_expires_at)::bigint,t.revision_of,
-coalesce(t.forecast_road_based AND t.forecast_at>clock_timestamp()-interval '2 minutes'
-    AND d.location_at>clock_timestamp()-interval '2 minutes' AND d.shift='ACTIVE'
-    AND NOT d.revoked AND d.expires_at>clock_timestamp(),false)
+coalesce(t.forecast_road_based AND t.forecast_at>?::timestamptz-interval '2 minutes'
+    AND d.location_at>?::timestamptz-interval '2 minutes' AND d.shift='ACTIVE'
+    AND NOT d.revoked AND d.expires_at>?,false)
 FROM delivery_trips t JOIN delivery_pilot_riders r ON r.id=t.rider_id
 LEFT JOIN rider_devices d ON d.rider_id=t.rider_id
 WHERE t.branch_id=? AND (?::bigint IS NULL OR t.rider_id=?) AND t.state IN ('OFFERED','ACCEPTED','IN_PROGRESS')
-AND (t.state<>'OFFERED' OR t.offer_expires_at>clock_timestamp())
+AND (t.state<>'OFFERED' OR t.offer_expires_at>?)
 ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
               WHEN t.state='ACCEPTED' THEN 1 ELSE 2 END,t.depart_at,t.id LIMIT 50
 """,
@@ -1129,7 +1371,11 @@ ORDER BY CASE WHEN ?::bigint IS NULL THEN 0 WHEN t.state='IN_PROGRESS' THEN 0
                                             """
 SELECT o.id,o.order_number,o.order_status,s.sequence,extract(epoch FROM s.eta)::bigint,
 CASE WHEN ?::bigint IS NULL OR t.state IN ('ACCEPTED','IN_PROGRESS') THEN o.delivery_address_line ELSE o.delivery_locality END,
-CASE WHEN next_stop.allowed THEN o.customer_phone END,
+CASE WHEN next_stop.allowed OR (t.rider_id=? AND t.state='ACCEPTED' AND s.active
+    AND o.order_status IN ('CONFIRMED','PREPARING','READY_FOR_DELIVERY')
+    AND EXISTS (SELECT 1 FROM delivery_pilot_assignments a WHERE a.order_id=o.id
+        AND a.trip_id=t.id AND a.rider_id=t.rider_id AND a.state='ASSIGNED'))
+    THEN o.customer_phone END,
 CASE WHEN next_stop.allowed THEN p.latitude END,
 CASE WHEN next_stop.allowed THEN p.longitude END, o.delivery_preferred_arrival
 FROM delivery_trip_stops s JOIN orders o ON o.id=s.order_id JOIN delivery_trips t ON t.id=s.trip_id
@@ -1156,16 +1402,21 @@ WHERE s.trip_id=? AND o.branch_id=? ORDER BY s.sequence
                                                             stop.getObject(10, LocalTime.class)),
                                             rider,
                                             rider,
+                                            rider,
                                             rs.getObject(1, UUID.class),
                                             branch),
                                     rs.getObject(11, UUID.class),
                                     rs.getBoolean(12)),
+                    java.sql.Timestamp.from(asOf),
+                    java.sql.Timestamp.from(asOf),
+                    java.sql.Timestamp.from(asOf),
                     branch,
                     rider,
                     rider,
+                    java.sql.Timestamp.from(asOf),
                     rider);
         } finally {
-            MethodTiming.finish(started, DeliveryTrips.class, "views(long,Long)");
+            MethodTiming.finish(started, DeliveryTrips.class, "views(long,Long,Instant)");
         }
     }
 
@@ -1935,7 +2186,7 @@ VALUES (?,?,?,?,?,?)
         final long started = MethodTiming.start(DeliveryTrips.class, "staffBoard(long)");
         try {
             requireEnabled();
-            return views(branch, null).stream()
+            return views(branch, null, Instant.now()).stream()
                     .map(
                             t ->
                                     new TripView(

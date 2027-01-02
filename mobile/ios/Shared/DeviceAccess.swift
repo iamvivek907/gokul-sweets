@@ -91,13 +91,14 @@ enum DeviceAPI {
         method: String = "GET",
         token: String? = nil,
         body: [String: String]? = nil,
+        recoveryOnly: Bool = false,
         orderNumbers: [String]? = nil,
         key: UUID? = nil,
         query: [URLQueryItem] = []
     ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 5
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = path.contains("/otp/") ? 20 : 5
+        config.timeoutIntervalForResource = path.contains("/otp/") ? 25 : 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: EnvironmentProbe.RejectRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -114,9 +115,10 @@ enum DeviceAPI {
         if let key { request.setValue(key.uuidString, forHTTPHeaderField: "Idempotency-Key") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let orderNumbers {
+            if orderNumbers != nil || recoveryOnly {
                 var payload: [String: Any] = body
-                payload["orderNumbers"] = orderNumbers
+                if let orderNumbers { payload["orderNumbers"] = orderNumbers }
+                if recoveryOnly { payload["recoveryOnly"] = true }
                 request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             } else {
                 request.httpBody = try JSONEncoder().encode(body)

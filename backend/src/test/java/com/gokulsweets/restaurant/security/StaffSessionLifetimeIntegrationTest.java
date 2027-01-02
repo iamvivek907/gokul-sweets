@@ -45,12 +45,14 @@ class StaffSessionLifetimeIntegrationTest {
     @Autowired com.gokulsweets.restaurant.delivery.RiderTripCompletion completion;
     @Autowired DeliveryTrips deliveryTrips;
     @Autowired com.gokulsweets.restaurant.delivery.DeliveryTripPickupCodes tripPickupCodes;
+    @Autowired com.gokulsweets.restaurant.delivery.DeliveryTripController tripController;
 
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     com.gokulsweets.restaurant.delivery.DispatchTravelMatrix routing;
 
     @Autowired DeliveryDispatchPilotService pilot;
     @Autowired NativeStaffPush nativePush;
+    @Autowired com.gokulsweets.restaurant.staff.notification.NativePushTransport nativeTransport;
     @Autowired com.gokulsweets.restaurant.staff.notification.RiderOfferPush riderPush;
     @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
 
@@ -563,6 +565,7 @@ WHERE o.order_number=?
                         stop -> {
                             assertThat(stop.latitude()).isNull();
                             assertThat(stop.longitude()).isNull();
+                            assertThat(stop.customerPhone()).isNull();
                         });
         deliveryTrips.decide(fixture.token(), trip, true);
         assertThat(deliveryTrips.riderTrips(fixture.token()).getFirst().stops())
@@ -570,6 +573,7 @@ WHERE o.order_number=?
                         stop -> {
                             assertThat(stop.latitude()).isNull();
                             assertThat(stop.longitude()).isNull();
+                            assertThat(stop.customerPhone()).isEqualTo("9999999999");
                         });
         // Simulate the persisted state after dispatch, without the pickup-code workflow.
         jdbc.update("UPDATE delivery_trips SET state='IN_PROGRESS' WHERE id=?", trip);
@@ -803,6 +807,96 @@ VALUES (?,?,?,'RETURNED',?)
                                 Integer.class,
                                 trip))
                 .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void staffIssuedPickupCodeIsPrivateAndRiderCommitsCustodyOnce() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        var labels =
+                deliveryTrips.board(fixture.branch()).getFirst().stops().stream()
+                        .map(DeliveryTrips.StopView::orderNumber)
+                        .toList();
+        assertThatThrownBy(
+                        () ->
+                                deliveryTrips.issueStaffPickup(
+                                        fixture.branch(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(null, List.of("WRONG"))))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        var proof =
+                deliveryTrips.issueStaffPickup(
+                        fixture.branch(), trip, new DeliveryTrips.PickupManifest(null, labels));
+        assertThat(proof.code()).matches("[0-9]{6}");
+        var wrong = "000000".equals(proof.code()) ? "111111" : "000000";
+        assertThatThrownBy(
+                        () ->
+                                tripController.confirmPickup(
+                                        fixture.token(),
+                                        trip,
+                                        new DeliveryTrips.PickupManifest(wrong, null)))
+                .isInstanceOf(
+                        com.gokulsweets.restaurant.order.service.PickupCodeRejectedException.class);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_status FROM orders WHERE id IN (SELECT order_id FROM"
+                                        + " delivery_trip_stops WHERE trip_id=?)",
+                                String.class,
+                                trip))
+                .containsOnly("READY_FOR_DELIVERY");
+        var manifest = new DeliveryTrips.PickupManifest(proof.code(), null);
+        tripController.confirmPickup(fixture.token(), trip, manifest);
+        tripController.confirmPickup(fixture.token(), trip, manifest);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT order_status FROM orders WHERE id IN (SELECT order_id FROM"
+                                        + " delivery_trip_stops WHERE trip_id=?)",
+                                String.class,
+                                trip))
+                .containsOnly("OUT_FOR_DELIVERY");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM delivery_trip_pickup_codes WHERE trip_id=?",
+                                Integer.class,
+                                trip))
+                .isZero();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void legacyRiderCanSwitchStaffProofWithoutResettingExpiryOrAttempts() {
+        var fixture = tripFixture(2);
+        UUID trip = deliveryTrips.offer(fixture.branch()).getFirst();
+        deliveryTrips.decide(fixture.token(), trip, true);
+        var labels =
+                deliveryTrips.board(fixture.branch()).getFirst().stops().stream()
+                        .map(DeliveryTrips.StopView::orderNumber)
+                        .toList();
+        var manifest = new DeliveryTrips.PickupManifest(null, labels);
+        var staffProof = deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest);
+        jdbc.update(
+                "UPDATE delivery_trip_pickup_codes SET failed_attempts=2 WHERE trip_id=?", trip);
+        var riderProof = tripPickupCodes.issue(fixture.token(), trip);
+        assertThat(riderProof.code()).matches("[0-9]{6}").isNotEqualTo(staffProof.code());
+        assertThat(riderProof.expiresAt()).isEqualTo(staffProof.expiresAt());
+        assertThat(deliveryTrips.issueStaffPickup(fixture.branch(), trip, manifest).code())
+                .isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT failed_attempts FROM delivery_trip_pickup_codes WHERE"
+                                        + " trip_id=?",
+                                Integer.class,
+                                trip))
+                .isEqualTo(2);
+        assertThat(
+                        deliveryTrips.lockForDispatch(
+                                fixture.branch(),
+                                trip,
+                                new DeliveryTrips.PickupManifest(riderProof.code(), labels)))
+                .extracting(DeliveryTrips.StopView::orderNumber)
+                .containsExactlyInAnyOrderElementsOf(labels);
     }
 
     @Test
@@ -1708,25 +1802,148 @@ FROM delivery_capacity_windows WHERE id=? RETURNING id
 
     @Test
     @org.springframework.transaction.annotation.Transactional
-    void riderPushRegistrationIsPrivateAndRevokedOnReapproval() {
+    void delayedInvalidPushCannotRemoveRenewedRegistration() {
         var fixture = tripFixture(1);
         String token = "provider-token-" + UUID.randomUUID();
         riderPush.register(fixture.token(), "ANDROID", token);
-        assertThat(riderPush.health(fixture.token()).registered()).isTrue();
+        UUID oldGeneration =
+                jdbc.queryForObject(
+                        "SELECT registration_generation FROM rider_push_devices WHERE rider_id=?",
+                        UUID.class,
+                        fixture.rider());
         UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
-        riderPush.dispatch();
+        var transport =
+                com.gokulsweets.restaurant.staff.notification.RiderPushTestTransport.invalid(
+                        token, offer, () -> riderPush.register(fixture.token(), "ANDROID", token));
+        var worker =
+                new com.gokulsweets.restaurant.staff.notification.RiderOfferPush(
+                        riderDevices, deliveryTrips, transport, jdbc);
+        worker.dispatch();
         assertThat(
                         jdbc.queryForObject(
-                                "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
-                                Integer.class,
-                                offer))
-                .isEqualTo(1);
-        riderDevices.signOut(fixture.token());
-        assertThatThrownBy(() -> riderPush.health(fixture.token()))
-                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        String replacement =
-                "Bearer " + riderDevices.enroll(fixture.branch(), fixture.rider()).token();
-        assertThat(riderPush.health(replacement).registered()).isFalse();
+                                "SELECT registration_generation FROM rider_push_devices WHERE"
+                                        + " rider_id=?",
+                                UUID.class,
+                                fixture.rider()))
+                .isNotEqualTo(oldGeneration);
+        assertThat(riderPush.health(fixture.token()).registered()).isTrue();
+        // A response for the current generation still removes an invalid token.
+        jdbc.update(
+                "UPDATE rider_offer_push_outbox SET next_at=clock_timestamp() WHERE trip_id=?",
+                offer);
+        com.gokulsweets.restaurant.staff.notification.RiderPushTestTransport.currentInvalid(
+                transport, token, offer);
+        worker.dispatch();
+        assertThat(riderPush.health(fixture.token()).registered()).isFalse();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void riderSnapshotNeverDisplaysExpiredOfferAsActionable() {
+        var fixture = tripFixture(1);
+        UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
+        jdbc.update(
+                "INSERT INTO rider_offer_push_outbox(trip_id) VALUES (?) ON CONFLICT DO NOTHING",
+                offer);
+        var active = tripController.rider(fixture.token()).getBody();
+        assertThat(active.trips()).extracting(DeliveryTrips.TripView::id).contains(offer);
+        assertThat(active.resolvedNotificationIds()).doesNotContain(offer);
+        jdbc.update(
+                "UPDATE delivery_trips SET offer_expires_at=clock_timestamp()-interval '1 second'"
+                        + " WHERE id=?",
+                offer);
+        var expired = tripController.rider(fixture.token()).getBody();
+        assertThat(expired.trips()).extracting(DeliveryTrips.TripView::id).doesNotContain(offer);
+        assertThat(expired.resolvedNotificationIds()).contains(offer);
+        assertThat(expired.serverTimeMillis()).isGreaterThanOrEqualTo(active.serverTimeMillis());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void riderPushRegistrationIsPrivateAndRevokedOnReapproval() {
+        Object originalAccount = ReflectionTestUtils.getField(nativeTransport, "fcmAccount");
+        Object originalApple = ReflectionTestUtils.getField(nativeTransport, "apnsKey");
+        try {
+            ReflectionTestUtils.setField(nativeTransport, "fcmAccount", "");
+            ReflectionTestUtils.setField(nativeTransport, "apnsKey", "");
+            var fixture = tripFixture(1);
+            String token = "provider-token-" + UUID.randomUUID();
+            riderPush.register(fixture.token(), "ANDROID", token);
+            assertThat(riderPush.health(fixture.token()).registered()).isTrue();
+            UUID offer = deliveryTrips.offer(fixture.branch()).getFirst();
+            riderPush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT count(*) FROM rider_offer_push_outbox WHERE trip_id=?",
+                                    Long.class,
+                                    offer))
+                    .isZero();
+            ReflectionTestUtils.setField(nativeTransport, "fcmAccount", "not-valid-base64!");
+            riderPush.dispatch();
+            assertThat(deliveryTrips.resolvedOfferNotificationIds(fixture.token()))
+                    .doesNotContain(offer);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                    Integer.class,
+                                    offer))
+                    .isEqualTo(1);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT next_at<=clock_timestamp()+interval '12 seconds' FROM"
+                                            + " rider_offer_push_outbox WHERE trip_id=?",
+                                    Boolean.class,
+                                    offer))
+                    .isTrue();
+            // A live lease must not be reclaimed before its deadline.
+            jdbc.update(
+                    "UPDATE rider_offer_push_outbox SET"
+                        + " state='QUEUED',next_at=clock_timestamp()+interval '35 seconds' WHERE"
+                        + " trip_id=?",
+                    offer);
+            riderPush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                    Integer.class,
+                                    offer))
+                    .isEqualTo(1);
+            // A successful provider delivery becomes eligible for the next reminder only when due.
+            jdbc.update(
+                    "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"
+                            + " next_at=clock_timestamp() WHERE trip_id=?",
+                    offer);
+            riderPush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                    Integer.class,
+                                    offer))
+                    .isEqualTo(2);
+            deliveryTrips.decide(fixture.token(), offer, false);
+            assertThat(tripController.rider(fixture.token()).getBody().resolvedNotificationIds())
+                    .contains(offer);
+            jdbc.update(
+                    "UPDATE rider_offer_push_outbox SET state='SENT',failures=0,"
+                            + " next_at=clock_timestamp() WHERE trip_id=?",
+                    offer);
+            riderPush.dispatch();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT attempts FROM rider_offer_push_outbox WHERE trip_id=?",
+                                    Integer.class,
+                                    offer))
+                    .isEqualTo(2);
+            riderDevices.signOut(fixture.token());
+            assertThatThrownBy(() -> riderPush.health(fixture.token()))
+                    .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            String replacement =
+                    "Bearer " + riderDevices.enroll(fixture.branch(), fixture.rider()).token();
+            assertThat(riderPush.health(replacement).registered()).isFalse();
+        } finally {
+            ReflectionTestUtils.setField(nativeTransport, "fcmAccount", originalAccount);
+            ReflectionTestUtils.setField(nativeTransport, "apnsKey", originalApple);
+        }
     }
 
     @Test
@@ -1812,6 +2029,79 @@ VALUES (?,?,?,2,'CONFIRMED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                         jdbc.queryForObject(
                                 "SELECT state FROM delivery_trips WHERE id=?", String.class, trip))
                 .isEqualTo("COMPLETED");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void twoOnlineRidersCompeteForOneOrderAndDeclineReleasesIt() throws Exception {
+        var fixture = tripFixture(1);
+        long second =
+                jdbc.queryForObject(
+                        "INSERT INTO delivery_pilot_riders(branch_id,display_name) VALUES"
+                                + " (?,'Second claimant') RETURNING id",
+                        Long.class,
+                        fixture.branch());
+        jdbc.update(
+                "INSERT INTO delivery_rider_availability(rider_id,window_id,available) VALUES"
+                        + " (?,?,true)",
+                second,
+                fixture.window());
+        String other = "Bearer " + riderDevices.enroll(fixture.branch(), second).token();
+        riderDevices.shift(other, "ACTIVE");
+        riderDevices.location(other, 26.8, 84.1, System.currentTimeMillis(), 10);
+        deliveryTrips.changeOfferRollout(fixture.branch(), true, "Test road review", false);
+        org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+        org.springframework.test.context.transaction.TestTransaction.end();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var automatic = ReflectionTestUtils.getField(deliveryTrips, "automatic");
+        ReflectionTestUtils.setField(deliveryTrips, "automatic", true);
+        try {
+            var first =
+                    pool.submit(
+                            () -> {
+                                start.await();
+                                return deliveryTrips.findAvailableOffer(fixture.token());
+                            });
+            var competing =
+                    pool.submit(
+                            () -> {
+                                start.await();
+                                return deliveryTrips.findAvailableOffer(other);
+                            });
+            start.countDown();
+            boolean firstWon = first.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            boolean secondWon = competing.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(firstWon ^ secondWon).isTrue();
+            String winner = firstWon ? fixture.token() : other;
+            String loser = firstWon ? other : fixture.token();
+            long losingRider = firstWon ? second : fixture.rider();
+            var offer = deliveryTrips.riderTrips(winner).getFirst();
+            assertThat(deliveryTrips.riderTrips(loser)).isEmpty();
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT count(*) FROM delivery_trip_stops WHERE order_id=?"
+                                            + " AND active",
+                                    Integer.class,
+                                    fixture.ids().getFirst()))
+                    .isEqualTo(1);
+            deliveryTrips.decide(winner, offer.id(), false);
+            var replacement = deliveryTrips.offerBranch(fixture.branch());
+            assertThat(replacement).hasSize(1);
+            assertThat(deliveryTrips.riderTrips(loser).getFirst().riderId()).isEqualTo(losingRider);
+            deliveryTrips.decide(loser, replacement.getFirst(), true);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT rider_id FROM delivery_pilot_assignments WHERE"
+                                            + " order_id=? AND state='ASSIGNED'",
+                                    Long.class,
+                                    fixture.ids().getFirst()))
+                    .isEqualTo(losingRider);
+        } finally {
+            pool.shutdownNow();
+            ReflectionTestUtils.setField(deliveryTrips, "automatic", automatic);
+            deliveryTrips.changeOfferRollout(fixture.branch(), false, "End test", true);
+        }
     }
 
     @Test

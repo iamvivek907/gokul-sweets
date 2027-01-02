@@ -1,5 +1,6 @@
 "use client";
 import {T} from "@/lib/language";
+import WorkforcePhoneRegistration from "@/components/admin/WorkforcePhoneRegistration";
 
 
 import {
@@ -1806,6 +1807,14 @@ export default function AdminStaffPage() {
 
                         </div>
 
+
+                        {!createMode && selectedStaff?.active && selectedStaff.roleName !== "OWNER_ADMIN" && profile?.roleName === "OWNER_ADMIN" && authorization && options && (
+                            <div className="px-5 pt-4">
+                                <WorkforcePhoneRegistration key={selectedStaff.id} role="staff" account={selectedStaff.id}
+                                    branches={options.branches.filter(branch => branch.active && selectedStaff.branchIds.includes(branch.id))}
+                                    authorization={authorization}/>
+                            </div>
+                        )}
 
                         {
                             !createMode

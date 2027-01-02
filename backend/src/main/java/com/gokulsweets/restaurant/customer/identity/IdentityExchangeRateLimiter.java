@@ -159,6 +159,48 @@ public class IdentityExchangeRateLimiter {
         }
     }
 
+    /** Limits workforce SMS requests independently from customer checkout attempts. */
+    public void checkWorkforce(
+            ConsentEnvironment environment, String source, String phone, Instant now) {
+        final long started =
+                MethodTiming.start(
+                        IdentityExchangeRateLimiter.class,
+                        "checkWorkforce(ConsentEnvironment,String,String,Instant)");
+        try {
+            if (source == null
+                    || !source.matches("[0-9a-fA-F:.]{3,45}")
+                    || phone == null
+                    || !phone.matches("\\+91[6-9][0-9]{9}"))
+                throw new IllegalArgumentException("Invalid authentication request");
+            check(environment, "WORKFORCE_SOURCE", source, now, Duration.ofMinutes(15), 10);
+            check(environment, "WORKFORCE_PHONE", phone, now, Duration.ofMinutes(15), 3);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    IdentityExchangeRateLimiter.class,
+                    "checkWorkforce(ConsentEnvironment,String,String,Instant)");
+        }
+    }
+
+    /** Separate source quota for verification, including dummy and unknown challenges. */
+    public void checkWorkforceVerification(
+            ConsentEnvironment environment, String source, Instant now) {
+        final long started =
+                MethodTiming.start(
+                        IdentityExchangeRateLimiter.class,
+                        "checkWorkforceVerification(ConsentEnvironment,String,Instant)");
+        try {
+            if (source == null || !source.matches("[0-9a-fA-F:.]{3,45}"))
+                throw new IllegalArgumentException("Invalid authentication request");
+            check(environment, "WORKFORCE_VERIFY", source, now, Duration.ofMinutes(15), 100);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    IdentityExchangeRateLimiter.class,
+                    "checkWorkforceVerification(ConsentEnvironment,String,Instant)");
+        }
+    }
+
     /**
      * Returns check information for identity exchange rate limiter.
      *

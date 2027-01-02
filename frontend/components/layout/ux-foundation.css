@@ -194,3 +194,50 @@
 /* Align the ordering controls to the same content column as the menu. */
 .future-storefront[data-customer-route="/menu"] .storefront-fulfilment{max-width:1760px;padding-inline:clamp(.75rem,2vw,1.5rem)}
 @media(max-width:640px){.future-storefront[data-customer-route="/menu"] .storefront-fulfilment{padding-inline:12px}}
+
+/* A small, honest branch trust signal; never competes with the order action. */
+.future-storefront[data-customer-design=reference] .customer-branch-rating {
+    display:flex; align-items:center; gap:10px; min-height:44px; min-width:0;
+    width:100%; padding:8px 12px; margin-block:4px 10px;
+    border:1px solid #e4d9dd; border-radius:12px; background:#fff;
+    color:var(--ux-ink); text-decoration:none; font-size:14px;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-score {
+    display:inline-flex; align-items:baseline; gap:3px; flex:none;
+    color:#166534; font-size:16px; font-weight:750; font-variant-numeric:tabular-nums;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-score small {
+    font-size:12px; color:#4b4b50; font-weight:500;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-copy {
+    flex:1; min-width:0; overflow-wrap:anywhere; color:#171717;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-copy > span {color:#52525b;}
+.future-storefront[data-customer-design=reference] .customer-branch-rating-arrow {
+    flex:none; font-size:23px; line-height:1; color:var(--ux-primary);
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating:focus-visible {
+    outline:2px solid var(--ux-primary); outline-offset:2px;
+}
+.future-storefront[data-customer-design=reference] .customer-branch-rating:active {
+    background:var(--ux-selected); color:var(--ux-ink);
+}
+.future-storefront[data-customer-design=reference] #branch-customer-reviews {
+    scroll-margin-top:110px;
+}
+
+/* Ordering controls: the selected mode remains unmistakable even when pressed. */
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-tabs > [aria-current=true]:active {
+    background:var(--ux-pressed); color:#fff;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-address {
+    border-color:#d9cbd0; border-radius:14px; padding:12px 14px;
+}
+.future-storefront[data-customer-design=reference] .storefront-fulfilment-address > span:nth-child(2) {
+    line-height:1.35;
+}
+@media(max-width:640px) {
+    .future-storefront[data-customer-design=reference] .menu-products-first > .customer-branch-rating {
+        width:calc(100% - 24px); margin-inline:auto;
+    }
+}

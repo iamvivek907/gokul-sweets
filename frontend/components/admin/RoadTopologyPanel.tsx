@@ -7,7 +7,9 @@ import DeliveryMap, {type DeliveryPoint} from "@/components/location/DeliveryMap
 import {adminFetch} from "@/services/adminApi";
 import {listEligibleDeliveryProducts, type EligibleDeliveryProduct} from "@/services/adminDeliveryZonesApi";
 
-type Tier = {tier: number; enabled: boolean; fee: number; minimum: number};
+type Tier = {tier: number; enabled: boolean; fee: number; minimum: number; zone_id?: number | null};
+type FixedFeeDraft = Record<number, {fee:string; minimum:string}>;
+const validFee = (value: string) => /^\d+(?:\.\d{1,2})?$/.test(value) && Number(value) <= 100000;
 type SettingsDraft = {baseline: string; values: Record<string, string>; submittedRevision?: number};
 const tierBaseline = (item: Tier, publishedId?: string, pricingMode?: string, pricingRevision?: number) => JSON.stringify([publishedId, item.enabled, item.fee, item.minimum, pricingMode, pricingRevision]);
 const rolloutBaseline = (status: Status) => JSON.stringify([status.published_id, status.mode, status.max_ride_mins, status.pricing_revision, status.operating_zone_id]);
@@ -47,7 +49,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const [review, setReview] = useState("");
     const [reviewedVersion, setReviewedVersion] = useState<string>();
     const confirmationRef = useRef<HTMLDivElement>(null);
-    const [pricingReview, setPricingReview] = useState<{mode: "STRICT_COST" | "PUBLISHED_TIER"; revision: number; tiers: Tier[]}>();
+    const [pricingReview, setPricingReview] = useState<{mode: "STRICT_COST" | "PUBLISHED_TIER"; revision: number; tiers: Tier[]; replacements?: FixedFeeDraft}>();
     useEffect(() => { if (review) {
         confirmationRef.current?.focus({preventScroll:true});
         confirmationRef.current?.scrollIntoView({block:"nearest"});
@@ -258,6 +260,8 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
     const fresh = !loadError && (loadedRevision === revision && loadedZoneRevision === zoneRevision);
     const pricingChanged = pricingReview && (pricingReview.revision !== status.pricing_revision || JSON.stringify(pricingReview.tiers) !== JSON.stringify(status.tiers));
     const pricingBusy = !fresh || busy || drawing || hasDrafts || productDirty;
+    const replacements = pricingReview?.replacements;
+    const invalidFixedFees = !!replacements && Object.values(replacements).some(value=>!validFee(value.fee)||!validFee(value.minimum));
     const approvedPricing = status.pricing_mode === "PUBLISHED_TIER";
     const fixedPricing = approvedPricing && status.mode === "PILOT";
     const economicsDisabled = status.cost_status === "DISABLED";
@@ -297,6 +301,10 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
             <span role="status" className="text-sm text-stone-700">{status.state === "READY" ? alreadyPublished ? "Current version published" : status.draft_has_verified_geometry === false ? "Draft generated · road routes unavailable" : "Draft ready to review"
                 : status.state === "RUNNING" ? "Building road zones…" : status.state === "QUEUED" ? "Waiting for generation…" : "No generation running"}</span>
         </div>
+        <nav aria-label="Delivery configuration shortcuts" className="flex flex-wrap gap-2">
+            {status.published_id && <a href="#coverage-pricing" className={`${control} inline-flex items-center text-stone-900`}>Set delivery fees</a>}
+            <a href="#delivery-zones" className={`${control} inline-flex items-center text-stone-900`}>Set delivery menu &amp; hours</a>
+        </nav>
         <div className="min-w-0 space-y-3" aria-label="Coverage readiness">
             {status.published_id && <div role="status" className={`rounded-xl border p-4 ${live ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
                 <h3 className="text-lg font-bold">{live ? "Coverage published" : coverageStatus ? coverageLabels[coverageStatus] : "Coverage status unavailable"}</h3>
@@ -406,43 +414,55 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
         </div>}
         {hasDrafts && <button type="button" className={control} disabled={busy || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision)} onClick={() => setDrafts({})}>Discard all unsaved coverage settings</button>}
         {status.published_id && <section id="coverage-pricing" className="scroll-mt-28 space-y-3 rounded-xl border border-stone-200 p-4 text-stone-900" aria-label="Delivery pricing policy">
-            <h3 className="text-lg font-bold">Delivery pricing</h3>
+            <h3 className="text-lg font-bold">Delivery fees & minimum orders</h3>
+            <p className="text-sm text-stone-700">Set charges for each published road tier below. The approved tier pricing mode charges the entered delivery fee; strict cost mode treats it as a minimum fee.</p>
             <p className="text-sm">{!fresh ? "Refreshing pricing settings…" : fixedPricing ? "Published tier fees and minimums are used at checkout." : legacyPricing ? "Existing locality-based pricing is used at checkout." : "Strict cost policy is used at checkout."}</p>
             {fresh && status.pricing_ready === false && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">{economicsDisabled ? "Delivery pricing is not ready. Enable the delivery economics feature before using road-based checkout." : incompatiblePricingText ?? "Delivery pricing is not ready. The owner can approve the saved tier prices or restore valid cost inputs."}</p>}
             {fixedPricing && status.cost_snapshot_status !== "READY" && <p className="text-sm text-stone-700">Cost estimates are unavailable; contribution reporting will exclude orders without a verified cost snapshot.</p>}
             {canReset && status.pricing_mode && <>
                 {!pricingReview && <div className="flex flex-wrap gap-2">
-                    {!fixedPricing && status.mode === "PILOT" && <button type="button" className={primary} disabled={pricingBusy || economicsDisabled || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"PUBLISHED_TIER",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Review saved tier prices</button>}
+                    {!fixedPricing && status.mode === "PILOT" && <button type="button" className={primary} disabled={pricingBusy || economicsDisabled || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"PUBLISHED_TIER",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t})), replacements:Object.fromEntries(status.tiers.map(t=>[t.tier,{fee:String(t.fee),minimum:String(t.minimum)}]))})}>Review saved tier prices</button>}
                     {status.pricing_mode === "PUBLISHED_TIER" && <button type="button" className={control} disabled={pricingBusy || status.strict_restore_ready !== true || status.pricing_revision === undefined} onClick={()=>setPricingReview({mode:"STRICT_COST",revision:status.pricing_revision!,tiers:status.tiers.map(t=>({...t}))})}>Restore strict cost pricing</button>}
                 </div>}
                 {status.pricing_mode === "PUBLISHED_TIER" && status.strict_restore_ready !== true && <p className="text-sm text-stone-700">{status.cost_status === "IMPOSSIBLE_COST_POLICY" ? "Strict pricing cannot be restored: even the maximum delivery fee cannot cover the configured costs and minimum contribution. Review the cost inputs or keep approved tier pricing." : "Strict pricing cannot be restored until cost inputs are valid and every enabled published tier fits the strict fee cap."}</p>}
                 {pricingReview && <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3" role="group" aria-label={pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier prices"}>
                     {pricingReview.mode === "PUBLISHED_TIER" ? <>
-                    <p className="text-sm font-semibold">Approve these saved fees and minimum orders. ₹0 means free delivery or no minimum.</p>
+                    <p className="text-sm font-semibold">Review or change the fixed fees and minimum orders. ₹0 means free delivery or no minimum. Approval saves the amounts and pricing mode together.</p>
                     <ul className="space-y-2 text-sm">{pricingReview.tiers.map(t=><li key={t.tier}>{tiers[t.tier-1]} · {`Fee ₹${t.fee} · Minimum ₹${t.minimum}`}{!t.enabled && " · Disabled"}</li>)}</ul>
+                    {replacements && <fieldset disabled={pricingBusy || !!pricingChanged} className="grid gap-3">
+                        <legend className="font-semibold">New fixed delivery fees</legend>
+                        {pricingReview.tiers.map(t=><div key={t.tier} className="grid gap-2 rounded-lg border border-amber-200 bg-white p-3 sm:grid-cols-2">
+                            <strong className="sm:col-span-2 text-sm">{tiers[t.tier-1]}</strong>
+                            <label className="min-w-0 text-sm">Fixed delivery fee ₹<input aria-label={`Fixed delivery fee for ${tiers[t.tier-1]}`} className={`mt-1 block w-full ${control}`} type="number" min="0" max="100000" step="0.01" value={replacements[t.tier].fee}
+                                onChange={e=>setPricingReview(current=>current?.replacements?{...current,replacements:{...current.replacements,[t.tier]:{...current.replacements[t.tier],fee:e.target.value}}}:current)}/></label>
+                            <label className="min-w-0 text-sm">Minimum order ₹<input aria-label={`Minimum order for ${tiers[t.tier-1]}`} className={`mt-1 block w-full ${control}`} type="number" min="0" max="100000" step="0.01" value={replacements[t.tier].minimum}
+                                onChange={e=>setPricingReview(current=>current?.replacements?{...current,replacements:{...current.replacements,[t.tier]:{...current.replacements[t.tier],minimum:e.target.value}}}:current)}/></label>
+                        </div>)}
+                        {invalidFixedFees && <p role="alert" className="text-sm text-red-900">Enter a valid fee and minimum for each tier (₹0–₹100,000, up to two decimal places).</p>}
+                    </fieldset>}
                     <p className="text-sm">The approved prices replace the strict profitability gate for road-based checkout. Actual profitability may vary.</p></> : <p className="text-sm font-semibold">Restore strict cost pricing? Future delivery orders will be checked against the strict fee and contribution limits. Existing orders are unchanged.</p>}
                     {pricingChanged && <p role="alert">Pricing settings changed. Cancel and review again.</p>}
                     <div className="flex flex-wrap gap-2"><button className={control} type="button" disabled={busy} onClick={()=>setPricingReview(undefined)}>Cancel review</button>
-                        <button className={primary} type="button" disabled={pricingBusy || !!pricingChanged || (pricingReview.mode === "STRICT_COST" ? status.strict_restore_ready !== true : economicsDisabled || status.mode !== "PILOT" || pricingReview.tiers.length!==3)} onClick={()=>void save(`${base}/pricing`,"PUT",pricingReview.mode === "STRICT_COST" ? "Strict pricing restored." : "Published tier pricing enabled.",{mode:pricingReview.mode,tiers:pricingReview.tiers,expectedRevision:pricingReview.revision})}>{pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier pricing"}</button></div>
+                        <button className={primary} type="button" disabled={pricingBusy || !!pricingChanged || invalidFixedFees || (pricingReview.mode === "STRICT_COST" ? status.strict_restore_ready !== true : economicsDisabled || status.mode !== "PILOT" || pricingReview.tiers.length!==3)} onClick={()=>void save(`${base}/pricing`,"PUT",pricingReview.mode === "STRICT_COST" ? "Strict pricing restored." : "Published tier pricing enabled.",{mode:pricingReview.mode,tiers:pricingReview.tiers.map(({tier,enabled,fee,minimum})=>({tier,enabled,fee,minimum})),expectedRevision:pricingReview.revision,...(replacements && pricingReview.tiers.some(t=>Number(replacements[t.tier].fee)!==t.fee || Number(replacements[t.tier].minimum)!==t.minimum) ? {replacementTiers:pricingReview.tiers.map(t=>({tier:t.tier,enabled:t.enabled,fee:Number(replacements[t.tier].fee),minimum:Number(replacements[t.tier].minimum)}))} : {})})}>{pricingReview.mode === "STRICT_COST" ? "Confirm strict pricing" : "Approve tier pricing"}</button></div>
                 </div>}
             </>}
             {!canReset && !economicsDisabled && status.pricing_ready === false && <p className="text-sm">Ask the owner to review delivery pricing.</p>}
-        </section>}
-        {active.length > 0 && <div className="space-y-2">
+        {status.tiers.some(item => item.zone_id != null || active.some(feature => feature.properties?.tier === item.tier)) && <div className="space-y-2">
             <h3 className="text-lg font-semibold">Published tier settings</h3>
             {approvedPricing && !canReset && <p className="text-sm text-stone-700">Only the owner can change approved fees and minimums. You can still open or pause tiers.</p>}
             {status.tiers.map(item => {
                 const zone = active.find(feature => feature.properties?.tier === item.tier);
-                if (!zone) return null;
+                const zoneId = item.zone_id ?? zone?.properties?.zoneId;
+                if (zoneId == null) return null;
                 const key = String(item.tier);
                 const baseline = tierBaseline(item, status.published_id, status.pricing_mode, status.pricing_revision);
                 const initial = {enabled: String(item.enabled), fee: String(item.fee), minimum: String(item.minimum)};
                 const values = drafts[key]?.values ?? initial;
                 const conflict = !!drafts[key] && drafts[key].baseline !== baseline;
-                const disabled = busy || drawing || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
+                const disabled = busy || drawing || !!pricingReview || (loadedRevision !== revision || loadedZoneRevision !== zoneRevision) || !!loadError || !status.published_id || status.pricing_revision === undefined || !status.pricing_mode;
                 return <form key={key} className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
                     onSubmit={event => {event.preventDefault(); if (conflict || disabled) return;
-                        void save(`/api/admin/zones/${zone.properties?.zoneId}/status`, "PATCH", "Tier settings saved.", {
+                        void save(`/api/admin/zones/${zoneId}/status`, "PATCH", "Tier settings saved.", {
                             enabled: values.enabled === "true", fee: Number(values.fee), minimum: Number(values.minimum),
                             expected: {enabled:item.enabled, fee:item.fee, minimum:item.minimum, pricingMode:status.pricing_mode, publishedVersion:status.published_id, pricingRevision:status.pricing_revision},
                         }, key);}}>
@@ -456,6 +476,7 @@ export function RoadTopologyPanel({branchId, authorization, canReset, onUnsavedC
                 </form>;
             })}
         </div>}
+        </section>}
         {status.published_id && <form id="coverage-checkout-mode" className="flex scroll-mt-28 flex-wrap items-end gap-3"
                 onSubmit={event => {event.preventDefault(); if (rolloutDisabled || rolloutConflict || invalidOperatingZone) return;
                     void save(`${base}/rollout`, "PUT", "Checkout rollout saved.", {

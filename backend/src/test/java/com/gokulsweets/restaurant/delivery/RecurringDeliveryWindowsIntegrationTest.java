@@ -259,7 +259,14 @@ SELECT id FROM delivery_capacity_windows WHERE zone_id=? ORDER BY service_date
                         + " recurring_legacy=true WHERE id=?",
                 windows.get(4));
 
-        zoneService.archive(branch, oldZone);
+        zoneService.archive(
+                branch,
+                oldZone,
+                zoneService.list(branch).stream()
+                        .filter(z -> z.id() == oldZone)
+                        .findFirst()
+                        .orElseThrow()
+                        .revision());
         recurring.materialize(replacement.id());
         recurring.materialize(replacement.id());
         assertThat(count(target)).isEqualTo(7);

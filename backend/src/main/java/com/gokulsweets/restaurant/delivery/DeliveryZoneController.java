@@ -127,15 +127,18 @@ public class DeliveryZoneController {
     /** Removes a zone from setup while preserving orders and reservation history. */
     @DeleteMapping("/api/admin/branches/{branchId}/delivery-zones/{zoneId}")
     @PreAuthorize("hasAuthority('BRANCH_MANAGE')")
-    public ResponseEntity<Void> archive(@PathVariable long branchId, @PathVariable long zoneId) {
-        long started = MethodTiming.start(DeliveryZoneController.class, "archive(long,long)");
+    public ResponseEntity<Void> archive(
+            @PathVariable long branchId,
+            @PathVariable long zoneId,
+            @RequestParam(required = false) Long expectedRevision) {
+        long started = MethodTiming.start(DeliveryZoneController.class, "archive(long,long,Long)");
         try {
             authorization.requireBranchAccess(branchId);
             if (!service.enabled()) return ResponseEntity.notFound().build();
-            service.archive(branchId, zoneId);
+            service.archive(branchId, zoneId, expectedRevision);
             return ResponseEntity.noContent().build();
         } finally {
-            MethodTiming.finish(started, DeliveryZoneController.class, "archive(long,long)");
+            MethodTiming.finish(started, DeliveryZoneController.class, "archive(long,long,Long)");
         }
     }
 

@@ -132,3 +132,21 @@ The first successful sign-in binds that approval to the app installation. If the
 retry with the same details on the same phone. Signing out online revokes the approval.
 A replacement phone needs a fresh approval. Staff can search by order number or page through
 the queue in response-deadline order, even while another device handles orders.
+
+
+### Acceptance alerts
+
+Staff acceptance reminders are sent to the current eligible recipient while the order
+is pending, approximately every 25 seconds following successful provider submission.
+Rider offers receive a reminder approximately every 12 seconds while still live.
+The outbox rechecks scope, account/device status, order or offer state and its deadline
+before each send. The operating system delivers native notification sounds with the app
+backgrounded; the app does not bypass notification permissions, silent mode or Focus.
+Android retains a previously muted/disabled rider channel. iOS uses the bundled
+short escalation sound. Existing staff and rider push credentials/feature prerequisites
+are unchanged. A provider submission is not proof of device delivery; an in-flight
+alert may arrive after a decision, but no subsequent reminder should be scheduled.
+Verify both apps on physical devices: foreground, background, locked device,
+notification permission denial, muted channel, acceptance/rejection on another device,
+offer expiry and sign-out. Closed/force-stopped apps and OS delivery throttling are
+not guaranteed to ring, and no indefinite alarm is attempted.

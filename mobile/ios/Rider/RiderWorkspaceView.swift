@@ -25,6 +25,7 @@ struct RiderWorkspaceView: View {
     private struct TripList: Decodable {
         let trips: [Trip]
         let serverTimeMillis: Int64?
+        let resolvedNotificationIds: [String]?
     }
 
     private struct TripClock {
@@ -79,11 +80,14 @@ struct RiderWorkspaceView: View {
         }
     }
     @State private var branchPickupCode: BranchPickupCode?
+    @State private var pickupTrip: String?
+    @State private var staffCode = ""
     private let accent = Color(red: 0.08, green: 0.34, blue: 0.29)
 
     @Environment(\.scenePhase) private var phase
     @State private var token = DeviceAccess.read()
     @State private var username = ""
+    @State private var phoneSignIn = false
     @State private var password = ""
     @State private var workspace: Workspace?
     @State private var busy = false
@@ -124,6 +128,20 @@ struct RiderWorkspaceView: View {
                                     icon: "shippingbox.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Rider") {
+                            Button("Sign in with mobile number") { phoneSignIn = true }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .disabled(busy)
+                                .sheet(isPresented: $phoneSignIn) {
+                                    PhoneOtpSignIn(role: "rider") { session in
+                                        guard phase == .active, !busy, DeviceAccess.read().isEmpty else { return }
+                                DeviceAccess.save(session)
+                                token = session
+                                password = ""
+                                Task { await refresh() }
+                                    }
+                                }
+                            Text("Or use approved device credentials").font(.footnote).foregroundStyle(.secondary)
                             TextField("Username", text: $username)
                                 .textContentType(.username)
                                 .textInputAutocapitalization(.never)
@@ -176,6 +194,16 @@ struct RiderWorkspaceView: View {
                             Text(availability).font(.headline).foregroundStyle(accent)
                             Text(position.health(workspace.locationStatus, onDuty: activeShift)).foregroundStyle(.secondary)
                         }
+                        Section("Available deliveries") {
+                            Button("Find available deliveries") {
+                                Task { await tripAction("rider/trips/find-available") }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .disabled(busy || !offersOnline || !tripSnapshotAvailable || tripUpdatePending)
+                            Text("Check for eligible work when there is no incoming offer.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         Section("Estimated today") {
                             Text(earnings.map { RiderEarnings.rupees($0.estimates.today) } ?? "Unavailable")
                                 .font(.title.bold()).foregroundStyle(accent)
@@ -197,10 +225,14 @@ struct RiderWorkspaceView: View {
                                     if let payout=trip.payout {Text(String(format:"Estimated payout ₹%.0f",payout)).font(.headline)}
                                 }
                                 if trip.state == "ACCEPTED" {
-                                    Button("Show branch pickup code") {
-                                        Task { await showPickupCode(trip) }
+                                    Button("Enter branch pickup code") {
+                                        staffCode = ""
+                                        pickupTrip = trip.id
                                     }
                                     .buttonStyle(.borderedProminent).disabled(busy)
+                                    Button("Staff using older app? Show your code") {
+                                        Task { await showPickupCode(trip) }
+                                    }.disabled(busy)
                                 }
                                 let nextOrder = trip.stops.first(where: { $0.state == "OUT_FOR_DELIVERY" })?.orderId
                                 ForEach(trip.stops) { stop in
@@ -219,6 +251,12 @@ struct RiderWorkspaceView: View {
                                             Text("\(stop.state.replacingOccurrences(of: "_", with:" ").capitalized)").font(.footnote)
                                             if (trip.state == "ACCEPTED" || trip.liveRoadForecast == true) && stop.state != "DELIVERED" {
                                                 Text("Estimated arrival \(ist(stop.eta))").font(.footnote)
+                                            }
+                                            if trip.state == "ACCEPTED",
+                                               let phone = stop.customerPhone?.filter({ $0 == "+" || $0.isASCII && $0.isNumber }),
+                                               phone.range(of: #"^\+?[0-9]{8,15}$"#, options: .regularExpression) != nil,
+                                               let call = URL(string: "tel:" + phone) {
+                                                Link("Call customer", destination: call)
                                             }
                                             if trip.state == "IN_PROGRESS" && nextOrder == stop.orderId {
                                                 if let url = directionsURL(stop) {
@@ -296,26 +334,39 @@ struct RiderWorkspaceView: View {
         .sheet(item: $branchPickupCode) { proof in
             VStack(spacing: 22) {
                 Text("Branch pickup code").font(.title.bold())
-                if let code = proof.code {
-                    Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
-                        .privacySensitive()
-                    Text("Show this code to branch staff at pickup.")
-                        .multilineTextAlignment(.center)
-                    if let expiry = proof.expiration {
-                        Text("Valid until \(ist(Int64(expiry.timeIntervalSince1970)))")
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if let expiry = proof.expiration, expiry > context.date, let code = proof.code {
+                        let remaining = max(0, Int(ceil(expiry.timeIntervalSince(context.date))))
+                        Text(code).font(.system(size: 48, weight: .bold, design: .monospaced))
+                            .privacySensitive()
+                        Text("Show this code to branch staff at pickup. Expires in \(remaining / 60):" + String(format: "%02d", remaining % 60))
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text("Pickup code unavailable").font(.headline)
+                        if let expiry = proof.expiration, expiry > context.date {
+                            Text("Ask staff to check the current code. Retry after \(ist(Int64(expiry.timeIntervalSince1970))).")
+                        } else {
+                            Text("Close this screen and request a new code.")
+                        }
                     }
-                } else {
-                    Text("Too many wrong tries").font(.headline)
-                    if let expiry = proof.expiration {
-                        Text("Ask for a new code after \(ist(Int64(expiry.timeIntervalSince1970))).")
-                    }
-                    Text("Close this screen, then tap Show branch pickup code again.")
-                        .multilineTextAlignment(.center)
                 }
                 Button("Done") { branchPickupCode = nil }.buttonStyle(.borderedProminent)
             }
             .padding(26)
         }
+        .alert("Confirm branch pickup", isPresented: Binding(get: { pickupTrip != nil }, set: {
+            if !$0 { pickupTrip = nil; staffCode = "" }
+        })) {
+            SecureField("6-digit code from shop staff", text: $staffCode).keyboardType(.numberPad)
+            Button("Confirm") {
+                if let trip = pickupTrip, staffCode.range(of: "^[0-9]{6}$", options: .regularExpression) != nil {
+                    let code = staffCode
+                    Task { await tripAction("rider/trips/\(trip)/confirm-pickup", body: ["code": code]) }
+                } else { status = "Enter the six-digit branch pickup code." }
+                pickupTrip = nil; staffCode = ""
+            }
+            Button("Cancel", role: .cancel) { pickupTrip = nil; staffCode = "" }
+        } message: { Text("Enter the staff code after checking the packages.") }
         .alert("Enter delivery code",isPresented:Binding(get:{confirm != nil},set:{if !$0 {confirm=nil;deliveryCode=""}})) {
             SecureField("4-digit delivery code",text:$deliveryCode).keyboardType(.numberPad)
             Button("Confirm") {
@@ -334,6 +385,7 @@ struct RiderWorkspaceView: View {
             guard phase == .active else {
                 revision += 1; workspace = nil; trips = []; tripSnapshotAvailable = false
                 branchPickupCode = nil
+        pickupTrip = nil; staffCode = ""
                 return
             }
             while !Task.isCancelled {
@@ -417,8 +469,11 @@ struct RiderWorkspaceView: View {
                let live=try? JSONDecoder().decode(TripList.self,from:tripData),
                !Task.isCancelled,phase == .active,revision == requestRevision,entered == DeviceAccess.read() {
                 tripClock = live.serverTimeMillis.map { TripClock(serverTimeMillis: $0) }
-                trips = live.trips
+                let resolved = Set((live.resolvedNotificationIds ?? []).map { $0.lowercased() })
+                trips = live.trips.filter { $0.state != "OFFERED" || !resolved.contains($0.id.lowercased()) }
                 tripSnapshotAvailable = true
+                await push.clearResolved(live.resolvedNotificationIds ?? [])
+                guard !Task.isCancelled, phase == .active, revision == requestRevision, entered == DeviceAccess.read() else { return }
             } else {
                 guard !Task.isCancelled, phase == .active, revision == requestRevision,
                       entered == DeviceAccess.read() else { return }
@@ -529,6 +584,10 @@ struct RiderWorkspaceView: View {
         } catch let failure as DeviceAPI.Failure {
             if [408, 429].contains(failure.status) || failure.status >= 500 {
                 feedback = uncertain
+            } else if path.hasSuffix("/find-available") && failure.status == 409 {
+                feedback = "No eligible delivery offer right now. Try again shortly."
+            } else if path.hasSuffix("/confirm-pickup") && [400, 409].contains(failure.status) {
+                feedback = "Pickup not confirmed. Check the code from shop staff."
             } else if path.hasSuffix("/complete") && [400, 409].contains(failure.status) {
                 feedback = "Delivery rejected. Check the customer code and current stop."
             } else {
@@ -539,6 +598,11 @@ struct RiderWorkspaceView: View {
         }
         busy = false
         if old == DeviceAccess.read() {
+            if feedback.isEmpty, path.hasSuffix("/decision") {
+                let parts = path.split(separator: "/")
+                if parts.count == 4 { await push.clearOffer(String(parts[2])) }
+                guard old == DeviceAccess.read() else { return }
+            }
             tripUpdatePending = feedback == uncertain
             tripRecovery = feedback
             await refresh()
@@ -553,6 +617,7 @@ struct RiderWorkspaceView: View {
         tripSnapshotAvailable = false
         tripRecovery = ""
         branchPickupCode = nil
+        pickupTrip = nil; staffCode = ""
         DeviceAccess.clear()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         lastPushSync=Date.distantPast

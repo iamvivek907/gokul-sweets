@@ -21,6 +21,7 @@ import java.util.UUID;
 class DeliveryZoneServiceIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired BranchRepository branches;
+    @Autowired jakarta.validation.Validator validator;
 
     @Test
     void exactAreaRequiresActiveBranchRiderAndEligibleProductAndNeverPromisesCheckout() {
@@ -75,23 +76,90 @@ class DeliveryZoneServiceIntegrationTest {
         assertThat(service.coverage("other", "226001").configuredAreas()).isEmpty();
         assertThat(service.coverage("hazratganj", "226002").configuredAreas()).isEmpty();
 
-        service.configure(
+        var paused =
+                service.configure(
+                        branch,
+                        new DeliveryZoneService.Configuration(
+                                "hazratganj",
+                                "226001",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                true,
+                                List.of(product),
+                                saved.revision()));
+        assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
+        assertThatThrownBy(() -> service.edit(branch, saved.id(), request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("settings changed");
+        assertThat(service.list(branch)).containsExactly(paused);
+        service.edit(
                 branch,
+                saved.id(),
                 new DeliveryZoneService.Configuration(
                         "hazratganj",
                         "226001",
                         LocalTime.of(10, 0),
                         LocalTime.of(20, 0),
                         true,
-                        true,
-                        List.of(product)));
-        assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
-        service.configure(branch, request);
+                        false,
+                        List.of(product),
+                        paused.revision()));
         jdbc.update("UPDATE branch_products SET available = false WHERE branch_id = ?", branch);
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
         jdbc.update("UPDATE branch_products SET available = true WHERE branch_id = ?", branch);
         jdbc.update("UPDATE branches SET active = false WHERE id = ?", branch);
         assertThat(service.coverage("hazratganj", "226001").configuredAreas()).isEmpty();
+    }
+
+    @Test
+    void savesAllEligibleProductsForALargeBranchMenu() {
+        var flags = new EnhancementProperties();
+        enable(flags);
+        var service = new DeliveryZoneService(flags, jdbc, branches);
+        String key = UUID.randomUUID().toString().substring(0, 8);
+        long branch =
+                jdbc.queryForObject(
+                        "INSERT INTO branches (code,name) VALUES (?, 'Bulk test') RETURNING id",
+                        Long.class,
+                        "BULK-" + key);
+        long category =
+                jdbc.queryForObject(
+                        "INSERT INTO categories(code,name) VALUES (?, 'Bulk dishes') RETURNING id",
+                        Long.class,
+                        "BULK-" + key);
+        var products =
+                jdbc.queryForList(
+                        """
+INSERT INTO products(code,category_id,name,base_price)
+SELECT ? || n, ?, 'Dish ' || n, 100 FROM generate_series(1,125) n RETURNING id
+""",
+                        Long.class,
+                        key + "-",
+                        category);
+        jdbc.batchUpdate(
+                "INSERT INTO branch_products(branch_id,product_id) VALUES (?,?)",
+                products,
+                125,
+                (statement, product) -> {
+                    statement.setLong(1, branch);
+                    statement.setLong(2, product);
+                });
+        var request =
+                new DeliveryZoneService.Configuration(
+                        "Bulk Area",
+                        "274406",
+                        LocalTime.of(10, 0),
+                        LocalTime.of(20, 0),
+                        true,
+                        false,
+                        products);
+        assertThat(validator.validate(request)).isEmpty();
+        var saved = service.create(branch, request);
+        assertThat(service.list(branch).getFirst().productIds())
+                .containsExactlyInAnyOrderElementsOf(products);
+        assertThat(saved.productIds()).hasSize(125);
+        assertThat(service.eligibleProducts(branch)).hasSize(125);
     }
 
     @Test
@@ -161,15 +229,32 @@ RETURNING id
 """,
                         Long.class,
                         zone.id());
-        assertThatThrownBy(() -> service.archive(branch, zone.id()))
+        assertThatThrownBy(() -> service.archive(branch, zone.id(), zone.revision()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("upcoming reservations");
         assertThat(service.list(branch)).hasSize(1);
         jdbc.update("UPDATE delivery_capacity_windows SET reserved_count=0 WHERE id=?", window);
-        assertThatThrownBy(() -> service.archive(branch + 1, zone.id()))
+        assertThatThrownBy(() -> service.archive(branch + 1, zone.id(), zone.revision()))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("Zone not found");
-        service.archive(branch, zone.id());
+        var current =
+                service.edit(
+                        branch,
+                        zone.id(),
+                        new DeliveryZoneService.Configuration(
+                                "Duplicate",
+                                "274406",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(19, 0),
+                                true,
+                                false,
+                                List.of(),
+                                zone.revision()));
+        assertThatThrownBy(() -> service.archive(branch, zone.id(), zone.revision()))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("changed");
+        assertThat(service.list(branch)).containsExactly(current);
+        service.archive(branch, zone.id(), current.revision());
         assertThat(service.list(branch)).isEmpty();
         assertThat(
                         jdbc.queryForObject(
@@ -204,8 +289,21 @@ RETURNING id
         assertThatThrownBy(() -> service.configure(branch, request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
                 .hasMessageContaining("removed");
-        assertThat(service.edit(branch, replacement.id(), request)).isEqualTo(replacement);
-        assertThat(service.list(branch)).containsExactly(replacement);
+        var edited =
+                service.edit(
+                        branch,
+                        replacement.id(),
+                        new DeliveryZoneService.Configuration(
+                                "Duplicate",
+                                "274406",
+                                LocalTime.of(10, 0),
+                                LocalTime.of(20, 0),
+                                true,
+                                false,
+                                List.of(),
+                                replacement.revision()));
+        assertThat(edited.revision()).isEqualTo(replacement.revision() + 1);
+        assertThat(service.list(branch)).containsExactly(edited);
     }
 
     private static void enable(EnhancementProperties flags) {

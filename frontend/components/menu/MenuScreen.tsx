@@ -47,6 +47,7 @@ import {groupMenuProducts} from "@/lib/menuGroups";
 import Link from "next/link";
 import {useSearchParams} from "next/navigation";
 import BranchMenuGallery from "@/components/menu/BranchMenuGallery";
+import BranchRatingSummary from "@/components/branch/BranchRatingSummary";
 import BranchMenuAppearance from "@/components/menu/BranchMenuAppearance";
 import NewBranchItems from "@/components/menu/NewBranchItems";
 import {useDeliveryMenuPreview} from "@/hooks/useDeliveryMenuPreview";
@@ -1609,6 +1610,7 @@ export default function MenuScreen({deliveryMode = false}: {deliveryMode?: boole
                 </header>}
 
 
+                {branchTab === "menu" && mobileFeatures?.branchExperience && (mobileFeatures.futuristicStorefrontV2 || mobileFeatures.checkoutExperienceV2) && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
                 {menuRefreshNotice&&<aside className="menu-refresh-notice" role="status"><T text={menuRefreshNotice}/><button type="button" onClick={retryMenu}><T text="Try again"/></button></aside>}
                 {groupedMenu&&!!appearance?.banners.length&&<div className="menu-leading-campaign"><MenuCampaignBanners {...campaignControls} banners={appearance.banners} categories={categories} onSelect={id => {jumpMenuCategory(id);setBrowseCategory({branchId:branch.id,id});}} compact={phoneMenu}/></div>}
                 <MenuToolbar enabled={phoneMenu}>

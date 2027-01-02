@@ -13,6 +13,7 @@ import {useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNod
 import {useRouter} from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import BranchSelector from "@/components/branch/BranchSelector";
+import BranchRatingSummary from "@/components/branch/BranchRatingSummary";
 import {getDeliveryLocationDraft, hasDeliveryModePreference, subscribeDeliveryLocationDraft} from "@/lib/deliveryLocationDraft";
 import {modernDeliveryEnabled} from "@/lib/storefrontFulfilment";
 import StorefrontFulfilment from "./StorefrontFulfilment";
@@ -200,6 +201,7 @@ function Storefront({features}: {features: StorefrontFeatures}) {
         </Link>}
         {compactHome && locationFirst && branch ? <div className={styles.pickupBranch}><span>{deliveryLocation ? <T text="Prepared by"/> : <><T text="Collect from"/> · {branch.name}</>}</span><BranchSelector compact destination="stay"/></div>
             : <div className={styles.location}><span className={styles.eyebrow}><T text="Good taste starts here" /></span><BranchSelector destination={directOrdering ? "stay" : "menu"} /></div>}
+        {compactHome && features.branchExperience && branch && <BranchRatingSummary key={branch.id} branchId={branch.id} branchName={branch.name}/>}
         {compactHome && <form role="search" className={styles.menuSearch} onSubmit={searchMenu}>
             <label className="sr-only" htmlFor="home-menu-search"><T text="Search the menu"/></label>
             <input id="home-menu-search" type="search" name="q" maxLength={100} autoComplete="off"

@@ -684,7 +684,8 @@ class DeliveryCapacityServiceIntegrationTest {
                         LocalTime.of(20, 0),
                         true,
                         true,
-                        List.of(product)));
+                        List.of(product),
+                        zones.list(branch).getFirst().revision()));
         assertThat(service.quote(quote).provisionalWindows()).isEmpty();
     }
 

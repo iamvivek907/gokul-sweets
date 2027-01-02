@@ -8,6 +8,7 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
     @Published private(set) var health="Delivery alerts: sign in to enable."
     @Published private(set) var openedOffer = 0
     private var providerToken: String?
+    private let resolved = ResolvedAlerts(key: "gokul-rider-resolved-alerts")
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -22,7 +23,10 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
         let info=notification.request.content.userInfo
         // APNs enforces transport expiry. The workspace verifies live offer state on tap.
         guard !DeviceAccess.read().isEmpty, info["route"] as? String == "rider",
-              notification.request.content.categoryIdentifier == "rider_offers" else { return [] }
+              notification.request.content.categoryIdentifier == "rider_offers",
+              let expiry = info["expiresAt"] as? NSNumber,
+              expiry.doubleValue > Date().timeIntervalSince1970 else { return [] }
+        if let id = info["id"] as? String, resolved.contains(id) { return [] }
         return [.banner,.list,.sound]
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
@@ -32,6 +36,25 @@ final class RiderPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
               !DeviceAccess.read().isEmpty else { return }
         // Load authenticated workspace state even when the offer in the alert has expired.
         openedOffer += 1
+    }
+
+    func clearOffer(_ id: String) async {
+        await clearResolved([id])
+    }
+
+    func clearResolved(_ ids: [String]) async {
+        let valid = resolved.record(ids)
+        let center = UNUserNotificationCenter.current()
+        let notifications = await center.deliveredNotifications()
+        let now = Date().timeIntervalSince1970
+        let identifiers = notifications.filter {
+            guard $0.request.content.categoryIdentifier == "rider_offers" else { return false }
+            let info = $0.request.content.userInfo
+            let id = (info["id"] as? String)?.lowercased()
+            let expiry = (info["expiresAt"] as? NSNumber)?.doubleValue
+            return id.map { valid.contains($0) || resolved.contains($0) } == true || expiry.map { $0 <= now } == true
+        }.map { $0.request.identifier }
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
     func enable() async -> String {

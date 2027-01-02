@@ -169,6 +169,33 @@ public final class MainActivity extends Activity {
                         WorkspaceStyle.MUTED,
                         false),
                 4);
+        Button phoneLogin = new Button(this);
+        phoneLogin.setText("Sign in with mobile number");
+        WorkspaceStyle.button(phoneLogin, WorkspaceStyle.STAFF, true);
+        WorkspaceStyle.add(loginPanel, phoneLogin, 12);
+        phoneLogin.setOnClickListener(view -> {
+            if (signingIn || !foreground || !vault.read().isEmpty()) return;
+            signingIn = true;
+            refresh.setEnabled(false);
+            in.gokulsweets.mobile.core.PhoneOtpDialog.show(
+                    this, "staff", WorkspaceStyle.STAFF, worker,
+                    () -> foreground && signingIn && vault.read().isEmpty(),
+                    token -> {
+                        vault.save(token);
+                        password.setText("");
+                        status.setTextColor(WorkspaceStyle.MUTED);
+                        renderAccess();
+                        signingIn = false;
+                        registerPush(false);
+                            loadQueue();
+                    },
+                    () -> {
+                        signingIn = false;
+                        refresh.setEnabled(true);
+                    });
+        });
+        WorkspaceStyle.add(loginPanel, WorkspaceStyle.text(this,
+                "Or use your approved device credentials", 14, WorkspaceStyle.MUTED, false), 12);
         username = new EditText(this);
         username.setHint(in.gokulsweets.mobile.core.R.string.workspace_username);
         username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -526,6 +553,7 @@ public final class MainActivity extends Activity {
                                             renderAccess();
                                             registerPush(false);
                                         }
+                                        StaffNotifications.clearResolved(this, queue.optJSONArray("resolvedNotificationIds"));
                                         String snapshot =
                                                 queue + "\n" + pickupTrips + "\n" + updateAvailable;
                                         if (!snapshot.equals(renderedQueue)) {
@@ -971,95 +999,121 @@ public final class MainActivity extends Activity {
             WorkspaceStyle.add(sheet.content(), check, 4);
             checklist.add(check);
         }
-        WorkspaceStyle.add(
-                sheet.content(),
-                WorkspaceStyle.text(this, "Rider’s pickup code", 22, WorkspaceStyle.INK, true),
-                16);
-        var code = new EditText(this);
-        code.setHint("Enter the rider’s 6-digit code");
-        code.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        code.setSaveEnabled(false);
-        code.setFilters(
-                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
-        WorkspaceStyle.field(code, WorkspaceStyle.STAFF);
-        WorkspaceStyle.add(sheet.content(), code, 6);
+        var proof = WorkspaceStyle.text(
+                this, "Check each package, then generate the pickup code.", 18, WorkspaceStyle.INK, true);
+        WorkspaceStyle.add(sheet.content(), proof, 18);
         var current = sheet.dialog();
-        Button confirm = footerAction(sheet.footer(), "Confirm pickup", true, () -> {});
-        Runnable update =
-                () ->
-                        confirm.setEnabled(
-                                !handingOver
-                                        && code.getText().toString().matches("[0-9]{6}")
-                                        && checklist.stream()
-                                                .allMatch(
-                                                        android.widget.CompoundButton::isChecked));
-        for (var check : checklist)
-            check.setOnCheckedChangeListener((view, checked) -> update.run());
-        code.addTextChangedListener(
-                new android.text.TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(
-                            CharSequence text, int start, int count, int after) {}
-
-                    @Override
-                    public void onTextChanged(CharSequence text, int start, int before, int count) {
+        var legacyCode = new EditText(this);
+        legacyCode.setHint("Six-digit code from rider (older app)");
+        legacyCode.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        legacyCode.setSaveEnabled(false);
+        legacyCode.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(6)});
+        WorkspaceStyle.field(legacyCode, WorkspaceStyle.STAFF);
+        WorkspaceStyle.add(sheet.content(), legacyCode, 12);
+        Button legacy = action(sheet.content(), "Confirm using rider's code", () -> {});
+        Button confirm = footerAction(sheet.footer(), "Generate pickup code", true, () -> {});
+        long[] proofGeneration = {0};
+        Runnable update = () -> {
+            boolean ready = !handingOver && checklist.stream().allMatch(android.widget.CompoundButton::isChecked);
+            confirm.setEnabled(ready);
+            legacy.setEnabled(ready);
+            legacyCode.setEnabled(!handingOver);
+        };
+        for (var check : checklist) check.setOnCheckedChangeListener((view, checked) -> {
+            proofGeneration[0]++;
+            proof.setText("Check each package, then generate the pickup code.");
+            update.run();
+        });
+        update.run();
+        legacy.setOnClickListener(view -> {
+            if (handingOver || !foreground || !token.equals(vault.read())
+                    || !checklist.stream().allMatch(android.widget.CompoundButton::isChecked)) return;
+            String entered = legacyCode.getText().toString();
+            if (!entered.matches("[0-9]{6}")) {
+                legacyCode.setError("Enter the rider's six-digit code.");
+                return;
+            }
+            proofGeneration[0]++;
+            proof.setText("Confirming handover…");
+            legacyCode.setText("");
+            handingOver = true;
+            for (var check : checklist) check.setEnabled(false);
+            update.run();
+            worker.execute(() -> {
+                boolean completed = false;
+                try {
+                    PrivateApi.request("staff/trips/" + trip + "/dispatch", "POST", token,
+                            new JSONObject().put("code", entered).put("orderNumbers", new JSONArray(labels)), null);
+                    completed = true;
+                } catch (Exception ignored) {}
+                boolean success = completed;
+                runOnUiThread(() -> {
+                    handingOver = false;
+                    if (isDestroyed() || !foreground || !token.equals(vault.read()) || !current.isShowing()) return;
+                    if (success) {
+                        current.dismiss();
+                        status.setText("Pickup confirmed.");
+                        cancelRequest();
+                        loadQueue();
+                    } else {
+                        proof.setText("Pickup not confirmed. Refresh and check the rider code before handing over.");
+                        for (var check : checklist) check.setEnabled(true);
                         update.run();
                     }
-
-                    @Override
-                    public void afterTextChanged(android.text.Editable text) {}
                 });
-        update.run();
-        confirm.setOnClickListener(
-                view -> {
-                    String entered = code.getText().toString();
-                    if (!entered.matches("[0-9]{6}")) {
-                        code.setError("Enter the 6-digit pickup code.");
+            });
+        });
+        confirm.setOnClickListener(view -> {
+            if (handingOver || !foreground || !token.equals(vault.read())
+                    || !checklist.stream().allMatch(android.widget.CompoundButton::isChecked)) return;
+            long generation = ++proofGeneration[0];
+            proof.setText("Generating pickup code…");
+            handingOver = true;
+            for (var check : checklist) check.setEnabled(false);
+            update.run();
+            worker.execute(() -> {
+                String message;
+                String issuedCode = "";
+                long expires = 0;
+                try {
+                    var result = PrivateApi.request("staff/trips/" + trip + "/pickup-code",
+                            "POST", token, new JSONObject().put("orderNumbers", new JSONArray(labels)), null);
+                    issuedCode = result.optString("code", "");
+                    expires = java.time.OffsetDateTime.parse(result.getString("expiresAt")).toInstant().toEpochMilli();
+                    message = "Code unavailable. If the rider is showing a code, enter it above; otherwise wait for expiry.";
+                } catch (Exception error) {
+                    message = "Could not generate a pickup code. Refresh the trip before retrying.";
+                }
+                String result = message;
+                String code = issuedCode;
+                long deadline = expires;
+                runOnUiThread(() -> {
+                    handingOver = false;
+                    if (isDestroyed() || !foreground || !token.equals(vault.read()) || !current.isShowing()) return;
+                    for (var check : checklist) check.setEnabled(true);
+                    update.run();
+                    if (!code.matches("[0-9]{6}") || deadline <= System.currentTimeMillis()) {
+                        proof.setText(result);
                         return;
                     }
-                    if (handingOver || !token.equals(vault.read())) return;
-                    handingOver = true;
-                    confirm.setEnabled(false);
-                    worker.execute(
-                            () -> {
-                                String feedback;
-                                try {
-                                    PrivateApi.request(
-                                            "staff/trips/" + trip + "/dispatch",
-                                            "POST",
-                                            token,
-                                            new JSONObject()
-                                                    .put("code", entered)
-                                                    .put("orderNumbers", new JSONArray(labels)),
-                                            null);
-                                    feedback = "Pickup confirmed.";
-                                } catch (PrivateApi.Rejected error) {
-                                    feedback =
-                                            error.status == 401 || error.status == 403
-                                                    ? "This device cannot confirm pickup. Ask a supervisor."
-                                                    : "Pickup was not confirmed. Refresh and check the trip and rider code.";
-                                } catch (Exception unclear) {
-                                    feedback =
-                                            "Pickup status is uncertain. Refresh before handing over packages.";
-                                }
-                                String message = feedback;
-                                runOnUiThread(
-                                        () -> {
-                                            handingOver = false;
-                                            current.dismiss();
-                                            if (isDestroyed()
-                                                    || !foreground
-                                                    || !token.equals(vault.read())) return;
-                                            android.widget.Toast.makeText(
-                                                            this,
-                                                            message,
-                                                            android.widget.Toast.LENGTH_LONG)
-                                                    .show();
-                                            cancelRequest();
-                                            loadQueue();
-                                        });
-                            });
+                    Runnable countdown = new Runnable() {
+                        @Override public void run() {
+                            if (!current.isShowing() || !foreground || !token.equals(vault.read())
+                                    || proofGeneration[0] != generation) return;
+                            long seconds = (deadline - System.currentTimeMillis() + 999) / 1000;
+                            if (seconds <= 0) {
+                                proof.setText("Pickup code expired. Generate a new code.");
+                                return;
+                            }
+                            proof.setText(code + "\nGive this code to the assigned rider in person. Expires in "
+                                    + (seconds / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", seconds % 60));
+                            proof.postDelayed(this, 1000);
+                        }
+                    };
+                    countdown.run();
                 });
+            });
+        });
     }
 
     private void resetQueue() {
@@ -1107,21 +1161,33 @@ public final class MainActivity extends Activity {
 
     private void confirmDecline(String order) {
         EditText reason = new EditText(this);
-        reason.setHint("Reason for declining");
+        reason.setHint("Reason for the customer");
+        WorkspaceStyle.field(reason, WorkspaceStyle.STAFF);
         reason.setFilters(
                 new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(240)});
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Decline " + order)
+                .setMessage("The customer will receive this reason. A full refund will be requested.")
                 .setView(reason)
                 .setNegativeButton("Back", null)
-                .setPositiveButton(
-                        "Decline",
-                        (dialog, which) -> {
-                            if (reason.getText().toString().trim().isEmpty())
-                                status.setText("Enter a decline reason.");
-                            else submit(order, "DECLINE", reason.getText().toString().trim());
-                        })
-                .show();
+                .setPositiveButton("Decline and refund", null)
+                .create();
+        dialog.show();
+        Button decline = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        decline.setEnabled(false);
+        reason.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                decline.setEnabled(!s.toString().trim().isEmpty());
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        decline.setOnClickListener(view -> {
+            String message = reason.getText().toString().trim();
+            if (message.isEmpty() || message.length() > 240) return;
+            dialog.dismiss();
+            submit(order, "DECLINE", message);
+        });
     }
 
     private void submit(String order, String action, String reason) {
@@ -1140,6 +1206,7 @@ public final class MainActivity extends Activity {
         worker.execute(
                 () -> {
                     String result = null;
+                    JSONArray resolvedIds = null;
                     String error = "Response uncertain. Refresh and retry the same decision.";
                     boolean definitiveFailure = false;
                     boolean expired = false;
@@ -1149,14 +1216,15 @@ public final class MainActivity extends Activity {
                                         .put("action", attempt.action())
                                         .put("reason", attempt.reason());
                         try {
-                            result =
+                            var response =
                                     PrivateApi.request(
                                                     path + "/decision",
                                                     "POST",
                                                     token,
                                                     body,
-                                                    attempt.id())
-                                            .getString("state");
+                                                    attempt.id());
+                            result = response.getString("state");
+                            resolvedIds = response.optJSONArray("resolvedNotificationIds");
                         } catch (PrivateApi.Rejected rejected) {
                             if (rejected.status == 401) {
                                 expired = true;
@@ -1168,15 +1236,15 @@ public final class MainActivity extends Activity {
                                         "Your decision was rejected. Check branch access and the"
                                                 + " current order state.";
                             } else {
-                                result =
-                                        PrivateApi.request(path, "GET", token, null, null)
-                                                .getString("state");
+                                var response = PrivateApi.request(path, "GET", token, null, null);
+                                result = response.getString("state");
+                                resolvedIds = response.optJSONArray("resolvedNotificationIds");
                             }
                         } catch (Exception uncertain) {
-                            var current =
-                                    PrivateApi.request(path, "GET", token, null, null)
-                                            .getString("state");
+                            var response = PrivateApi.request(path, "GET", token, null, null);
+                            var current = response.getString("state");
                             if (!"PENDING".equals(current)) result = current;
+                            resolvedIds = response.optJSONArray("resolvedNotificationIds");
                         }
                     } catch (PrivateApi.Rejected rejected) {
                         expired = rejected.status == 401;
@@ -1185,6 +1253,7 @@ public final class MainActivity extends Activity {
                     }
                     boolean sessionExpired = expired;
                     String state = result;
+                    JSONArray notificationIds = resolvedIds;
                     String feedback = error;
                     boolean rejected = definitiveFailure;
                     runOnUiThread(
@@ -1199,7 +1268,10 @@ public final class MainActivity extends Activity {
                                 if (state != null && !"PENDING".equals(state) || rejected)
                                     attempts.remove(order);
                                 refresh.setEnabled(true);
-                                if (state != null && !"PENDING".equals(state)) loadQueue();
+                                if (state != null && !"PENDING".equals(state)) {
+                                    StaffNotifications.clearResolved(this, notificationIds);
+                                    loadQueue();
+                                }
                                 else {
                                     status.setText(feedback);
                                     if (!rejected) {

@@ -8,6 +8,7 @@ struct StaffQueueView: View {
     let push: StaffPush
     @State private var credential = DeviceAccess.read()
     @State private var username = ""
+    @State private var phoneSignIn = false
     @State private var password = ""
     @State private var attempts: [String: Attempt] = [:]
     @State private var declineOrder: String?
@@ -21,6 +22,9 @@ struct StaffQueueView: View {
     @State private var handover: PickupTrip?
     @State private var labels: Set<Int64> = []
     @State private var pickupCode = ""
+    @State private var pickupExpiry: Date?
+    @State private var olderRiderCode = ""
+    @State private var proofGeneration = UUID()
     @State private var handingOver = false
     @State private var orderDetail: OrderDetail?
     private struct OrderDetail: Decodable, Identifiable {
@@ -61,6 +65,21 @@ struct StaffQueueView: View {
                                     icon: "takeoutbag.and.cup.and.straw.fill", accent: accent)
                     if DeviceAccess.read().isEmpty {
                         Section("Sign in to Gokul Staff") {
+                            Button("Sign in with mobile number") { phoneSignIn = true }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .disabled(request != nil)
+                                .sheet(isPresented: $phoneSignIn) {
+                                    PhoneOtpSignIn(role: "staff") { session in
+                                        guard scenePhase == .active, request == nil, DeviceAccess.read().isEmpty else { return }
+                                DeviceAccess.save(session)
+                                credential = session
+                                password = ""
+                                Task { await push.sync() }
+                                loadQueue()
+                                    }
+                                }
+                            Text("Or use approved device credentials").font(.footnote).foregroundStyle(.secondary)
                             TextField("Username", text: $username)
                                 .textContentType(.username)
                                 .textInputAutocapitalization(.never)
@@ -143,6 +162,7 @@ struct StaffQueueView: View {
                                                 }.buttonStyle(.borderless)
                                             }
                                         }
+                                        .controlSize(.large)
                                         .disabled(request != nil)
                                     }
                                 }
@@ -173,7 +193,7 @@ struct StaffQueueView: View {
                                     ForEach(trip.stops) {stop in Text("\(stop.orderNumber) · \(stop.state.capitalized)").font(.subheadline)}
                                     if trip.state == "ACCEPTED" && !trip.stops.isEmpty &&
                                         trip.stops.allSatisfy({ $0.state == "READY_FOR_DELIVERY" }) {
-                                        Button("Verify handover") { labels = []; pickupCode = ""; handover = trip }
+                                        Button("Verify handover") { labels = []; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID(); handover = trip }
                                             .buttonStyle(.borderedProminent)
                                     }
                                 }
@@ -206,7 +226,7 @@ struct StaffQueueView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { resetQueue(); handover = nil; pickupCode = ""; orderDetail = nil }
+            if phase != .active { resetQueue(); handover = nil; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID(); orderDetail = nil }
         }
         .sheet(item: $orderDetail) { detail in
             NavigationStack {
@@ -237,18 +257,42 @@ struct StaffQueueView: View {
                             Toggle(stop.orderNumber, isOn: Binding(
                                 get: { labels.contains(stop.orderId) },
                                 set: { selected in
+                                    pickupCode = ""
+                                    pickupExpiry = nil
+                                    proofGeneration = UUID()
                                     if selected { labels.insert(stop.orderId) } else { labels.remove(stop.orderId) }
                                 }
-                            ))
+                            )).disabled(handingOver)
                         }
                     }
-                    SecureField("Rider’s 6-digit pickup code", text: $pickupCode).keyboardType(.numberPad)
-                    Button("Confirm pickup") { Task { await confirmHandover(trip) } }
-                        .disabled(handingOver || labels.count != trip.stops.count
-                                  || pickupCode.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
+                    if !pickupCode.isEmpty, let expiry = pickupExpiry {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let remaining = max(0, Int(ceil(expiry.timeIntervalSince(context.date))))
+                            if remaining > 0 {
+                                Text(pickupCode).font(.system(size: 34, weight: .bold, design: .monospaced))
+                                    .privacySensitive()
+                                Text("Give this code to the assigned rider in person. Expires in \(remaining / 60):" + String(format: "%02d", remaining % 60))
+                            } else {
+                                Text("Pickup code expired. Generate a new code.")
+                            }
+                        }
+                    }
+                    Section("Rider using older app?") {
+                        SecureField("Six-digit code from rider", text: $olderRiderCode)
+                            .keyboardType(.numberPad).disabled(handingOver)
+                        Button("Confirm using rider's code") { Task { await confirmLegacyHandover(trip) } }
+                            .disabled(handingOver || labels.count != trip.stops.count || olderRiderCode.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
+                    }
+                    Button("Generate pickup code") { Task { await confirmHandover(trip) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(handingOver || labels.count != trip.stops.count)
+                    Text("The rider confirms collection using the code.").font(.footnote)
+                    if status.hasPrefix("Could not generate") || status.hasPrefix("Code unavailable") || status.hasPrefix("Pickup not confirmed") {
+                        Text(status).foregroundStyle(.secondary).font(.footnote)
+                    }
                 }
                 .navigationTitle("Hand over to \(trip.rider)")
-                .toolbar { Button("Cancel") { handover = nil; pickupCode = "" } }
+                .toolbar { Button("Cancel") { handover = nil; pickupCode = ""; pickupExpiry = nil; olderRiderCode = ""; proofGeneration = UUID() } }
             }
         }
         .task(id: scenePhase) {
@@ -277,9 +321,9 @@ struct StaffQueueView: View {
         .alert("Decline paid order", isPresented: Binding(
             get: { declineOrder != nil }, set: { if !$0 { declineOrder = nil } }
         )) {
-            TextField("Reason for declining", text: $declineReason)
+            TextField("Reason for the customer", text: $declineReason)
             Button("Back", role: .cancel) { declineOrder = nil }
-            Button("Decline", role: .destructive) {
+            Button("Decline and refund", role: .destructive) {
                 if let order = declineOrder {
                     let reason = declineReason.trimmingCharacters(in: .whitespacesAndNewlines)
                     if reason.isEmpty || reason.count > 240 { status = "Enter a reason of up to 240 characters." }
@@ -287,7 +331,8 @@ struct StaffQueueView: View {
                 }
                 declineOrder = nil
             }
-        } message: { Text("Declining a paid order starts the existing cancellation and refund process.") }
+            .disabled(declineReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || declineReason.count > 240)
+        } message: { Text("The customer will receive this reason. A full refund will be requested.") }
     }
 
     private func loadDetail(_ order: String) async {
@@ -304,22 +349,52 @@ struct StaffQueueView: View {
 
     private func confirmHandover(_ trip: PickupTrip) async {
         let token = credential
-        guard !handingOver, !token.isEmpty, token == DeviceAccess.read() else { return }
+        guard !handingOver, !token.isEmpty, token == DeviceAccess.read(),
+              labels.count == trip.stops.count, handover?.id == trip.id else { return }
+        let generation = UUID()
+        proofGeneration = generation
+        pickupCode = ""; pickupExpiry = nil
         handingOver = true
         defer { handingOver = false }
-        let message: String
+        do {
+            let data = try await DeviceAPI.request("staff/trips/\(trip.id)/pickup-code", method: "POST", token: token,
+                                                   body: [:], orderNumbers: trip.stops.map(\.orderNumber))
+            struct Proof: Decodable { let code: String?; let expiresAt: String }
+            let proof = try JSONDecoder().decode(Proof.self, from: data)
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id,
+                  generation == proofGeneration else { return }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            pickupExpiry = formatter.date(from: proof.expiresAt) ?? ISO8601DateFormatter().date(from: proof.expiresAt)
+            pickupCode = pickupExpiry.map { $0 > Date() } == true ? proof.code ?? "" : ""
+            if pickupCode.isEmpty { status = "Code unavailable. If the rider is showing a code, enter it; otherwise wait for expiry." }
+        } catch {
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            pickupCode = ""
+            status = "Could not generate pickup code. Refresh the trip before retrying."
+        }
+    }
+
+    private func confirmLegacyHandover(_ trip: PickupTrip) async {
+        let token = credential
+        let entered = olderRiderCode
+        guard !handingOver, !token.isEmpty, token == DeviceAccess.read(), handover?.id == trip.id,
+              labels.count == trip.stops.count, entered.range(of: "^[0-9]{6}$", options: .regularExpression) != nil else { return }
+        handingOver = true
+        defer { handingOver = false }
+        proofGeneration = UUID()
+        olderRiderCode = ""; pickupCode = ""; pickupExpiry = nil
         do {
             _ = try await DeviceAPI.request("staff/trips/\(trip.id)/dispatch", method: "POST", token: token,
-                                            body: ["code": pickupCode], orderNumbers: trip.stops.map(\.orderNumber))
-            message = "Pickup confirmed."
+                                            body: ["code": entered], orderNumbers: trip.stops.map(\.orderNumber))
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            handover = nil
+            status = "Pickup confirmed."
+            if request == nil { loadQueue() }
         } catch {
-            message = "Pickup could not be confirmed. Check the rider code and refresh before handing over packages."
+            guard token == DeviceAccess.read(), scenePhase == .active, handover?.id == trip.id else { return }
+            status = "Pickup not confirmed. Refresh and check the rider code before handing over."
         }
-        guard token == DeviceAccess.read(), scenePhase == .active else { return }
-        handover = nil
-        pickupCode = ""
-        status = message
-        if request == nil { loadQueue() }
     }
 
     private func signIn() {
@@ -392,6 +467,8 @@ struct StaffQueueView: View {
                     DeviceAccess.save(token)
                     Task { await push.sync() }
                 }
+                await push.clearResolved(result.resolvedNotificationIds ?? [])
+                guard !Task.isCancelled, credential == enteredCredential, token == DeviceAccess.read() else { return }
                 queue = result
                 queuePage = result.page ?? 0
                 queueCursors[queuePage + 1] = result.revision
@@ -455,9 +532,11 @@ struct StaffQueueView: View {
                 }
                 guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                 if result.state != "PENDING" {
+                    await push.clearResolved(result.resolvedNotificationIds ?? [])
+                    guard !Task.isCancelled, token == DeviceAccess.read() else { return }
                     attempts.removeValue(forKey: order)
                     if let queue {
-                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries)
+                        self.queue = StaffQueue(branchId: queue.branchId, orders: queue.orders.map { $0.id == order ? result : $0 }, page: queue.page, total: queue.total, revision: queue.revision, restarted: queue.restarted, summaries: queue.summaries, resolvedNotificationIds: queue.resolvedNotificationIds)
                     }
                     status = "Server decision: \(result.state.capitalized)"
                 } else {
@@ -559,6 +638,7 @@ private struct StaffQueue: Decodable {
     let revision: String?
     let restarted: Bool?
     let summaries: [String: Summary]?
+    let resolvedNotificationIds: [String]?
     struct Summary: Decodable { let fulfillment: String; let total: Decimal; let items: Int }
     static let pageSize = 25
 
@@ -567,6 +647,7 @@ private struct StaffQueue: Decodable {
         let state: String
         let deadline: String
         let handler: String?
+        let resolvedNotificationIds: [String]?
 
         var id: String { orderNumber }
 

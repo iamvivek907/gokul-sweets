@@ -5,6 +5,20 @@ import UserNotifications
 @MainActor
 final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var registeredToken: String?
+    private let resolved = ResolvedAlerts(key: "gokul-staff-resolved-alerts")
+
+    func clearResolved(_ ids: [String]) async {
+        let valid = resolved.record(ids)
+        let center = UNUserNotificationCenter.current()
+        let notifications = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: notifications.filter {
+            let content = $0.request.content
+            guard ["orders", "escalations"].contains(content.categoryIdentifier) else { return false }
+            let id = (content.userInfo["id"] as? String)?.lowercased()
+            let expiry = (content.userInfo["expiresAt"] as? NSNumber)?.doubleValue
+            return id.map { valid.contains($0) || resolved.contains($0) } == true || expiry.map { $0 <= Date().timeIntervalSince1970 } == true
+        }.map { $0.request.identifier })
+    }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -27,7 +41,12 @@ final class StaffPush: NSObject, UIApplicationDelegate, UNUserNotificationCenter
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        DeviceAccess.read().isEmpty ? [] : [.banner, .list, .sound]
+        guard !DeviceAccess.read().isEmpty,
+              let expiry = notification.request.content.userInfo["expiresAt"] as? NSNumber,
+              expiry.doubleValue > Date().timeIntervalSince1970 else { return [] }
+        if let id = notification.request.content.userInfo["id"] as? String,
+           resolved.contains(id) { return [] }
+        return [.banner, .list, .sound]
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

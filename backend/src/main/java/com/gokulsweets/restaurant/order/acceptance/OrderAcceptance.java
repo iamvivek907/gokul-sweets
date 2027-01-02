@@ -146,7 +146,21 @@ ORDER BY u.full_name,u.id
      * @param handler recorded decision maker
      */
     public record Decision(
-            String orderNumber, String state, OffsetDateTime deadline, int stage, String handler) {}
+            String orderNumber,
+            String state,
+            OffsetDateTime deadline,
+            int stage,
+            String handler,
+            List<UUID> resolvedNotificationIds) {
+        public Decision(
+                String orderNumber,
+                String state,
+                OffsetDateTime deadline,
+                int stage,
+                String handler) {
+            this(orderNumber, state, deadline, stage, handler, List.of());
+        }
+    }
 
     /** Label and quantity shown to branch staff before accepting or packing an order. */
     public record DeviceItem(String name, int quantity) {}
@@ -225,7 +239,8 @@ WHERE o.branch_id=? AND o.order_number=?
             long total,
             String revision,
             boolean restarted,
-            java.util.Map<String, DeviceSummary> summaries) {}
+            java.util.Map<String, DeviceSummary> summaries,
+            List<UUID> resolvedNotificationIds) {}
 
     /** Concise packing data shown on a branch queue row. */
     public record DeviceSummary(String fulfillment, java.math.BigDecimal total, long items) {}
@@ -409,6 +424,7 @@ ON CONFLICT(order_id) DO NOTHING
                         OrderAcceptance.class, "deviceQueue(String,Integer,String,String,String)");
         try {
             var device = devices.verify(bearer);
+            var resolvedIds = resolvedQueueNotifications(device);
             if (page == null) {
                 var orders = readBranchQueue(device.branchId());
                 return new DeviceQueue(
@@ -418,7 +434,8 @@ ON CONFLICT(order_id) DO NOTHING
                         orders.size(),
                         null,
                         false,
-                        java.util.Map.of());
+                        java.util.Map.of(),
+                        resolvedIds);
             }
             String search = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
             if (page < 0 || search.length() > 40)
@@ -521,7 +538,8 @@ WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
                             .collect(
                                     java.util.stream.Collectors.toMap(
                                             row -> row.decision().orderNumber(),
-                                            QueueRow::summary)));
+                                            QueueRow::summary)),
+                    resolvedIds);
         } finally {
             MethodTiming.finish(
                     started,
@@ -580,7 +598,9 @@ WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
                 MethodTiming.start(
                         OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
         try {
-            return decide(number, requestKey, command, devices.verify(bearer), bearer);
+            var device = devices.verify(bearer);
+            return withResolvedNotifications(
+                    device, decide(number, requestKey, command, device, bearer));
         } finally {
             MethodTiming.finish(
                     started, OrderAcceptance.class, "deviceDecide(String,String,UUID,Command)");
@@ -594,22 +614,92 @@ WHERE o.branch_id=? AND strpos(lower(o.order_number),?)>0
                 MethodTiming.start(OrderAcceptance.class, "deviceDecision(String,String)");
         try {
             var device = devices.verify(bearer);
-            return jdbc
-                    .query(
-                            """
-                            SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
-                            FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
-                            LEFT JOIN staff_users u ON u.id=a.handler_id
-                            WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
-                            """,
-                            (rs, row) -> decision(rs),
-                            device.branchId(),
-                            number)
-                    .stream()
-                    .findFirst()
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            var result =
+                    jdbc
+                            .query(
+                                    """
+SELECT o.order_number,a.state,a.deadline,a.stage,u.full_name
+FROM paid_order_acceptance a JOIN orders o ON o.id=a.order_id
+LEFT JOIN staff_users u ON u.id=a.handler_id
+WHERE o.branch_id=? AND a.branch_id=o.branch_id AND o.order_number=?
+""",
+                                    (rs, row) -> decision(rs),
+                                    device.branchId(),
+                                    number)
+                            .stream()
+                            .findFirst()
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            return withResolvedNotifications(device, result);
         } finally {
             MethodTiming.finish(started, OrderAcceptance.class, "deviceDecision(String,String)");
+        }
+    }
+
+    /** Reconciles acceptance alerts from all queue views, including orders handled elsewhere. */
+    private List<UUID> resolvedQueueNotifications(StaffDeviceSessions.Device device) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class,
+                        "resolvedQueueNotifications(StaffDeviceSessions.Device)");
+        try {
+            return jdbc.queryForList(
+                    """
+SELECT n.id FROM staff_native_push_outbox n
+JOIN staff_order_alerts e ON e.id=n.event_id
+JOIN orders o ON o.id=e.order_id
+LEFT JOIN paid_order_acceptance a ON a.order_id=o.id
+WHERE n.session_id=? AND o.branch_id=? AND e.branch_id=o.branch_id
+  AND n.kind IN ('NEW_ORDER','ACCEPTANCE_DUE','ACCEPTANCE_BACKUP','ACCEPTANCE_MANAGER')
+  AND (o.order_status<>'CONFIRMED' OR (a.order_id IS NOT NULL AND a.state<>'PENDING')
+       OR (n.kind<>'NEW_ORDER' AND (LEAST(a.deadline,a.next_action_at)<=clock_timestamp()
+           OR (n.kind='ACCEPTANCE_DUE' AND a.stage<>0)
+           OR (n.kind='ACCEPTANCE_BACKUP' AND a.stage<>1)
+           OR (n.kind='ACCEPTANCE_MANAGER' AND a.stage<>2))))
+ORDER BY n.next_at DESC,n.id LIMIT 1000
+""",
+                    UUID.class,
+                    device.id(),
+                    device.branchId());
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "resolvedQueueNotifications(StaffDeviceSessions.Device)");
+        }
+    }
+
+    /** Only the authenticated device's opaque alert IDs, never another device or order. */
+    private Decision withResolvedNotifications(StaffDeviceSessions.Device device, Decision result) {
+        final long started =
+                MethodTiming.start(
+                        OrderAcceptance.class,
+                        "withResolvedNotifications(StaffDeviceSessions.Device,Decision)");
+        try {
+            if ("PENDING".equals(result.state())) return result;
+            var ids =
+                    jdbc.queryForList(
+                            """
+SELECT n.id FROM staff_native_push_outbox n
+JOIN staff_order_alerts e ON e.id=n.event_id
+JOIN orders o ON o.id=e.order_id
+WHERE n.session_id=? AND o.branch_id=? AND e.branch_id=o.branch_id AND o.order_number=?
+""",
+                            UUID.class,
+                            device.id(),
+                            device.branchId(),
+                            result.orderNumber());
+            return new Decision(
+                    result.orderNumber(),
+                    result.state(),
+                    result.deadline(),
+                    result.stage(),
+                    result.handler(),
+                    ids);
+        } finally {
+            MethodTiming.finish(
+                    started,
+                    OrderAcceptance.class,
+                    "withResolvedNotifications(StaffDeviceSessions.Device,Decision)");
         }
     }
 

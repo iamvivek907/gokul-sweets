@@ -187,6 +187,21 @@ WHERE bp.branch_id = ? AND bp.product_id IN (%s) AND bp.available AND p.active A
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
                         "This zone was removed. Refresh and use New zone to recreate it.");
+            // Require the exact revision for every existing zone, including the legacy upsert.
+            if (!create) {
+                var revisions =
+                        jdbc.queryForList(
+                                "SELECT revision FROM delivery_zones WHERE branch_id=? AND"
+                                    + " locality_key=? AND postal_code=? AND archived_at IS NULL",
+                                Long.class,
+                                branchId,
+                                locality,
+                                input.postalCode());
+                if (!revisions.isEmpty() && !revisions.getFirst().equals(input.expectedRevision()))
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Delivery zone settings changed. Refresh and review before saving.");
+            }
             var zoneIds =
                     jdbc.queryForList(
                             """
@@ -195,7 +210,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (branch_id, locality_key, postal_code) WHERE archived_at IS NULL DO UPDATE SET
     opens_at = EXCLUDED.opens_at, closes_at = EXCLUDED.closes_at,
     active = EXCLUDED.active, rider_paused = EXCLUDED.rider_paused,
-    updated_at = CURRENT_TIMESTAMP
+    updated_at = CURRENT_TIMESTAMP, revision = delivery_zones.revision + 1
 WHERE NOT ? AND (?::bigint IS NULL OR delivery_zones.id=?)
 RETURNING id
 """,
@@ -217,11 +232,14 @@ RETURNING id
                                 + " zone.");
             Long zoneId = zoneIds.getFirst();
             jdbc.update("DELETE FROM delivery_zone_products WHERE zone_id = ?", zoneId);
-            for (Long productId : productIds)
-                jdbc.update(
-                        "INSERT INTO delivery_zone_products (zone_id, product_id) VALUES (?, ?)",
-                        zoneId,
-                        productId);
+            jdbc.batchUpdate(
+                    "INSERT INTO delivery_zone_products (zone_id, product_id) VALUES (?, ?)",
+                    productIds,
+                    250,
+                    (statement, productId) -> {
+                        statement.setLong(1, zoneId);
+                        statement.setLong(2, productId);
+                    });
             return new Zone(
                     zoneId,
                     branchId,
@@ -231,7 +249,9 @@ RETURNING id
                     input.closesAt(),
                     input.active(),
                     input.riderPaused(),
-                    productIds);
+                    productIds,
+                    jdbc.queryForObject(
+                            "SELECT revision FROM delivery_zones WHERE id=?", Long.class, zoneId));
         } finally {
             MethodTiming.finish(
                     started, DeliveryZoneService.class, "write(long,Configuration,Long,boolean)");
@@ -243,20 +263,24 @@ RETURNING id
      * Serialize with topology rollout, zone edits, window generation and reservations.
      */
     @Transactional
-    public void archive(long branchId, long zoneId) {
-        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long)");
+    public void archive(long branchId, long zoneId, Long expectedRevision) {
+        long started = MethodTiming.start(DeliveryZoneService.class, "archive(long,long,Long)");
         try {
             if (!enabled()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             jdbc.query("SELECT pg_advisory_xact_lock(4872048)", rs -> {});
             var zones =
                     jdbc.queryForList(
-                            "SELECT id FROM delivery_zones WHERE branch_id=? AND id=? AND"
+                            "SELECT revision FROM delivery_zones WHERE branch_id=? AND id=? AND"
                                     + " archived_at IS NULL FOR NO KEY UPDATE",
                             Long.class,
                             branchId,
                             zoneId);
             if (zones.isEmpty())
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Zone not found.");
+            if (expectedRevision == null || !zones.getFirst().equals(expectedRevision))
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Delivery zone settings changed. Refresh before removing.");
             // The topology schema is optional; baseline delivery must work without it.
             if (Boolean.TRUE.equals(
                             jdbc.queryForObject(
@@ -321,7 +345,7 @@ UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_pau
                     branchId,
                     zoneId);
         } finally {
-            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long)");
+            MethodTiming.finish(started, DeliveryZoneService.class, "archive(long,long,Long)");
         }
     }
 
@@ -347,10 +371,12 @@ UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_pau
                 throw new IllegalArgumentException("Unknown branch.");
             return jdbc.query(
                     """
-                    SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused
-                    FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
-                    ORDER BY locality_key, postal_code
-                    """,
+SELECT id, locality_key, postal_code, opens_at, closes_at, active, rider_paused, revision,
+    ARRAY(SELECT product_id FROM delivery_zone_products WHERE zone_id=delivery_zones.id
+          ORDER BY product_id) AS product_ids
+FROM delivery_zones WHERE branch_id = ? AND archived_at IS NULL
+ORDER BY locality_key, postal_code
+""",
                     (rs, row) ->
                             new Zone(
                                     rs.getLong("id"),
@@ -361,11 +387,9 @@ UPDATE delivery_zones SET archived_at=CURRENT_TIMESTAMP, active=false, rider_pau
                                     rs.getTime("closes_at").toLocalTime(),
                                     rs.getBoolean("active"),
                                     rs.getBoolean("rider_paused"),
-                                    jdbc.queryForList(
-                                            "SELECT product_id FROM delivery_zone_products WHERE"
-                                                    + " zone_id = ? ORDER BY product_id",
-                                            Long.class,
-                                            rs.getLong("id"))),
+                                    java.util.Arrays.asList(
+                                            (Long[]) rs.getArray("product_ids").getArray()),
+                                    rs.getLong("revision")),
                     branchId);
         } finally {
             MethodTiming.finish(__gokulMethodStartedNanos, DeliveryZoneService.class, "list(long)");
@@ -484,7 +508,20 @@ ORDER BY b.name
             @NotNull LocalTime closesAt,
             boolean active,
             boolean riderPaused,
-            @NotNull @Size(max = 100) List<@NotNull @Positive Long> productIds) {}
+            @NotNull @Size(max = 5000) List<@NotNull @Positive Long> productIds,
+            @PositiveOrZero Long expectedRevision) {
+
+        public Configuration(
+                String locality,
+                String postalCode,
+                LocalTime opensAt,
+                LocalTime closesAt,
+                boolean active,
+                boolean riderPaused,
+                List<Long> productIds) {
+            this(locality, postalCode, opensAt, closesAt, active, riderPaused, productIds, null);
+        }
+    }
 
     /**
      * Immutable zone data contract.
@@ -508,7 +545,8 @@ ORDER BY b.name
             LocalTime closesAt,
             boolean active,
             boolean riderPaused,
-            List<Long> productIds) {}
+            List<Long> productIds,
+            long revision) {}
 
     /**
      * Immutable area data contract.

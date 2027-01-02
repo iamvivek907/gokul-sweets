@@ -53,6 +53,8 @@ public class NativePushTransport {
     @Value("${gokul.staff-native-push.apns-sandbox:true}")
     private boolean apnsSandbox;
 
+    private final Object googleLock = new Object();
+    private final Object appleLock = new Object();
     private Access google;
     private Access apple;
 
@@ -82,18 +84,16 @@ public class NativePushTransport {
     }
 
     /** Sends a generic alert without transmitting order or customer data. */
-    Result send(String platform, String token, String id, String kind) {
+    Result send(String platform, String token, String id, String kind, long expiresAt) {
         final long started =
-                MethodTiming.start(NativePushTransport.class, "send(String,String,String,String)");
+                MethodTiming.start(
+                        NativePushTransport.class, "send(String,String,String,String,long)");
         try {
             try {
-                if (!configured(platform)) return Result.RETRY;
+                if (!configured(platform) || expiresAt <= Instant.now().getEpochSecond())
+                    return Result.RETRY;
                 String category =
-                        "NEW_ORDER".equals(kind)
-                                        || "ACCEPTANCE_DUE".equals(kind)
-                                        || "TEST".equals(kind)
-                                ? "orders"
-                                : "escalations";
+                        "NEW_ORDER".equals(kind) || "TEST".equals(kind) ? "orders" : "escalations";
                 String title =
                         "TEST".equals(kind)
                                 ? "Gokul test alert"
@@ -101,20 +101,8 @@ public class NativePushTransport {
                                         ? "New paid order"
                                         : "Order response required";
                 return "ANDROID".equals(platform)
-                        ? android(
-                                token,
-                                id,
-                                category,
-                                title,
-                                "queue",
-                                Instant.now().getEpochSecond() + 90)
-                        : ios(
-                                token,
-                                id,
-                                category,
-                                title,
-                                "queue",
-                                Instant.now().getEpochSecond() + 90);
+                        ? android(token, id, category, title, "queue", expiresAt)
+                        : ios(token, id, category, title, "queue", expiresAt);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return Result.RETRY;
@@ -124,7 +112,7 @@ public class NativePushTransport {
             }
         } finally {
             MethodTiming.finish(
-                    started, NativePushTransport.class, "send(String,String,String,String)");
+                    started, NativePushTransport.class, "send(String,String,String,String,long)");
         }
     }
 
@@ -233,11 +221,13 @@ public class NativePushTransport {
                                                     ? "Open Gokul Rider to review the offer."
                                                     : "Open Gokul Staff to check the queue."),
                                     "sound",
-                                    "rider".equals(route) ? "default" : category + ".wav",
+                                    "rider".equals(route) ? "escalations.wav" : category + ".wav",
                                     "category",
                                     category),
                             "route",
                             route,
+                            "id",
+                            id,
                             "expiresAt",
                             expiresAt);
             String host = apnsSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
@@ -269,71 +259,78 @@ public class NativePushTransport {
     }
 
     /** Exchanges a service account assertion for a short-lived FCM access token. */
-    private synchronized Access google() throws Exception {
+    private Access google() throws Exception {
         final long started = MethodTiming.start(NativePushTransport.class, "google()");
         try {
-            long now = Instant.now().getEpochSecond();
-            if (google != null && google.expiresAt() > now + 60) return google;
-            var account = json.readTree(Base64.getDecoder().decode(fcmAccount));
-            String project = account.path("project_id").asText();
-            if (!project.matches("[a-z0-9-]{5,40}"))
-                throw new IllegalArgumentException("Invalid Firebase project");
-            String authority = "https://oauth2.googleapis.com/token";
-            String assertion =
-                    sign(
-                            Map.of("alg", "RS256", "typ", "JWT"),
-                            Map.of(
-                                    "iss",
-                                    account.path("client_email").asText(),
-                                    "aud",
-                                    authority,
-                                    "scope",
-                                    "https://www.googleapis.com/auth/firebase.messaging",
-                                    "iat",
-                                    now,
-                                    "exp",
-                                    now + 3600),
-                            account.path("private_key").asText(),
-                            "RSA",
-                            "SHA256withRSA");
-            String form =
-                    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion="
-                            + URLEncoder.encode(assertion, StandardCharsets.UTF_8);
-            var request =
-                    HttpRequest.newBuilder(URI.create(authority))
-                            .header("Content-Type", "application/x-www-form-urlencoded")
-                            .timeout(Duration.ofSeconds(4))
-                            .POST(HttpRequest.BodyPublishers.ofString(form))
-                            .build();
-            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200)
-                throw new IllegalStateException("Firebase authorization unavailable");
-            var credential = json.readTree(response.body());
-            String bearer = credential.path("access_token").asText();
-            if (bearer.isBlank()) throw new IllegalStateException("Firebase access token missing");
-            google = new Access(bearer, project, now + credential.path("expires_in").asInt(300));
-            return google;
+            synchronized (googleLock) {
+                long now = Instant.now().getEpochSecond();
+                if (google != null && google.expiresAt() > now + 60) return google;
+                var account = json.readTree(Base64.getDecoder().decode(fcmAccount));
+                String project = account.path("project_id").asText();
+                if (!project.matches("[a-z0-9-]{5,40}"))
+                    throw new IllegalArgumentException("Invalid Firebase project");
+                String authority = "https://oauth2.googleapis.com/token";
+                String assertion =
+                        sign(
+                                Map.of("alg", "RS256", "typ", "JWT"),
+                                Map.of(
+                                        "iss",
+                                        account.path("client_email").asText(),
+                                        "aud",
+                                        authority,
+                                        "scope",
+                                        "https://www.googleapis.com/auth/firebase.messaging",
+                                        "iat",
+                                        now,
+                                        "exp",
+                                        now + 3600),
+                                account.path("private_key").asText(),
+                                "RSA",
+                                "SHA256withRSA");
+                String form =
+                        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion="
+                                + URLEncoder.encode(assertion, StandardCharsets.UTF_8);
+                var request =
+                        HttpRequest.newBuilder(URI.create(authority))
+                                .header("Content-Type", "application/x-www-form-urlencoded")
+                                .timeout(Duration.ofSeconds(4))
+                                .POST(HttpRequest.BodyPublishers.ofString(form))
+                                .build();
+                var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200)
+                    throw new IllegalStateException("Firebase authorization unavailable");
+                var credential = json.readTree(response.body());
+                String bearer = credential.path("access_token").asText();
+                if (bearer.isBlank())
+                    throw new IllegalStateException("Firebase access token missing");
+                google =
+                        new Access(bearer, project, now + credential.path("expires_in").asInt(300));
+                return google;
+            }
         } finally {
             MethodTiming.finish(started, NativePushTransport.class, "google()");
         }
     }
 
     /** Caches the signed APNs provider JWT within its allowed age. */
-    private synchronized Access apple() throws Exception {
+    private Access apple() throws Exception {
         final long started = MethodTiming.start(NativePushTransport.class, "apple()");
         try {
-            long now = Instant.now().getEpochSecond();
-            if (apple != null && apple.expiresAt() > now) return apple;
-            String key = new String(Base64.getDecoder().decode(apnsKey), StandardCharsets.US_ASCII);
-            String jwt =
-                    sign(
-                            Map.of("alg", "ES256", "kid", apnsKeyId),
-                            Map.of("iss", apnsTeam, "iat", now),
-                            key,
-                            "EC",
-                            "SHA256withECDSAinP1363Format");
-            apple = new Access(jwt, "", now + 2700);
-            return apple;
+            synchronized (appleLock) {
+                long now = Instant.now().getEpochSecond();
+                if (apple != null && apple.expiresAt() > now) return apple;
+                String key =
+                        new String(Base64.getDecoder().decode(apnsKey), StandardCharsets.US_ASCII);
+                String jwt =
+                        sign(
+                                Map.of("alg", "ES256", "kid", apnsKeyId),
+                                Map.of("iss", apnsTeam, "iat", now),
+                                key,
+                                "EC",
+                                "SHA256withECDSAinP1363Format");
+                apple = new Access(jwt, "", now + 2700);
+                return apple;
+            }
         } finally {
             MethodTiming.finish(started, NativePushTransport.class, "apple()");
         }

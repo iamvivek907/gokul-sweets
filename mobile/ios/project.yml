@@ -45,6 +45,7 @@ targets:
       - Shared
       - path: Rider
         excludes: [RiderPush.entitlements]
+      - path: Staff/escalations.wav
     info:
       path: Generated/RiderInfo.plist
       properties:

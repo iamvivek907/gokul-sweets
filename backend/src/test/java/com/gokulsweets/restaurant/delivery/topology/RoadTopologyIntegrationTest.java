@@ -549,6 +549,57 @@ WHERE old.version_id=? AND fresh.version_id=? AND old.tier=1
     }
 
     @Test
+    void ownerCanApproveNewFixedFeesAndPolicyInOneTransaction() {
+        long branch = branch("Atomic fee review", 26, 84);
+        publish(branch, 26, 84);
+        var saved =
+                List.of(
+                        new ZoneGenerationService.ReviewedTier(
+                                1, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                        new ZoneGenerationService.ReviewedTier(
+                                2, true, BigDecimal.ZERO, BigDecimal.ZERO),
+                        new ZoneGenerationService.ReviewedTier(
+                                3, true, BigDecimal.ZERO, BigDecimal.ZERO));
+        var replacement =
+                List.of(
+                        new ZoneGenerationService.ReviewedTier(
+                                1, true, new BigDecimal("50"), BigDecimal.TEN),
+                        saved.get(1),
+                        saved.get(2));
+        long revision = pricingRevision(branch);
+        assertThatThrownBy(
+                        () ->
+                                generation.pricing(
+                                        branch,
+                                        new ZoneGenerationService.PricingPolicy(
+                                                "PUBLISHED_TIER", saved, revision - 1, replacement),
+                                        "owner"))
+                .hasMessageContaining("Pricing settings changed");
+        assertThat(generation.status(branch)).containsEntry("pricing_mode", "STRICT_COST");
+        assertThatThrownBy(
+                        () ->
+                                generation.pricing(
+                                        branch,
+                                        new ZoneGenerationService.PricingPolicy(
+                                                "PUBLISHED_TIER",
+                                                saved,
+                                                revision,
+                                                List.of(replacement.getFirst())),
+                                        "owner"))
+                .hasMessageContaining("Enter prices for every tier");
+        assertThat(pricingRevision(branch)).isEqualTo(revision);
+        generation.pricing(
+                branch,
+                new ZoneGenerationService.PricingPolicy(
+                        "PUBLISHED_TIER", saved, revision, replacement),
+                "owner");
+        var quote = lookup(450).check(26., 84., null, branch, List.of()).candidates().getFirst();
+        assertThat(quote.publishedTierPricing()).isTrue();
+        assertThat(quote.fee()).isEqualByComparingTo("50");
+        assertThat(pricingRevision(branch)).isEqualTo(revision + 1);
+    }
+
+    @Test
     void ownerPricingApprovalRequiresCurrentTierPricesAndRevalidates() {
         long branch = branch("Pricing review", 26, 84);
         publish(branch, 26, 84);
@@ -867,6 +918,17 @@ VALUES (?,(now() AT TIME ZONE 'Asia/Kolkata')::date,'00:00','23:59:59',1,false)
                         generation, lookup(450), staff, jdbc, null, economics, flags);
         flags.setDeliveryEconomics(false);
         flags.setDeliveryDispatchPilot(false);
+        var tierRows = (List<?>) controller.status(branch).get("tiers");
+        var core = (java.util.Map<?, ?>) tierRows.getFirst();
+        assertThat(core.get("zone_id"))
+                .isEqualTo(
+                        jdbc.queryForObject(
+                                """
+SELECT min(z.id) FROM branch_zones z JOIN branch_zone_jobs j ON j.published_id=z.version_id
+WHERE j.branch_id=? AND z.tier=1
+""",
+                                Long.class,
+                                branch));
         assertThat(controller.status(branch))
                 .containsEntry("boundary_required", true)
                 .containsEntry("boundary_ready", false)
