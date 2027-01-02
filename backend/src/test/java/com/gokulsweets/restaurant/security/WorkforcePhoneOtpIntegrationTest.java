@@ -227,7 +227,7 @@ WHERE id=?
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT verification_owner IS NULL FROM workforce_otp_challenges"
-                                    + " WHERE id=?",
+                                        + " WHERE id=?",
                                 Boolean.class,
                                 challenge))
                 .isTrue();
@@ -342,6 +342,22 @@ WHERE id=?
                                     challenge))
                     .isEqualTo(1);
             assertThat(otp.provenReceiptPending("rider", challenge, key)).isFalse();
+            // Model a phone-verified commit whose database transaction exceeds the provider lease.
+            jdbc.update(
+                    """
+UPDATE workforce_otp_challenges SET verification_proven=true,
+verification_until=clock_timestamp()-interval '1 second' WHERE id=?
+""",
+                    challenge);
+            assertThat(otp.provenReceiptPending("rider", challenge, key)).isTrue();
+            assertThat(otp.provenReceiptPending("rider", challenge, UUID.randomUUID())).isFalse();
+            // Restore the provider-stage fixture before allowing the actual proof to finish.
+            jdbc.update(
+                    """
+UPDATE workforce_otp_challenges SET verification_proven=false,
+verification_until=clock_timestamp()+interval '30 seconds' WHERE id=?
+""",
+                    challenge);
             providerContinue.countDown();
             assertThat(await(winnerReady)).isTrue();
             assertThat(otp.provenReceiptPending("rider", challenge, key)).isTrue();

@@ -536,13 +536,15 @@ AND c.recovery_token_hash=? AND c.recovery_until>clock_timestamp())
             if (key == null || challenge == null) return false;
             var env = environment(role);
             String hash = StaffSessionService.hash(recoveryToken(role, env, challenge, key));
+            // The claim lease fences new provider work, not an already-started database commit.
+            // Keep the uncertainty visible for the short receipt recovery grace period.
             return Boolean.TRUE.equals(
                     jdbc.queryForObject(
                             """
 SELECT EXISTS(SELECT 1 FROM workforce_otp_challenges c JOIN workforce_otp_members m ON c.member_id=m.id
 WHERE c.id=? AND c.environment=? AND m.role=? AND m.active
 AND NOT c.consumed AND c.verification_proven AND c.verification_recovery_hash=?
-AND c.verification_until>clock_timestamp())
+AND c.verification_until+interval '5 minutes'>clock_timestamp())
 """,
                             Boolean.class,
                             challenge,
